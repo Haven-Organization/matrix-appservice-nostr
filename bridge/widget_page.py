@@ -557,6 +557,7 @@ PAGE = r"""<!doctype html>
   let createIdentityView = false;
   let communityView = null;
   let adminSubTab = "access";
+  let settingsSubTab = "notifications";
   let sidebarCollapsed = (function () {
     try { return localStorage.getItem("nostr-bridge-sidebar-collapsed") === "1"; } catch (e) { return false; }
   })();
@@ -1706,6 +1707,46 @@ PAGE = r"""<!doctype html>
   }
 
   function renderSettingsTab(app) {
+    app.appendChild(el("div", { class: "row" }, [
+      toggleButton("\u{1F514}", "Notifications", settingsSubTab === "notifications", () => { settingsSubTab = "notifications"; render(); }),
+      toggleButton("\u{2699}\u{FE0F}", "General", settingsSubTab === "general", () => { settingsSubTab = "general"; render(); }),
+    ]));
+    if (settingsSubTab === "notifications") renderNotificationSettings(app);
+    else renderGeneralSettings(app);
+  }
+
+  // Settings > Notifications: which of the bot's notifications you get,
+  // and whether they mention you. One toggle per preference, as "[set".
+  function renderNotificationSettings(app) {
+    const card = el("div", { class: "card" }, [
+      el("h2", { text: "Notifications" }),
+      el("div", { class: "sub", text: "What the bot tells you about in your notifications room. The same settings as \"" + (ctx.prefix || "[") + "set\"." }),
+      el("div", { class: "muted", text: "Loading…" }),
+    ]);
+    app.appendChild(card);
+    function load() {
+      api("/widget/api/notification_settings").then((data) => {
+        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+        for (const s of data.settings) {
+          card.appendChild(el("div", { class: "row" }, [
+            toggleButton(s.value ? "\u{2705}" : "\u{1F6AB}", s.label + ": " + (s.value ? "on" : "off"), s.value, (e) => {
+              e.target.disabled = true;
+              api("/widget/api/notification_settings", { method: "POST", body: { key: s.key, value: !s.value } })
+                .then(() => { toast("Done.", true); load(); })
+                .catch((err) => { toast(err.message, false); e.target.disabled = false; });
+            }),
+          ]));
+          card.appendChild(el("div", { class: "sub", text: s.description }));
+        }
+      }).catch((e) => {
+        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+        card.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load your notification settings." }));
+      });
+    }
+    load();
+  }
+
+  function renderGeneralSettings(app) {
     if (!ctx.has_profile) {
       app.appendChild(el("div", { class: "card" }, [
         el("h2", { text: "Get started" }),

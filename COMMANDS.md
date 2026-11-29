@@ -37,6 +37,7 @@ Where a command takes an `<account>`, any of these work: `npub1â€¦`, `nprofile1â
   - [`[import key`](#import-key)
   - [`[export key`](#export-key)
   - [`[status`](#status)
+  - [`[set`](#set)
 - [Admin](#admin)
   - [`[ban <npub, handle or IP> [duration] [purge] [reason]`](#ban-npub-handle-or-ip-duration-purge-reason)
   - [`[unban <npub, handle or IP>`](#unban-npub-handle-or-ip)
@@ -243,6 +244,17 @@ Shows:
 - the bridge's relay URL.
 
 Bridge admins also see each outgoing relay connection and whether it is connected.
+
+### `[set`
+
+**Syntax:** `[set` or `[set list` (every setting and its value), `[set <setting>` (one, explained), `[set <setting> on|off`, `[set <setting> default`.
+
+Your own preferences, as matrix-appservice-activitypub's `;set`. They belong to your Matrix account, not to one Nostr ID, so it works from any room the bot is in. Only a setting you've changed from its default is stored. Current settings:
+
+- `notification_mentions` (default on): whether the bot's notifications of someone's follow, reply, mention, reaction, repost, zap or community invite tag you, so they show in your client's Notifications panel (Element's bell) and highlight like a mention. A notifications room set to "Mentions & keywords" then pings for each; a muted room stays muted. Off, they're plain messages and the room's own notification setting alone decides. Command replies are never tagged.
+- `notify_follows`, `notify_likes`, `notify_reactions`, `notify_reposts`, `notify_quotes`, `notify_replies`, `notify_mentions`, `notify_zaps`, `notify_invites` (default on): which of the bot's notifications you get: new followers, likes, emoji reactions, reposts, quotes, replies (to your posts or your reactions), mentions, zaps and Concord community invites. Off, that kind isn't sent at all. A mention or zap that reaches the relay only to notify you is then refused rather than stored.
+
+The widget's Settings > Notifications tab has a toggle for each of these.
 
 ## Admin
 

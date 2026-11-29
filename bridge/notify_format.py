@@ -39,6 +39,12 @@ PHRASES = {
     "mention": "mentioned you in a post",
     "quote": "quoted your post",
 }
+# Which notify_* preference (bridge.user_settings) each reason falls under;
+# a like with a reaction emoji is notify_reactions.
+_KIND = {
+    "follow": "notify_follows", "like": "notify_likes", "repost": "notify_reposts", "quote": "notify_quotes",
+    "reply": "notify_replies", "reaction_reply": "notify_replies", "mention": "notify_mentions", "zap": "notify_zaps",
+}
 # Whose words a notification quotes: the actor's own post, or yours.
 _THEIR_TEXT = ("reply", "reaction_reply", "mention", "quote")
 
@@ -208,4 +214,5 @@ async def send(
     target_link = event_link(app, *theirs) if theirs else link or (their_url if reason == "mention" else "")
     if target_link:
         plain += f"\n{target_link}"
-    return await notify(app, local, plain, formatted, extra=extra, media=media)
+    kind = "notify_reactions" if reaction is not None and reason != "reaction_reply" else _KIND[reason]
+    return await notify(app, local, plain, formatted, extra=extra, media=media, kind=kind)

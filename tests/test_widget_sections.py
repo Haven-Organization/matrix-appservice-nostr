@@ -177,6 +177,19 @@ def test_profile_edit_image_and_following(client, homeserver, relay_pool) -> Non
 # -- Settings ---------------------------------------------------------------------------------
 
 
+def test_notification_settings(client, homeserver) -> None:
+    send(client, message("[create profile"))
+    call = widget(client, homeserver)
+    data = call("/widget/api/notification_settings").json()
+    keys = [s["key"] for s in data["settings"]]
+    assert keys[0] == "notification_mentions" and "notify_zaps" in keys and "notify_invites" in keys
+    assert all(s["value"] is True and s["label"] for s in data["settings"])
+    assert call("/widget/api/notification_settings", {"key": "notify_follows", "value": False}).json()["message"] == "notify_follows is now off."
+    after = {s["key"]: s["value"] for s in call("/widget/api/notification_settings").json()["settings"]}
+    assert after["notify_follows"] is False and after["notify_likes"] is True
+    assert call("/widget/api/notification_settings", {"key": "nonsense", "value": True}).status_code == 400
+
+
 def test_room_recovery_and_dm_filters(client, homeserver) -> None:
     call = widget(client, homeserver)
     assert call("/widget/api/recovery_rooms").json()["profile"] == {"room_id": None, "status": "not_created"}

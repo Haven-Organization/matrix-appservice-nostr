@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
+from bridge.user_settings import get_setting
 from bridge.users import bot_mxid
 
 logger = logging.getLogger(__name__)
@@ -75,12 +76,21 @@ async def notify(
     *,
     extra: dict | None = None,
     media: dict | None = None,
+    kind: str | None = None,
 ) -> str | None:
     """Tell the owner of ``nostr_id`` something in their notifications room.
     Once they have more than one ID, the message names the ID it is for.
     ``media`` (a Matrix media message's url/info/msgtype) makes the
     notification that image or video, with the text as its caption.
-    Returns the Matrix event ID."""
+    ``kind`` (a ``notify_*`` preference key): it is about someone's
+    interaction with them, so it is dropped (None) while they have that
+    kind off (``set``, or the widget's Settings > Notifications), and tags
+    them in ``m.mentions`` unless they turned off ``notification_mentions``:
+    only highlighted events reach clients' Notifications panel; a muted room
+    stays muted. Returns the Matrix event ID."""
+    repository = app.state.repository
+    if kind is not None and not await get_setting(repository, nostr_id.matrix_user_id, kind):
+        return None
     room_id = await ensure_notifications_room(app, nostr_id.matrix_user_id)
     if room_id is None:
         return None
@@ -93,6 +103,8 @@ async def notify(
         content = {**media, "body": plain, "format": "org.matrix.custom.html", "formatted_body": rich}
     if extra:
         content.update(extra)
+    if kind is not None and await get_setting(repository, nostr_id.matrix_user_id, "notification_mentions"):
+        content["m.mentions"] = {"user_ids": [nostr_id.matrix_user_id]}
     try:
         return await app.state.homeserver.send_message_event(room_id, content, as_user_id=bot_mxid(app.state.config))
     except HomeserverError:

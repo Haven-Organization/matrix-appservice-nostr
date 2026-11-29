@@ -165,6 +165,8 @@ def test_reply_threads_under_local_post(client, homeserver, relay_pool, style) -
     assert f'<a href="https://matrix.to/#/{q.profile_room_id}/{message["event_id"]}?via=example.org">your post</a>' in notice["formatted_body"]
     assert notice["formatted_body"].endswith("<blockquote>Sup dude</blockquote>")
     assert "View" not in notice["formatted_body"]
+    # Tagged, so it highlights and reaches clients' Notifications panel.
+    assert notice["m.mentions"] == {"user_ids": ["@q:example.org"]}
     # Served back from the relay, rebuilt from the Matrix event.
     events, _ = relay_req(client, {"#e": [note.id]})
     assert raw in events
@@ -207,6 +209,29 @@ def test_follow_notification_once(client, homeserver, relay_pool) -> None:
     assert sum("followed you" in b for b in notifications(client, homeserver)) == 1
     assert [b for b in notifications(client, homeserver) if "followed you" in b][0].startswith("👤 ")
     assert run(client, client.app.state.repository.count_followers, q.id) == 1
+
+
+def test_notifications_untagged_once_the_user_turns_it_off(client, homeserver, relay_pool) -> None:
+    q = create_id(client)
+    command(client, "[set notification_mentions off")
+    relay_send(client, Stranger().event(3, "", [["p", q.pubkey]]))
+    room = run(client, client.app.state.repository.get_user_rooms, "@q:example.org").notifications_room_id
+    [notice] = [c for c in homeserver.sent_to(room) if "followed you" in c["body"]]
+    assert "user_ids" not in (notice.get("m.mentions") or {})
+    [answer] = [c for c in homeserver.sent_to("!dm:example.org") if "notification_mentions" in c["body"]]
+    assert answer["body"] == "notification_mentions is now off."
+
+
+def test_a_notification_kind_turned_off_is_not_sent(client, homeserver, relay_pool) -> None:
+    q = create_id(client)
+    command(client, "[set notify_follows off")
+    relay_send(client, Stranger().event(3, "", [["p", q.pubkey]]))
+    assert not any("followed you" in b for b in notifications(client, homeserver))
+    # The follow itself still counts.
+    assert run(client, client.app.state.repository.count_followers, q.id) == 1
+    command(client, "[set notify_follows on")
+    relay_send(client, Stranger().event(3, "", [["p", q.pubkey]]))
+    assert sum("followed you" in b for b in notifications(client, homeserver)) == 1
 
 
 def test_mention_and_deletion(client, homeserver, relay_pool) -> None:

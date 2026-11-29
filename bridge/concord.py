@@ -877,7 +877,7 @@ async def receive_direct_invite(app: FastAPI, local, sender: str, rumor: dict[st
     await notify(app, local,
                  f'{who} invited you to the Concord community {name}. Say "{p}join {name}" to join it.',
                  f"{html.escape(who)} invited you to the Concord community <strong>{html.escape(name)}</strong>. "
-                 f"Say <code>{html.escape(p)}join {html.escape(name)}</code> to join it.")
+                 f"Say <code>{html.escape(p)}join {html.escape(name)}</code> to join it.", kind="notify_invites")
     logger.info("Direct Invite to %s from %s for %s", local.name, sender, bundle["community_id"])
     return True
 

@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from bridge import ids
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
+from bridge.user_settings import get_setting
 from bridge.users import bot_mxid
 from bridge.widget import _admin, _body, _member, _own_id, _profile_fields, _https
 
@@ -191,6 +192,36 @@ async def own_profile(request: Request, room_id: str, id: str = "") -> JSONRespo
         "following_count": len(await repository.list_follows(nostr_id.id)),
         "public_url": config.nostr.web_viewer_url + nip19.npub_encode(nostr_id.pubkey),
     })
+
+
+@router.get("/widget/api/notification_settings")
+async def notification_settings(request: Request, room_id: str) -> JSONResponse:
+    """The Settings > Notifications tab: each notification preference
+    (``bridge.user_settings``) with its label, description and value."""
+    from bridge.user_settings import NOTIFICATION_KEYS, SETTINGS
+
+    user = await _member(request, room_id)
+    repository = request.app.state.repository
+    return _json({"has_identity": True, "settings": [
+        {"key": key, "label": SETTINGS[key].label, "description": SETTINGS[key].description,
+         "value": await get_setting(repository, user, key)}
+        for key in NOTIFICATION_KEYS
+    ]})
+
+
+@router.post("/widget/api/notification_settings")
+async def set_notification_setting(request: Request) -> JSONResponse:
+    """Turn one notification preference on or off (``{"key", "value"}``),
+    as ``[set`` does."""
+    from bridge.user_settings import NOTIFICATION_KEYS, set_setting
+
+    body = await _body(request)
+    user = await _member(request, body["room_id"])
+    key = body.get("key")
+    if key not in NOTIFICATION_KEYS:
+        raise HTTPException(400, "Unknown notification setting")
+    message = await set_setting(request.app.state.repository, user, key, "on" if body.get("value") else "off")
+    return _json({"ok": True, "message": message})
 
 
 async def _sync(app, nostr_id) -> None:

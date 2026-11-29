@@ -590,7 +590,8 @@ async def _zap_receipt(app: FastAPI, raw: dict[str, Any]) -> IngestResult:
         event_id = await notify_format.send(app, local, "zap", sender, own=own, sats=sats, their_text=note, extra=extra)
     else:
         amount = f" {sats:,} sats" if sats else ""
-        event_id = await notify(app, local, f"⚡ Someone zapped you{amount}", f"<p>⚡ Someone zapped you{html.escape(amount)}</p>", extra=extra)
+        event_id = await notify(app, local, f"⚡ Someone zapped you{amount}",
+                                f"<p>⚡ Someone zapped you{html.escape(amount)}</p>", extra=extra, kind="notify_zaps")
     if event_id:
         room = (await repository.get_user_rooms(local.matrix_user_id)).notifications_room_id
         await _store(app, raw, room_id=room or "", matrix_event_id=event_id, scope="public")

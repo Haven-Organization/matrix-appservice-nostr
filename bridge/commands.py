@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
     "profiles|create|switch|rename|unlink|link|delete|play|join|leave|concord|id|unfollow|following|follow|unblock|block|backfill|dmfilter|dm|unban|bans|ban|"
-    "allowed|allow|disallow|widget|import|export|status|help"
+    "allowed|allow|disallow|widget|import|export|status|set|help"
 )
 
 _COMMAND_RE = re.compile(rf"\b({_COMMAND_KEYWORDS})\b\s*(.*)", re.IGNORECASE)
@@ -244,6 +244,8 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                  "How to bring a Nostr key you already have. It's done in the widget over HTTPS, never in chat."),
                 (f"{p}export key", "How to take an identity's key with you (also only in the widget)."),
                 (f"{p}status", "Your Nostr identities, and whether the bridge's handles and relay are working."),
+                (f"{p}set [setting] [on|off|default]",
+                 f'Show or change your own preferences. "{p}set" lists them; "{p}set <setting>" explains one.'),
             ],
         ),
         "admin": (
@@ -1325,6 +1327,14 @@ async def _run_command(app: FastAPI, room_id: str, sender: str, keyword: str, ar
         await _handle_disallow(app, room_id, sender, argument)
     elif keyword == "allowed":
         await _handle_allowed(app, room_id, sender)
+    elif keyword == "set":
+        from bridge.user_settings import SettingError, describe
+
+        try:
+            message = await describe(app.state.repository, sender, argument.strip(), prefix)
+        except SettingError as error:
+            message = str(error)
+        await notice(app, room_id, message)
     elif keyword == "status":
         await _handle_status(app, room_id, sender)
     elif keyword == "create":
