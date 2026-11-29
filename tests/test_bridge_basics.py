@@ -355,3 +355,30 @@ def test_mirrored_posts_tag_mentioned_local_users() -> None:
     text = f"hi nostr:{nip19.npub_encode(mine)} and @{nip19.npub_encode(theirs)}, again nostr:{nip19.npub_encode(mine)}"
     assert asyncio.run(mentioned_local_users(app, {"content": text})) == ["@q:example.org"]
     assert asyncio.run(mentioned_local_users(app, {"content": "no one"})) == []
+
+
+def test_name_pills_carry_the_formatted_displayname() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from bridge.inbound import _name_pill
+
+    emoji = '<img data-mx-emoticon src="mxc://example.org/e" alt=":choom:" title=":choom:">'
+    profiles = {
+        "@a:example.org": {"displayname": "DJ :choom:",
+                           "org.matrix.msc4589.formatted_displayname": {"format": "org.matrix.custom.html",
+                                                                        "formatted_body": f"DJ {emoji}"}},
+        "@b:example.org": {"displayname": "Plain <b>"},
+    }
+
+    class Homeserver:
+        async def get_profile(self, mxid):
+            return profiles[mxid]
+
+    app = SimpleNamespace(state=SimpleNamespace(homeserver=Homeserver()))
+    pill = asyncio.run(_name_pill(app, "@a:example.org", "DJ :choom:"))
+    assert pill == f'<a href="https://matrix.to/#/@a:example.org">DJ {emoji}</a>'
+    # A label that isn't the profile's current name keeps its own text.
+    assert asyncio.run(_name_pill(app, "@a:example.org", "Old name")).endswith(">Old name</a>")
+    assert asyncio.run(_name_pill(app, "@b:example.org", "Plain <b>")).endswith(">Plain &lt;b&gt;</a>")
+    assert asyncio.run(_name_pill(app, None, "No <one>")) == "No &lt;one&gt;"

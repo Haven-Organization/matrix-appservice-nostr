@@ -63,7 +63,7 @@ from bridge.nostr import event as nostr_event
 from bridge.nostr import nip19
 from bridge import notify_format
 from bridge.notifications import notify
-from bridge.render import message_content, render
+from bridge.render import FORMATTED_DISPLAYNAME_FIELD, message_content, render
 from bridge.repository import EventRow, NostrId, RemoteAccount
 from bridge.users import bot_mxid
 
@@ -187,8 +187,22 @@ async def _ghost_label(app: FastAPI, remote: RemoteAccount) -> str:
     return name or remote.nip05 or remotes.short_npub(remote.pubkey)
 
 
-def _pill(mxid: str, label: str) -> str:
-    return f'<a href="https://matrix.to/#/{html.escape(mxid)}">{html.escape(label)}</a>'
+async def _name_pill(app: FastAPI, mxid: str | None, label: str) -> str:
+    """``label`` as a pill of ``mxid``, its text the MSC4589 formatted
+    displayname (custom emoji as images) when ``mxid``'s profile has one for
+    that same plain name, as clients don't draw emoji from a plain name.
+    Without ``mxid``, just the escaped label."""
+    if not mxid:
+        return html.escape(label)
+    inner = html.escape(label)
+    try:
+        profile = await app.state.homeserver.get_profile(mxid)
+    except HomeserverError:
+        profile = {}
+    formatted = profile.get(FORMATTED_DISPLAYNAME_FIELD)
+    if isinstance(formatted, dict) and profile.get("displayname") == label and formatted.get("formatted_body"):
+        inner = str(formatted["formatted_body"])
+    return f'<a href="https://matrix.to/#/{html.escape(mxid)}">{inner}</a>'
 
 
 def _event_link(room_id: str, event_id: str) -> str:
@@ -719,7 +733,7 @@ async def _repost_card(
     content = await message_content(
         app, original, as_user_id=remote.ghost_user_id,
         header_plain=f"🔁 reposted {author_label}'s post:",
-        header_html=f'🔁 reposted {html.escape(author_label)}\'s <a href="{link}">post</a>:',
+        header_html=f'🔁 reposted {await _name_pill(app, target[2] if target else None, author_label)}\'s <a href="{link}">post</a>:',
         media=await _matrix_media(app, target[0], target[1]) if target else None,
     )
     relation = None if target is None else await social_relation(
@@ -1042,7 +1056,7 @@ async def _reply_in_matrix(
     if reaction is not None:
         reactor = await _author_label(app, parent.pubkey)
         header_plain = f'⤵️ Reply to {reactor}\'s reaction "{reaction.key}":'
-        reactor_pill = _pill(await _author_mxid(app, parent.pubkey), reactor)
+        reactor_pill = await _name_pill(app, await _author_mxid(app, parent.pubkey), reactor)
         header_html = f"⤵️ Reply to {reactor_pill}'s reaction " + _reaction_html(reaction) + ":"
     content = await message_content(app, raw, as_user_id=remote.ghost_user_id,
                                     header_plain=header_plain, header_html=header_html)
@@ -1081,11 +1095,12 @@ async def _reply_in_matrix(
             link = _event_link(parent.room_id, anchor)
             if reaction is not None:
                 header_plain = f'⤵️ Reply to {parent_author}\'s reaction "{reaction.key}":'
-                header_html = (f"⤵️ Reply to {_pill(await _author_mxid(app, parent.pubkey), parent_author)}'s "
+                header_html = (f"⤵️ Reply to {await _name_pill(app, await _author_mxid(app, parent.pubkey), parent_author)}'s "
                                f"<a href=\"{link}\">reaction</a> " + _reaction_html(reaction) + ":")
             else:
                 header_plain = f"⤵️ Reply to {parent_author}'s post:"
-                header_html = f'⤵️ Reply to {html.escape(parent_author)}\'s <a href="{link}">post</a>:'
+                header_html = (f'⤵️ Reply to {await _name_pill(app, await _author_mxid(app, parent.pubkey), parent_author)}\'s '
+                               f'<a href="{link}">post</a>:')
             relation = await social_relation(
                 app, REPLY_REL_TYPE, room_id=parent.room_id, event_id=anchor,
                 sender=await _author_mxid(app, parent.pubkey), displayname=parent_author,
@@ -1127,7 +1142,9 @@ async def _quote_footer(app: FastAPI, raw: dict[str, Any]) -> tuple[str, str, di
     from bridge.notify_format import event_link, post_preview, quote_block
 
     relation = None
+    author_html = html.escape(author)
     if row is not None and row.room_id and row.matrix_event_id:
+        author_html = await _name_pill(app, await _author_mxid(app, author_pubkey), author)
         link = event_link(app, row.room_id, row.matrix_event_id)
         preview, _media = await post_preview(app, row.room_id, row.matrix_event_id)
         relation = await social_relation(
@@ -1139,7 +1156,7 @@ async def _quote_footer(app: FastAPI, raw: dict[str, Any]) -> tuple[str, str, di
         preview = ((quoted_raw or {}).get("content") or "")[:200]
     quoted_plain, quoted_html = quote_block(preview)
     plain = f"🔁 reposted {author}'s post\n{quoted_plain}".strip()
-    rich = f'🔁 reposted {html.escape(author)}\'s <a href="{html.escape(link, quote=True)}">post</a>{quoted_html}'
+    rich = f'🔁 reposted {author_html}\'s <a href="{html.escape(link, quote=True)}">post</a>{quoted_html}'
     return plain, rich, relation
 
 

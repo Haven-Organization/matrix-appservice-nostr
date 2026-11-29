@@ -406,7 +406,7 @@ def test_repost_of_our_own_fediverse_post(client, homeserver, relay_pool, ours) 
     ghost = run(client, client.app.state.repository.get_remote_account, mostr.pubkey)
     if ours:
         assert asked == [note_url + "/matrix"]
-        assert card["content"]["formatted_body"].startswith("🔁 reposted Q's ")
+        assert card["content"]["formatted_body"].startswith('🔁 reposted <a href="https://matrix.to/#/@q:example.org">Q</a>\'s ')
         assert card["content"]["body"].startswith("https://matrix.to/#/!approfile:example.org/$original")
         assert (relation["room_id"], relation["event_id"], relation["sender"]) == ("!approfile:example.org", "$original", "@q:example.org")
         assert ghost is None or ghost.room_id is None
