@@ -16,8 +16,8 @@ In a Profile Room shared with those bridges, the repost reaches Nostr too:
 - of a post that's on Nostr: the 🔁 reaction already reposts it (kind 6/16),
   so a bare record adds nothing; a captioned one is a quote (note v2);
 - of anything else (a fediverse or Bluesky post, or a Matrix message the
-  bot can read): a note saying whose post was reposted, with a link to it,
-  its text and media (``notes.share_v2``).
+  bot can read): a note saying whose post was reposted, its text and
+  media, and "RT: <link>" to it as the last line (``notes.share_v4``).
 
 Redacting the record (undoing the repost) deletes the note, as for any post.
 """

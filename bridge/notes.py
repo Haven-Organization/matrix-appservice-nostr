@@ -587,8 +587,27 @@ def share_v3(event: dict[str, Any], original: dict[str, Any], recipe: dict[str, 
     return text, [*tags, *hashtag_tags(text)]
 
 
-SHARE_CONVERTERS = {1: share_v1, 2: share_v2, 3: share_v3}
-SHARE_VERSION = 3
+def share_v4(event: dict[str, Any], original: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    """v3 with the link moved from the heading to its own last line,
+    "RT: <link>", after the original's text and media."""
+    _, tags = share_v1(event, original, recipe)
+    content = original.get("content") or {}
+    if content.get("msgtype") in MEDIA_MSGTYPES:
+        original_text = message_body(content) if has_caption(content) else ""
+    else:
+        original_text = message_body(content)
+    link = content.get("external_url") if isinstance(content.get("external_url"), str) else ""
+    author = str(recipe.get("author") or "").strip()
+    heading = f"🔁 reposted {author}'s post:" if author else "🔁 reposted a post:"
+    media = recipe.get("media")
+    parts = [share_caption(event.get("content") or {}), heading, original_text.strip(), media["url"] if media else "",
+             f"RT: {link}" if link else ""]
+    text = "\n\n".join(part for part in parts if part)
+    return text, [*tags, *hashtag_tags(text)]
+
+
+SHARE_CONVERTERS = {1: share_v1, 2: share_v2, 3: share_v3, 4: share_v4}
+SHARE_VERSION = 4
 NOTE_VERSION = 8
 COMMENT_VERSION = 3
 
