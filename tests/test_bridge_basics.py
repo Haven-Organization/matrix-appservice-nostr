@@ -326,3 +326,32 @@ def test_bridge_info_ignores_old_channel_name_and_avatar() -> None:
     assert _same(content, content) and _same(old, content)
     assert not _same(None, content)
     assert not _same({**old, "channel": {"id": "cd" * 32, "displayname": "q"}}, content)
+
+
+def test_messages_carry_an_empty_mentions_by_default() -> None:
+    from bridge.homeserver_client import with_mentions_default
+
+    assert with_mentions_default({"body": "hi q"}) == {"body": "hi q", "m.mentions": {}}
+    tagged = {"body": "liked", "m.mentions": {"user_ids": ["@q:example.org"]}}
+    assert with_mentions_default(tagged) == tagged
+    edit = with_mentions_default({"body": "* x", "m.new_content": {"body": "x"}})
+    assert edit["m.new_content"] == {"body": "x", "m.mentions": {}}
+
+
+def test_mirrored_posts_tag_mentioned_local_users() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from bridge.nostr import nip19
+    from bridge.render import mentioned_local_users
+
+    mine, theirs = "aa" * 32, "bb" * 32
+
+    class Repository:
+        async def get_id_by_pubkey(self, pubkey):
+            return SimpleNamespace(matrix_user_id="@q:example.org") if pubkey == mine else None
+
+    app = SimpleNamespace(state=SimpleNamespace(repository=Repository()))
+    text = f"hi nostr:{nip19.npub_encode(mine)} and @{nip19.npub_encode(theirs)}, again nostr:{nip19.npub_encode(mine)}"
+    assert asyncio.run(mentioned_local_users(app, {"content": text})) == ["@q:example.org"]
+    assert asyncio.run(mentioned_local_users(app, {"content": "no one"})) == []

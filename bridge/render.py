@@ -246,6 +246,29 @@ async def _pill_for_pubkey(app: FastAPI, pubkey: str) -> tuple[str, str] | None:
     return None
 
 
+async def mentioned_local_users(app: FastAPI, raw: dict[str, Any]) -> list[str]:
+    """The Matrix users whose local IDs the post's text references
+    (``nostr:npub``/``nprofile``, shown as pills of them), for its
+    ``m.mentions``: tagged, the post highlights for them, as
+    matrix-appservice-activitypub does for a mirrored post's Mention tags."""
+    users: list[str] = []
+    for match in _NOSTR_RE.finditer(raw.get("content") or ""):
+        bech = match.group(1)
+        if not bech.startswith(("npub", "nprofile")):
+            continue
+        try:
+            decoded = nip19.decode(bech)
+        except nip19.Nip19Error:
+            continue
+        pubkey = decoded.pubkey if isinstance(decoded, nip19.Profile) else decoded
+        if not isinstance(pubkey, str):
+            continue
+        local = await app.state.repository.get_id_by_pubkey(pubkey)
+        if local is not None and local.matrix_user_id not in users:
+            users.append(local.matrix_user_id)
+    return users
+
+
 async def matrix_link_for_event(app: FastAPI, event_id: str) -> str | None:
     row = await app.state.repository.get_event(event_id)
     if row is None or not row.room_id or not row.matrix_event_id:
@@ -594,6 +617,9 @@ async def message_content(
             content["formatted_body"] = formatted
     if games:
         content[webxdc.GAME_FIELD] = webxdc.game_field(games[0])
+    mentioned = await mentioned_local_users(app, raw)
+    if mentioned:
+        content["m.mentions"] = {"user_ids": mentioned}
     if social_body:
         from bridge.msc4501 import set_social_body
 
