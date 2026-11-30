@@ -129,6 +129,10 @@ class BridgeSection:
     # with it, their Remote User Room's name (draft MSC4591). Off by
     # default: an extra write per room the ghost is in.
     use_msc4589_formatted_displayname: bool = False
+    # The homeserver can skip copying a profile change into a user's rooms
+    # (MSC4069), so a ghost with a formatted name gets one member event per
+    # change, not a second to put that name back. Needs homeserver support.
+    use_msc4069_inhibit_propagation: bool = False
     # Whether a quoted post that isn't in Matrix is imported: "known" (only
     # if its author already has a room here), "always" or "never".
     quote_import_policy: str = "known"
@@ -514,6 +518,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4144_per_message_profiles=bool(bridge_raw.get("msc4144_per_message_profiles", True)),
         use_msc4589_formatted_displayname=bool(bridge_raw.get("use_msc4589_formatted_displayname", False)),
+        use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),
         quote_import_policy=_choice(bridge_raw, "quote_import_policy", ("always", "known", "never"), "known"),
         dm_rooms_as_direct=bool(bridge_raw.get("dm_rooms_as_direct", False)),
         shadow_id_dms=bool(bridge_raw.get("shadow_id_dms", False)),

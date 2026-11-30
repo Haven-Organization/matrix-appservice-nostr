@@ -185,10 +185,10 @@ class FakeHomeserver(HomeserverClient):
         self.profiles.setdefault(user, {})
         return user
 
-    async def set_display_name(self, user_id, display_name):
+    async def set_display_name(self, user_id, display_name, *, propagate=True):
         self.profiles.setdefault(user_id, {})["displayname"] = display_name
 
-    async def set_avatar_url(self, user_id, mxc_uri):
+    async def set_avatar_url(self, user_id, mxc_uri, *, propagate=True):
         self.profiles.setdefault(user_id, {})["avatar_url"] = mxc_uri
 
     async def set_profile_field(self, user_id, key, value):

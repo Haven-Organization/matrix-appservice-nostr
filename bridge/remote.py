@@ -344,45 +344,52 @@ async def apply_profile(app: FastAPI, remote: RemoteAccount, raw: dict[str, Any]
     except HomeserverError:
         current = {}
     name_changed = current.get("displayname") != name
-    try:
-        if name_changed:
-            await homeserver.set_display_name(ghost, name)
-        if avatar_mxc and current.get("avatar_url") != avatar_mxc:
-            await homeserver.set_avatar_url(ghost, avatar_mxc)
-    except HomeserverError:
-        logger.info("Could not update the profile of %s", ghost, exc_info=True)
+    avatar_changed = bool(avatar_mxc) and current.get("avatar_url") != avatar_mxc
+    formatting = config.bridge.use_msc4589_formatted_displayname
+    had_formatted = FORMATTED_DISPLAYNAME_FIELD in current
     # Also when the name is unchanged but a shortcode name still has no
     # formatted version (last renamed before MSC4589 was turned on).
-    missing_formatted = bool(name) and ":" in name and FORMATTED_DISPLAYNAME_FIELD not in current
+    missing_formatted = bool(name) and ":" in name and not had_formatted
     # The room name's formatted version (MSC4591) goes with the
     # displayname's: on means the profile's current one (or the one made
     # below), off means whatever the room already has is left alone.
     room_formatted: str | None | object = _KEEP
-    if config.bridge.use_msc4589_formatted_displayname and not name_changed:
+    formatted_body = None
+    update_formatted = False
+    if formatting and not name_changed:
         room_formatted = (current.get(FORMATTED_DISPLAYNAME_FIELD) or {}).get("formatted_body")
-    if (name_changed or missing_formatted) and config.bridge.use_msc4589_formatted_displayname:
+    if formatting and (name_changed or missing_formatted):
         formatted_body = await build_formatted_displayname(app, raw, ghost, name)
         room_formatted = formatted_body
-        # Nothing to set now, and `current` (already fetched above) shows no
-        # stale value to clear either -- skip the profile write and the room
-        # sync entirely rather than pay for both on every single name
-        # change for the common case (most accounts never use custom emoji
-        # in their name at all). Still clears a real stale value: the name
-        # change that just dropped the last shortcode from a PREVIOUSLY
-        # formatted name (went plaintext-only) is exactly the case where
-        # `current` still has the field from before.
-        if formatted_body is not None or FORMATTED_DISPLAYNAME_FIELD in current:
-            try:
-                if formatted_body is not None:
-                    await homeserver.set_profile_field(
-                        ghost, FORMATTED_DISPLAYNAME_FIELD,
-                        {"format": "org.matrix.custom.html", "formatted_body": formatted_body},
-                    )
-                else:
-                    await homeserver.delete_profile_field(ghost, FORMATTED_DISPLAYNAME_FIELD)
-            except HomeserverError:
-                logger.info("Could not update formatted display name for %s", ghost, exc_info=True)
-            await _sync_formatted_displayname_rooms(app, ghost, name, formatted_body)
+        # Nothing to set, and no stale value to clear either (most accounts
+        # never use custom emoji in their name): skip the profile write and
+        # the room sync. Still clears a name's that just lost its emoji.
+        update_formatted = formatted_body is not None or had_formatted
+    # The homeserver copies a profile change into the ghost's rooms without
+    # its formatted name, which the join hook then has to put back (a
+    # second, "made no changes" event per room). With MSC4069, such a
+    # ghost's member events are written here instead, once.
+    inhibit = formatting and config.bridge.use_msc4069_inhibit_propagation and (update_formatted or had_formatted)
+    try:
+        if name_changed:
+            await homeserver.set_display_name(ghost, name, propagate=not inhibit)
+        if avatar_changed:
+            await homeserver.set_avatar_url(ghost, avatar_mxc, propagate=not inhibit)
+    except HomeserverError:
+        logger.info("Could not update the profile of %s", ghost, exc_info=True)
+    changes: dict[str, Any] = {"avatar_url": avatar_mxc} if inhibit and avatar_changed else {}
+    if update_formatted:
+        formatted = {"format": "org.matrix.custom.html", "formatted_body": formatted_body} if formatted_body is not None else None
+        try:
+            if formatted is not None:
+                await homeserver.set_profile_field(ghost, FORMATTED_DISPLAYNAME_FIELD, formatted)
+            else:
+                await homeserver.delete_profile_field(ghost, FORMATTED_DISPLAYNAME_FIELD)
+        except HomeserverError:
+            logger.info("Could not update formatted display name for %s", ghost, exc_info=True)
+        changes |= {"displayname": name, FORMATTED_DISPLAYNAME_FIELD: formatted}
+    if changes:
+        await _update_member_events(app, ghost, changes)
     await app.state.repository.save_remote_account(remote)
     await apply_profile_fields(app, remote)
     if remote.room_id:
@@ -428,30 +435,17 @@ async def maybe_add_formatted_displayname_on_join(app: FastAPI, event: dict[str,
     except HomeserverError:
         logger.debug("Could not add the formatted display name for %s in %s", ghost, room_id, exc_info=True)
 
-async def _sync_formatted_displayname_rooms(
-    app: FastAPI, ghost: str, name: str, formatted_body: str | None,
-) -> None:
-    """Pushes ``FORMATTED_DISPLAYNAME_FIELD`` into every room ``ghost`` is
-    a member of, as a sibling of its own ``displayname`` there -- per
-    MSC4589, unlike plain ``displayname``/``avatar_url`` (and unlike every
-    other MSC4133 custom profile field too), this one is NOT auto-
-    replicated by the homeserver into member events, so it has to be
-    pushed explicitly, in every room, not just the Remote User Room.
 
-    Enumerated via ``homeserver.get_joined_rooms`` -- the real, complete
-    list of every room this ghost is actually in right now. Confirmed
-    live 2026-11-27 (Haven): a ghost is routinely also a member of OTHER
-    rooms entirely (someone else's Remote User Room they replied in, a
-    shared room, ...) that this bridge never created FOR them -- the
-    earlier version only ever touched the Remote User Room itself, so
-    the field was missing everywhere else ``displayname`` already is.
+async def _update_member_events(app: FastAPI, ghost: str, changes: dict[str, Any]) -> None:
+    """Change these keys (None: remove) of ``ghost``'s own member event in
+    every room it's joined to: ``FORMATTED_DISPLAYNAME_FIELD`` above all,
+    which, unlike plain ``displayname``/``avatar_url``, the homeserver
+    doesn't copy from the profile (MSC4589).
 
-    Reads each room's CURRENT member content first and only adds/removes
-    this one field -- never reconstructing ``membership`` from scratch,
-    so nothing else already on the member event is lost. ``None`` clears
-    the field (the name no longer has any resolvable shortcode, or the
-    feature was turned back off) rather than leaving a stale value whose
-    own emoji no longer match ``displayname``."""
+    Enumerated via ``homeserver.get_joined_rooms``, the complete list: a
+    ghost is routinely also a member of rooms this bridge never created for
+    it (someone else's Remote User Room it replied in, a shared room).
+    Everything else on the current member event is kept."""
     homeserver = app.state.homeserver
     try:
         room_ids = await homeserver.get_joined_rooms(as_user_id=ghost)
@@ -466,16 +460,11 @@ async def _sync_formatted_displayname_rooms(
             continue
         if current is None or current.get("membership") != "join":
             continue
-        content = dict(current)
-        content["displayname"] = name
-        if formatted_body is not None:
-            content[FORMATTED_DISPLAYNAME_FIELD] = {"format": "org.matrix.custom.html", "formatted_body": formatted_body}
-        else:
-            content.pop(FORMATTED_DISPLAYNAME_FIELD, None)
+        content = {key: value for key, value in {**current, **changes}.items() if value is not None}
         try:
             await homeserver.send_state_event(room, "m.room.member", content, as_user_id=ghost, state_key=ghost)
         except HomeserverError:
-            logger.info("Could not update formatted display name for %s in %s", ghost, room, exc_info=True)
+            logger.info("Could not update the member event of %s in %s", ghost, room, exc_info=True)
 
 
 _KEEP = object()  # _dress_room: leave the room name's formatted version as it is

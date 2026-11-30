@@ -47,6 +47,9 @@ def _error_from(response: httpx.Response) -> HomeserverError:
     return HomeserverError(response.status_code, body.get("errcode"), body.get("error"))
 
 
+_NO_PROPAGATION = {"org.matrix.msc4069.propagate": "false"}
+
+
 class HomeserverClient:
     def __init__(self, base_url: str, *, as_token: str, timeout: float = 15.0) -> None:
         self._as_token = as_token
@@ -131,19 +134,23 @@ class HomeserverClient:
         )
         return body["user_id"]
 
-    async def set_display_name(self, user_id: str, display_name: str) -> None:
+    async def set_display_name(self, user_id: str, display_name: str, *, propagate: bool = True) -> None:
+        """``propagate=False``: don't copy it into the user's rooms (MSC4069, on
+        a homeserver that has it; others ignore it)."""
         await self._request(
             "PUT",
             f"/_matrix/client/v3/profile/{quote(user_id, safe='@:')}/displayname",
             json_body={"displayname": display_name},
+            params=None if propagate else _NO_PROPAGATION,
             as_user_id=user_id,
         )
 
-    async def set_avatar_url(self, user_id: str, mxc_uri: str) -> None:
+    async def set_avatar_url(self, user_id: str, mxc_uri: str, *, propagate: bool = True) -> None:
         await self._request(
             "PUT",
             f"/_matrix/client/v3/profile/{quote(user_id, safe='@:')}/avatar_url",
             json_body={"avatar_url": mxc_uri},
+            params=None if propagate else _NO_PROPAGATION,
             as_user_id=user_id,
         )
 
