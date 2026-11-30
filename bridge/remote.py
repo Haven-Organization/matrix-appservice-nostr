@@ -501,6 +501,15 @@ async def _dress_room(
             logger.info("Could not set %s in %s", event_type, room, exc_info=True)
             return None
 
+    async def set_topic(topic: str) -> None:
+        # No empty topic for a room that has none.
+        try:
+            if not topic and not (await homeserver.get_room_state(room, "m.room.topic", as_user_id=ghost) or {}).get("topic"):
+                return
+        except HomeserverError:
+            return
+        await set_state("m.room.topic", {"topic": topic})
+
     if formatted_name is _KEEP:
         try:
             existing = await homeserver.get_room_state(room, "m.room.name", as_user_id=ghost) or {}
@@ -512,7 +521,7 @@ async def _dress_room(
     else:
         name_content = room_name_content(name, formatted_name)  # type: ignore[arg-type]
     await set_state("m.room.name", name_content)
-    await set_state("m.room.topic", {"topic": profile.get("about", "")})
+    await set_topic(profile.get("about", ""))
     if avatar_mxc:
         await set_state("m.room.avatar", {"url": avatar_mxc})
     banner = profile.get("banner")

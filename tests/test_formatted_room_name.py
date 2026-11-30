@@ -200,3 +200,23 @@ def test_a_plain_rename_and_new_avatar_are_one_event_each_room(config, setup, mo
     monkeypatch.setattr(homeserver, "set_avatar_url", refuse)
     _apply_picture(app, remote, "Carol", "https://img.example/3", 30)
     assert [c["displayname"] for c in sent] == ["Carol"]
+
+
+def test_no_empty_topic_for_a_room_without_one(config, setup) -> None:
+    homeserver, repository, remote, room = setup
+    app = _app(config, homeserver, repository, enabled=False)
+
+    def topic():
+        return asyncio.run(homeserver.get_room_state(room, "m.room.topic", as_user_id=GHOST))
+
+    def apply(about, created_at):
+        event = _profile_event("Alice", created_at)
+        event["content"] = f'{{"name": "Alice", "about": "{about}"}}'
+        return asyncio.run(remote_module.apply_profile(app, remote, event))
+
+    apply("", 10)
+    assert topic() is None
+    apply("Hello", 20)
+    assert topic() == {"topic": "Hello"}
+    apply("", 30)
+    assert topic() == {"topic": ""}
