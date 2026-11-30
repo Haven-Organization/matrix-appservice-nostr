@@ -368,13 +368,22 @@ async def apply_profile(app: FastAPI, remote: RemoteAccount, raw: dict[str, Any]
     # The homeserver copies a profile change into the ghost's rooms without
     # its formatted name, which the join hook then has to put back (a
     # second, "made no changes" event per room). With MSC4069, such a
-    # ghost's member events are written here instead, once.
+    # ghost's member events are written here instead, once. Other ghosts'
+    # are left to the homeserver, with one copy for a name and avatar.
     inhibit = formatting and config.bridge.use_msc4069_inhibit_propagation and (update_formatted or had_formatted)
+    # Not copied yet: the avatar's copy right after this has the name too.
+    name_waits = config.bridge.use_msc4069_inhibit_propagation and name_changed and avatar_changed
     try:
         if name_changed:
-            await homeserver.set_display_name(ghost, name, propagate=not inhibit)
+            await homeserver.set_display_name(ghost, name, propagate=not (inhibit or name_waits))
         if avatar_changed:
-            await homeserver.set_avatar_url(ghost, avatar_mxc, propagate=not inhibit)
+            try:
+                await homeserver.set_avatar_url(ghost, avatar_mxc, propagate=not inhibit)
+            except HomeserverError:
+                avatar_changed = False
+                if name_waits and not inhibit:
+                    await homeserver.set_display_name(ghost, name)
+                raise
     except HomeserverError:
         logger.info("Could not update the profile of %s", ghost, exc_info=True)
     changes: dict[str, Any] = {"avatar_url": avatar_mxc} if inhibit and avatar_changed else {}

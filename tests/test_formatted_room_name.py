@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from bridge import remote as remote_module
+from bridge.homeserver_client import HomeserverError
 from bridge.render import FORMATTED_DISPLAYNAME_FIELD, FORMATTED_ROOM_NAME_FIELD, room_name_content
 from bridge.repository import RemoteAccount
 
@@ -176,3 +177,26 @@ def test_a_rename_and_new_avatar_are_one_event_each_room(config, setup, monkeypa
     _apply_picture(app, remote, "Bob", "https://img.example/3", 40)
     [content] = sent
     assert content == {"membership": "join", "displayname": "Bob", "avatar_url": "mxc://example.org/3"}
+
+
+def test_a_plain_rename_and_new_avatar_are_one_event_each_room(config, setup, monkeypatch) -> None:
+    homeserver, repository, remote, room = setup
+
+    async def upload(app, url, ghost):
+        return f"mxc://example.org/{url[-1]}"
+
+    monkeypatch.setattr(remote_module, "_upload_image", upload)
+    app = _with_msc4069(_app(config, homeserver, repository, enabled=False))
+    remote = _apply_picture(app, remote, "Alice", "https://img.example/1", 10)
+    sent = _propagating(homeserver, monkeypatch, honours_msc4069=True)
+    remote = _apply_picture(app, remote, "Bob", "https://img.example/2", 20)
+    assert sent == [{"membership": "join", "displayname": "Bob", "avatar_url": "mxc://example.org/2"}]
+    # The avatar can't be set: the new name still gets to the rooms.
+    sent.clear()
+
+    async def refuse(*args, **kwargs):
+        raise HomeserverError(500, "M_UNKNOWN", "no")
+
+    monkeypatch.setattr(homeserver, "set_avatar_url", refuse)
+    _apply_picture(app, remote, "Carol", "https://img.example/3", 30)
+    assert [c["displayname"] for c in sent] == ["Carol"]
