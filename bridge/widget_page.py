@@ -1724,14 +1724,27 @@ PAGE = r"""<!doctype html>
       el("div", { class: "muted", text: "Loading…" }),
     ]);
     app.appendChild(card);
+    renderToggles(card, "/widget/api/notification_settings", 2, "Couldn't load your notification settings.");
+  }
+
+  // Settings > General: preferences that aren't about notifications.
+  function renderPreferencesCard(app) {
+    const card = el("div", { class: "card" }, [el("h2", { text: "Posting" })]);
+    app.appendChild(card);
+    renderToggles(card, "/widget/api/general_settings", 1, "Couldn't load your settings.");
+  }
+
+  // One toggle per preference, below the card's first ``keep`` nodes.
+  function renderToggles(card, path, keep, failed) {
+    function clear() { while (card.childNodes.length > keep) card.removeChild(card.lastChild); }
     function load() {
-      api("/widget/api/notification_settings").then((data) => {
-        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+      api(path).then((data) => {
+        clear();
         for (const s of data.settings) {
           card.appendChild(el("div", { class: "row" }, [
             toggleButton(s.value ? "\u{2705}" : "\u{1F6AB}", s.label + ": " + (s.value ? "on" : "off"), s.value, (e) => {
               e.target.disabled = true;
-              api("/widget/api/notification_settings", { method: "POST", body: { key: s.key, value: !s.value } })
+              api(path, { method: "POST", body: { key: s.key, value: !s.value } })
                 .then(() => { toast("Done.", true); load(); })
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             }),
@@ -1739,8 +1752,8 @@ PAGE = r"""<!doctype html>
           card.appendChild(el("div", { class: "sub", text: s.description }));
         }
       }).catch((e) => {
-        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
-        card.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load your notification settings." }));
+        clear();
+        card.appendChild(el("div", { class: "muted", text: e.message || failed }));
       });
     }
     load();
@@ -1755,6 +1768,7 @@ PAGE = r"""<!doctype html>
       ]));
     }
     renderThisRoomSection(app);
+    renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
     renderDmFiltersCard(app);
   }

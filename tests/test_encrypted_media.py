@@ -269,3 +269,58 @@ def test_a_notification_shows_the_decrypted_copy(client, homeserver, relay_pool)
     [liked] = [c for c in homeserver.sent_to(notifications) if "liked" in c.get("body", "")]
     assert liked["msgtype"] == "m.image" and homeserver.media[liked["url"]][0] == picture
     assert message
+
+
+def _auto(client):
+    from bridge.user_settings import get_setting
+
+    return client.portal.call(get_setting, client.app.state.repository, "@q:example.org", "auto_decrypt_media")
+
+
+def test_the_always_reaction_sends_and_never_asks_again(client, homeserver, relay_pool) -> None:
+    room = create_id(client).profile_room_id
+    post(client, homeserver, room, _encrypted(homeserver, _png()))
+    [prompt] = _prompts(homeserver, room)
+    assert "React with 🔓" in prompt["content"]["body"]
+    _react(client, homeserver, room, prompt["event_id"], "🔓", sender="@mallory:example.org")
+    assert not _auto(client) and notes(relay_pool) == []
+    _react(client, homeserver, room, prompt["event_id"], "🔓")
+    assert _auto(client) and len(notes(relay_pool)) == 1
+    body = homeserver.sent_to(room)[-1]["body"]
+    assert body.startswith("✅ Sent. ") and "set auto_decrypt_media off" in body
+
+    # Another file: straight out, with nothing said.
+    said = len(homeserver.sent_to(room))
+    post(client, homeserver, room, _encrypted(homeserver, _png(), "second"))
+    assert len(notes(relay_pool)) == 2 and len(_prompts(homeserver, room)) == 1
+    assert not any("Sent" in c.get("body", "") for c in homeserver.sent_to(room)[said:])
+
+
+def test_a_later_bridge_waits_for_a_copy_being_made(config, repository, homeserver, relay_pool) -> None:
+    from bridge.user_settings import set_setting
+
+    with _shared_client(config, repository, homeserver, relay_pool, [AP, NOSTR]) as client:
+        room = create_id(client).profile_room_id
+        client.portal.call(set_setting, client.app.state.repository, "@q:example.org", "auto_decrypt_media", "on")
+        picture = _png()
+        message = homeserver._store(room, "m.room.message", _encrypted(homeserver, picture), "@q:example.org")
+        homeserver._store(room, ANNOUNCE_TYPE, {
+            "m.relates_to": {"rel_type": ANNOUNCE_TYPE, "event_id": message["event_id"]},
+            "encrypted_url": message["content"]["file"]["url"], "info": {}}, AP)
+        transact(client, message)
+        assert _prompts(homeserver, room) == [] and notes(relay_pool) == []
+        assert not any(data == picture for data, _ in homeserver.media.values())
+
+
+def test_the_always_reaction_on_a_siblings_prompt_counts_here(config, repository, homeserver, relay_pool) -> None:
+    with _shared_client(config, repository, homeserver, relay_pool, [AP, NOSTR]) as client:
+        room = create_id(client).profile_room_id
+        message = homeserver._store(room, "m.room.message", _encrypted(homeserver, _png()), "@q:example.org")
+        question = homeserver._store(room, "m.room.message", {
+            "msgtype": "m.text", "body": "⚠️q, this message is encrypted. ...",
+            PROMPT_FIELD: {"prompt_for": message["event_id"]},
+            "m.relates_to": {"rel_type": "m.thread", "event_id": message["event_id"], "is_falling_back": True}}, AP)
+        _react(client, homeserver, room, question["event_id"], "🔓", sender="@mallory:example.org")
+        assert not _auto(client)
+        _react(client, homeserver, room, question["event_id"], "🔓")
+        assert _auto(client) and notes(relay_pool) == []

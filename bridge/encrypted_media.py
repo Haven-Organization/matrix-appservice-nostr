@@ -23,6 +23,13 @@ a copy (``encrypted_media.bridges``, in the order they ask):
    ciphertext's hash, so no bridge has to trust another), and publishes the
    post with it.
 
+Answering with 🔓 instead of 👍 confirms and also turns on the sender's
+``auto_decrypt_media`` preference (``bridge.user_settings``): they are never
+asked again. Every listed bridge that sees the reaction turns on its own.
+For such a sender, the bridge whose turn it is makes the copy straight away.
+It first announces, without a ``url``, that it is on it, so a later bridge
+neither asks nor makes a second copy meanwhile.
+
 The copies are remembered as ``media_copies`` rows (``encrypted:<mxc>``):
 bookkeeping only, like every other copy.
 """
@@ -44,6 +51,7 @@ from bridge import confirm
 from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice
 from bridge.tasks import run_in_background
+from bridge.user_settings import get_setting, set_setting
 from bridge.users import bot_mxid
 
 logger = logging.getLogger(__name__)
@@ -53,6 +61,9 @@ PROMPT_FIELD = "software.haven.encrypted_media"
 # A decrypted copy, announced by the bridge that made it.
 ANNOUNCE_TYPE = "software.haven.decrypted_media"
 ACTION = "decrypt_media"
+# Confirms, and never asks this sender again.
+ALWAYS_REACTION = "🔓"
+AUTO_SETTING = "auto_decrypt_media"
 _MEDIA_MSGTYPES = ("m.image", "m.video", "m.audio", "m.file")
 # The ActivityPub bridge's marker for its question, kept so it knows ours.
 _MARKER = "this message is encrypted"
@@ -163,14 +174,32 @@ async def _hold(app: FastAPI, room_id: str, event: dict[str, Any]) -> None:
     rank = _rank(app)
     if rank:
         await asyncio.sleep(rank * app.state.config.encrypted_media.wait_seconds)
-        for related in await _related(app, room_id, event_id):
-            if related.get("type") == ANNOUNCE_TYPE:
-                await on_announce(app, related)
-                return
+        found = await _related(app, room_id, event_id)
+        announces = [e for e in found if e.get("type") == ANNOUNCE_TYPE]
+        if announces:
+            # One without a url only says a copy is being made.
+            done = next((e for e in announces if (e.get("content") or {}).get("url")), None)
+            if done is not None:
+                await on_announce(app, done)
+            return
+        for related in found:
             asked = ((related.get("content") or {}).get(PROMPT_FIELD) or {}).get("prompt_for")
             if asked == event_id or _MARKER in str((related.get("content") or {}).get("body") or ""):
                 return
-    await _ask(app, room_id, event)
+    if await get_setting(app.state.repository, event.get("sender", ""), AUTO_SETTING):
+        await _upload_without_asking(app, room_id, event)
+    else:
+        await _ask(app, room_id, event)
+
+
+async def _upload_without_asking(app: FastAPI, room_id: str, event: dict[str, Any]) -> None:
+    """The sender chose not to be asked: as if they had confirmed, quietly
+    (only a failure is said in the room)."""
+    event_id = event.get("event_id", "")
+    file = encrypted_file(_media_part(event.get("content") or {}))
+    if file is not None and set(_bridges(app)) - {bot_mxid(app.state.config)}:
+        await announce(app, room_id, event_id, {}, file, None)
+    await _confirmed(app, room_id, event.get("sender", ""), {"event_id": event_id}, quiet=True)
 
 
 async def _ask(app: FastAPI, room_id: str, event: dict[str, Any]) -> None:
@@ -183,7 +212,8 @@ async def _ask(app: FastAPI, room_id: str, event: dict[str, Any]) -> None:
     pill = f'<a href="https://matrix.to/#/{html.escape(sender, quote=True)}">{html.escape(name)}</a>'
     what = ("To post it to your linked networks, the bridges need one decrypted copy of it on your homeserver, "
             "which they all share.")
-    how = 'Reply "confirm" to this message, or react with 👍, to upload it.'
+    how = ('Reply "confirm" to this message, or react with 👍, to upload it. '
+           f"React with {ALWAYS_REACTION} to upload it and never be asked again.")
     await confirm.ask(
         app, room_id, action=ACTION, user=sender, args={"event_id": event_id},
         plain=f"⚠️{name}, {_MARKER}. {what}\n\n{how}",
@@ -201,29 +231,54 @@ async def _ask(app: FastAPI, room_id: str, event: dict[str, Any]) -> None:
 async def maybe_claim_answer(request: Any, event: dict[str, Any]) -> bool:
     """A "confirm" or 👍 answering another listed bridge's question (its own
     bridge acts on it): kept in Matrix, never published as a post or a
-    reaction here. Runs after this bridge's own confirmations."""
+    reaction here. Runs after this bridge's own confirmations. Also a 🔓
+    (confirm, and never ask again) on any listed bridge's question, this
+    one's included."""
     from bridge.confirm import _first_line_after_fallback, _reply_target, is_confirm_reaction
 
     app = request.app
     others = set(_bridges(app)) - {bot_mxid(app.state.config)}
-    if not others:
-        return False
     content = event.get("content") or {}
+    always = False
     if event.get("type") == "m.reaction":
         relation = content.get("m.relates_to") or {}
-        target = relation.get("event_id") if is_confirm_reaction(str(relation.get("key") or "")) else None
+        key = str(relation.get("key") or "")
+        always = relation.get("rel_type") == "m.annotation" and key.replace("\ufe0f", "").strip() == ALWAYS_REACTION
+        target = relation.get("event_id") if always or is_confirm_reaction(key) else None
     elif event.get("type") == "m.room.message" and _first_line_after_fallback(content).strip().lower() == "confirm":
         target = _reply_target(content)
     else:
         return False
-    if not isinstance(target, str):
+    if not isinstance(target, str) or not (others or always):
         return False
     try:
         question = await app.state.homeserver.get_event(event.get("room_id", ""), target, as_user_id=bot_mxid(app.state.config))
     except HomeserverError:
         return False
     asked = (question or {}).get("content") or {}
+    if always and (question or {}).get("sender") in others | {bot_mxid(app.state.config)}:
+        field = asked.get(PROMPT_FIELD)
+        post_id = field.get("prompt_for") if isinstance(field, dict) else None
+        if isinstance(post_id, str):
+            room_id, sender = event.get("room_id", ""), event.get("sender", "")
+            chosen = await _never_ask_again(app, room_id, post_id, sender)
+            if chosen and (question or {}).get("sender") not in others:
+                await _confirmed(app, room_id, sender, {"event_id": post_id}, always=True)
+            return True
     return (question or {}).get("sender") in others and (PROMPT_FIELD in asked or _MARKER in str(asked.get("body") or ""))
+
+
+async def _never_ask_again(app: FastAPI, room_id: str, event_id: str, user: str) -> bool:
+    """Turn on ``auto_decrypt_media`` for ``user``, if the post asked about
+    is theirs."""
+    try:
+        post = await app.state.homeserver.get_event(room_id, event_id, as_user_id=bot_mxid(app.state.config))
+    except HomeserverError:
+        return False
+    if not post or post.get("sender") != user:
+        return False
+    await set_setting(app.state.repository, user, AUTO_SETTING, "on")
+    return True
 
 
 # -- the copy --------------------------------------------------------------------------------
@@ -268,12 +323,13 @@ async def _decrypt(app: FastAPI, content: dict[str, Any], file: dict[str, Any]) 
         return None
 
 
-async def announce(app: FastAPI, room_id: str, event_id: str, content: dict[str, Any], file: dict[str, Any], mxc: str) -> None:
+async def announce(app: FastAPI, room_id: str, event_id: str, content: dict[str, Any], file: dict[str, Any], mxc: str | None) -> None:
+    """Without ``mxc``: a copy is being made (no ``url`` yet)."""
     info = {k: v for k, v in (content.get("info") or {}).items() if not k.startswith("thumbnail_") and k != "xyz.amorgan.blurhash"}
     try:
         await app.state.homeserver.send_message_event(room_id, {
             "m.relates_to": {"rel_type": ANNOUNCE_TYPE, "event_id": event_id},
-            "url": mxc, "encrypted_url": file["url"], "info": info,
+            **({"url": mxc} if mxc is not None else {}), "encrypted_url": file["url"], "info": info,
         }, as_user_id=bot_mxid(app.state.config), event_type=ANNOUNCE_TYPE)
     except HomeserverError:
         logger.warning("Could not announce the decrypted copy of %s", file["url"], exc_info=True)
@@ -294,7 +350,12 @@ async def announce_if_needed(app: FastAPI, room_id: str, event: dict[str, Any]) 
     await announce(app, room_id, event.get("event_id", ""), content, file, mxc)
 
 
-async def _confirmed(app: FastAPI, room_id: str, sender: str, args: dict[str, Any]) -> None:
+async def _confirmed(
+    app: FastAPI, room_id: str, sender: str, args: dict[str, Any], *, always: bool = False, quiet: bool = False
+) -> None:
+    """Make the copy and publish the post. ``always``: its sender just chose
+    never to be asked again. ``quiet``: they weren't asked, so say nothing if
+    it works."""
     event_id = str(args.get("event_id") or "")
     try:
         post = await app.state.homeserver.get_event(room_id, event_id, as_user_id=bot_mxid(app.state.config))
@@ -313,8 +374,15 @@ async def _confirmed(app: FastAPI, room_id: str, sender: str, args: dict[str, An
     if _bridges(app):
         await announce(app, room_id, event_id, content, file, mxc)
     await republish(app, post)
-    if await _went_out(app, event_id):
-        await _thread_notice(app, room_id, event_id, "✅ Sent.")
+    if quiet:
+        return
+    note = ""
+    if always:
+        prefix = app.state.config.appservice.command_prefix
+        note = f'Encrypted files are now sent without asking. "{prefix}set {AUTO_SETTING} off" to be asked again.'
+    sent = "✅ Sent." if await _went_out(app, event_id) else ""
+    if sent or note:
+        await _thread_notice(app, room_id, event_id, " ".join(part for part in (sent, note) if part))
 
 
 confirm.register(ACTION, _confirmed)

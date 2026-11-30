@@ -1113,6 +1113,11 @@ share it: one question, one copy.
 - **Confirming.** The sender replies "confirm" to the question, or reacts 👍
   (any skin tone). Only the bridge that asked acts on it. Only
   this question takes reactions; a 👍 on any other warning is just a reaction.
+- **Never asking again.** Reacting 🔓 instead confirms and turns on the
+  sender's `auto_decrypt_media` preference, in every listed bridge that sees
+  the reaction. For such a sender, the bridge whose turn it is makes the copy
+  straight away, first announcing (without a `url`) that it is on it, so no
+  later bridge asks or makes a second copy.
 - **The copy.** The bridge that asked downloads the file, checks it against
   `hashes.sha256`, decrypts it (AES-256-CTR), uploads it once and announces
   it: a `software.haven.decrypted_media` event related to the post

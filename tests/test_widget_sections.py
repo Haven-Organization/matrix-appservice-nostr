@@ -188,6 +188,11 @@ def test_notification_settings(client, homeserver) -> None:
     after = {s["key"]: s["value"] for s in call("/widget/api/notification_settings").json()["settings"]}
     assert after["notify_follows"] is False and after["notify_likes"] is True
     assert call("/widget/api/notification_settings", {"key": "nonsense", "value": True}).status_code == 400
+    [general] = call("/widget/api/general_settings").json()["settings"]
+    assert general["key"] == "auto_decrypt_media" and general["value"] is False
+    assert call("/widget/api/general_settings", {"key": "auto_decrypt_media", "value": True}).status_code == 200
+    assert call("/widget/api/general_settings").json()["settings"][0]["value"] is True
+    assert call("/widget/api/general_settings", {"key": "notify_likes", "value": True}).status_code == 400
 
 
 def test_room_recovery_and_dm_filters(client, homeserver) -> None:

@@ -194,18 +194,39 @@ async def own_profile(request: Request, room_id: str, id: str = "") -> JSONRespo
     })
 
 
+@router.get("/widget/api/general_settings")
+async def general_settings(request: Request, room_id: str) -> JSONResponse:
+    """The Settings > General tab's preferences, as the Notifications tab's."""
+    from bridge.user_settings import GENERAL_KEYS
+
+    return await _preferences(request, room_id, GENERAL_KEYS)
+
+
+@router.post("/widget/api/general_settings")
+async def set_general_setting(request: Request) -> JSONResponse:
+    from bridge.user_settings import GENERAL_KEYS
+
+    return await _set_preference(request, GENERAL_KEYS)
+
+
 @router.get("/widget/api/notification_settings")
 async def notification_settings(request: Request, room_id: str) -> JSONResponse:
     """The Settings > Notifications tab: each notification preference
     (``bridge.user_settings``) with its label, description and value."""
-    from bridge.user_settings import NOTIFICATION_KEYS, SETTINGS
+    from bridge.user_settings import NOTIFICATION_KEYS
+
+    return await _preferences(request, room_id, NOTIFICATION_KEYS)
+
+
+async def _preferences(request: Request, room_id: str, keys: tuple[str, ...]) -> JSONResponse:
+    from bridge.user_settings import SETTINGS
 
     user = await _member(request, room_id)
     repository = request.app.state.repository
     return _json({"has_identity": True, "settings": [
         {"key": key, "label": SETTINGS[key].label, "description": SETTINGS[key].description,
          "value": await get_setting(repository, user, key)}
-        for key in NOTIFICATION_KEYS
+        for key in keys
     ]})
 
 
@@ -213,13 +234,19 @@ async def notification_settings(request: Request, room_id: str) -> JSONResponse:
 async def set_notification_setting(request: Request) -> JSONResponse:
     """Turn one notification preference on or off (``{"key", "value"}``),
     as ``[set`` does."""
-    from bridge.user_settings import NOTIFICATION_KEYS, set_setting
+    from bridge.user_settings import NOTIFICATION_KEYS
+
+    return await _set_preference(request, NOTIFICATION_KEYS)
+
+
+async def _set_preference(request: Request, keys: tuple[str, ...]) -> JSONResponse:
+    from bridge.user_settings import set_setting
 
     body = await _body(request)
     user = await _member(request, body["room_id"])
     key = body.get("key")
-    if key not in NOTIFICATION_KEYS:
-        raise HTTPException(400, "Unknown notification setting")
+    if key not in keys:
+        raise HTTPException(400, "Unknown setting")
     message = await set_setting(request.app.state.repository, user, key, "on" if body.get("value") else "off")
     return _json({"ok": True, "message": message})
 

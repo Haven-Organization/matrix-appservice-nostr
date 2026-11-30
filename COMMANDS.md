@@ -253,8 +253,9 @@ Your own preferences, as matrix-appservice-activitypub's `;set`. They belong to 
 
 - `notification_mentions` (default on): whether the bot's notifications of someone's follow, reply, mention, reaction, repost, zap or community invite tag you, so they show in your client's Notifications panel (Element's bell) and highlight like a mention. A notifications room set to "Mentions & keywords" then pings for each; a muted room stays muted. Off, they're plain messages and the room's own notification setting alone decides. Command replies are never tagged.
 - `notify_follows`, `notify_likes`, `notify_reactions`, `notify_reposts`, `notify_quotes`, `notify_replies`, `notify_mentions`, `notify_zaps`, `notify_invites` (default on): which of the bot's notifications you get: new followers, likes, emoji reactions, reposts, quotes, replies (to your posts or your reactions), mentions, zaps and Concord community invites. Off, that kind isn't sent at all. A mention or zap that reaches the relay only to notify you is then refused rather than stored.
+- `auto_decrypt_media` (default off): encrypted files you forward out of an end-to-end encrypted room are sent without asking you first, the decrypted copy being made in the background (a failure is still said). Reacting with 🔓 to the bot's question turns it on, here and in the other bridges listed in `encrypted_media.bridges`; `set` and the widget change only this bridge's, so turn it off in each. The widget's Settings > General tab has a toggle for it.
 
-The widget's Settings > Notifications tab has a toggle for each of these.
+The widget's Settings > Notifications tab has a toggle for each of the notification ones.
 
 ## Admin
 
