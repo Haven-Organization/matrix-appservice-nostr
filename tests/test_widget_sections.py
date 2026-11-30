@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import json
 import time
+from functools import partial
 
 from bridge import concord, groups
+from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 from bridge.nostr import nip19
+from bridge.users import bot_mxid
 from tests.test_concord import FakeCommunity
 from tests.test_federation import Stranger
 from tests.test_groups import FakeGroup, RELAY as GROUP_RELAY
@@ -235,6 +238,33 @@ def test_leaving_a_nip29_group(client, homeserver, relay_pool) -> None:
     assert (state.room, "@q:example.org") in homeserver.kicked
     assert run(client, groups.load, client.app, GROUP_RELAY, group.id).members == []
     assert call("/widget/api/communities").json()["groups"] == []
+
+
+def test_a_communitys_images_are_for_its_members(client, homeserver, relay_pool) -> None:
+    send(client, message("[create profile"))
+    community = FakeCommunity(relay_pool)
+    send(client, message(f"[join {community.link()}"))
+    state = run(client, concord.load, client.app, community.id)
+    bot = bot_mxid(client.app.state.config)
+    images = {}
+    for which, event_type in (("icon", "m.room.avatar"), ("banner", PROFILE_BANNER_STATE_TYPE)):
+        images[which] = which.encode()
+        mxc = run(client, partial(homeserver.upload_media, images[which], "image/png", which, as_user_id=bot))
+        run(client, partial(homeserver.send_state_event, state.space, event_type, {"url": mxc}, as_user_id=bot))
+
+    def get(call, which, community_id=state.id):
+        return call(f"/widget/api/communities/image?community={community_id}&which={which}")
+
+    call = widget(client, homeserver)
+    for which, data in images.items():
+        response = get(call, which)
+        assert response.status_code == 200 and response.content == data and response.headers["content-type"] == "image/png"
+    assert get(call, "other").status_code == get(call, "icon", "nope").status_code == 404
+    svg = run(client, partial(homeserver.upload_media, b"<svg/>", "image/svg+xml", "x", as_user_id=bot))
+    run(client, partial(homeserver.send_state_event, state.space, "m.room.avatar", {"url": svg}, as_user_id=bot))
+    assert get(call, "icon").status_code == 404
+    send(client, message("[leave PosterChan"))
+    assert get(call, "banner").status_code == 404
 
 
 def test_leaving_a_concord_community_with_the_command(client, homeserver, relay_pool) -> None:

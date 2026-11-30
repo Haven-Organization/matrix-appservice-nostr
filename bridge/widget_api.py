@@ -16,7 +16,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from bridge import ids
 from bridge.homeserver_client import HomeserverError
@@ -532,6 +532,21 @@ async def communities_list(request: Request, room_id: str) -> JSONResponse:
 
     user = await _member(request, room_id)
     return _json(await communities.list_for(request.app, user))
+
+
+@router.get("/widget/api/communities/image")
+async def communities_image(request: Request, room_id: str, community: str, which: str) -> Response:
+    from bridge import communities
+
+    user = await _member(request, room_id)
+    try:
+        media = await communities.community_image(request.app, user, community, which)
+    except HomeserverError:
+        media = None
+    if media is None:
+        raise HTTPException(404, "No image.")
+    return Response(media.content, media_type=media.content_type.partition(";")[0].strip(),
+                    headers={**_NO_STORE, "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/widget/api/communities/join")

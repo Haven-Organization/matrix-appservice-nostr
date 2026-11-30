@@ -15,7 +15,13 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge import concord, groups
+from bridge.homeserver_client import MediaDownload
 from bridge.messages import notice
+from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
+from bridge.users import bot_mxid
+
+# What the widget may show from the media repository: no SVG.
+IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"})
 
 
 def _role(community: concord.Community, pubkey: str) -> str:
@@ -72,10 +78,33 @@ async def list_for(app: FastAPI, user: str) -> dict[str, list[dict[str, Any]]]:
         out["groups"].append({
             "id": group.id, "relay": group.relay, "host": group.host, "key": group.key,
             "name": group.name or group.id, "about": group.about, "room_id": group.room,
-            "private": group.private, "closed": group.closed, "role": "admin" if admin else "member",
+            "avatar_url": group.picture or None, "private": group.private, "closed": group.closed, "role": "admin" if admin else "member",
             "as": [f"{m.name}@{domain}" for m in mine], "members": len(group.present),
         })
     return out
+
+
+async def community_image(app: FastAPI, user: str, community_id: str, which: str) -> MediaDownload | None:
+    """The icon or banner of a Concord community ``user`` is in, as shown on
+    its Space, or None. Its members only: it may be sealed for them."""
+    if which not in ("icon", "banner"):
+        return None
+    found = await find(app, user, community_id) if community_id else None
+    if found is None or found[0] != "concord" or found[1].id != community_id:
+        return None
+    community = found[1]
+    homeserver = app.state.homeserver
+    mxc = community.shown.get("icon_mxc") if which == "icon" else None
+    if community.space:
+        event_type = "m.room.avatar" if which == "icon" else PROFILE_BANNER_STATE_TYPE
+        state = await homeserver.get_room_state(community.space, event_type, as_user_id=bot_mxid(app.state.config))
+        mxc = (state or {}).get("url") or mxc
+    if not isinstance(mxc, str):
+        return None
+    media = await homeserver.download_media(mxc)
+    if media is None or media.content_type.partition(";")[0].strip().lower() not in IMAGE_TYPES:
+        return None
+    return media
 
 
 async def find(app: FastAPI, user: str, reference: str, room_id: str = "") -> tuple[str, Any] | None:

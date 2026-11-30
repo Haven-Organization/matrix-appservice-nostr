@@ -961,6 +961,24 @@ PAGE = build_page(r"""<!doctype html>
 
   let communitiesCache = null;
 
+  // A community's images may be sealed for its members, so they're fetched
+  // with the session. Each is fetched once while the widget is open.
+  const communityImages = {};
+  function communityImage(id, which) {
+    const key = id + " " + which;
+    if (!communityImages[key]) {
+      const path = withRoom("/widget/api/communities/image?community=" + encodeURIComponent(id) + "&which=" + which);
+      communityImages[key] = fetch(path, { headers: { "Authorization": "Bearer " + sessionId } })
+        .then((res) => {
+          if (res.ok) return res.blob().then((data) => URL.createObjectURL(data));
+          if (res.status !== 404) delete communityImages[key];
+          return null;
+        })
+        .catch(() => { delete communityImages[key]; return null; });
+    }
+    return communityImages[key];
+  }
+
   function renderCommunitiesTab(app) {
     const linkInput = el("input", { type: "text", placeholder: "Concord invite link, or a NIP-29 group (naddr1… or relay.example'group)" });
     const nameInput = el("input", { type: "text", placeholder: "name of a new community" });
@@ -985,16 +1003,20 @@ PAGE = build_page(r"""<!doctype html>
       concordList.innerHTML = "";
       if (!data.concord.length) concordList.appendChild(el("div", { class: "muted", text: "None yet." }));
       data.concord.forEach((c) => {
-        concordList.appendChild(tile({
-          avatar: c.avatar_url, name: c.name, handle: "as " + c.as.join(", "),
+        const node = tile({
+          name: c.name, handle: "as " + c.as.join(", "),
           foot: c.role + " · " + c.channels.length + " channel" + (c.channels.length === 1 ? "" : "s"),
           action: c.space_id ? small(linkButton("Open", matrixToUrl(c.space_id))) : null,
-        }, () => { clearOverlays(); communityView = { id: c.id }; render(); }));
+        }, () => { clearOverlays(); communityView = { id: c.id }; render(); });
+        concordList.appendChild(node);
+        communityImage(c.id, "icon").then((url) => { if (url) node.querySelector(".avatar").replaceWith(avatarEl(url, c.name)); });
+        communityImage(c.id, "banner").then((url) => { if (url) node.querySelector(".tile-banner").style.backgroundImage = 'url("' + url + '")'; });
       });
       groupList.innerHTML = "";
       if (!data.groups.length) groupList.appendChild(el("div", { class: "muted", text: "None yet." }));
       data.groups.forEach((g) => {
         groupList.appendChild(el("div", { class: "list-item stack" }, [
+          avatarEl(g.avatar_url, g.name),
           el("div", { class: "meta" }, [
             el("div", { class: "name wrap" }, [
               el("span", { text: g.name }), badge(g.role, g.role !== "member"), g.private ? badge("private") : null,
@@ -1028,19 +1050,25 @@ PAGE = build_page(r"""<!doctype html>
       const c = data.concord.find((x) => x.id === view.id);
       content.innerHTML = "";
       if (!c) { content.appendChild(loadingNote("You're not in that community any more.")); return; }
+      const top = [
+        c.space_id ? small(linkButton("Open space", matrixToUrl(c.space_id))) : null,
+        c.can_leave ? small(dangerButton("Leave", withConfirm("Leave " + c.name + "? You'll be taken out of its rooms.", (btn) => leaveCommunity("concord", c.id, btn)))) : null,
+      ];
+      const extra = [
+        el("div", { class: "row" }, [badge(c.role, c.role !== "member")]),
+        el("div", { class: "sub", text: c.members + " members · you're in as " + c.as.join(", ") }),
+      ];
+      const header = (icon, banner) => profileHeader({ avatar: icon, banner: banner, name: c.name, bioText: c.description, top: top, extra: extra });
+      let head = header(null, null);
+      content.appendChild(head);
+      Promise.all([communityImage(c.id, "icon"), communityImage(c.id, "banner")]).then((urls) => {
+        if (!urls[0] && !urls[1]) return;
+        const shown = header(urls[0], urls[1]);
+        head.replaceWith(shown);
+        head = shown;
+      });
       const page = el("div", { class: "pad" });
       content.appendChild(page);
-      const head = el("div", { class: "section" }, [
-        el("h2", { text: c.name }),
-        el("div", { class: "row" }, [badge(c.role, c.role !== "member")]),
-        c.description ? el("div", { class: "sub", text: c.description }) : null,
-        el("div", { class: "sub", text: c.members + " members · you're in as " + c.as.join(", ") }),
-        el("div", { class: "row" }, [
-          c.space_id ? linkButton("Open space", matrixToUrl(c.space_id)) : null,
-          c.can_leave ? dangerButton("Leave", withConfirm("Leave " + c.name + "? You'll be taken out of its rooms.", (btn) => leaveCommunity("concord", c.id, btn))) : null,
-        ]),
-      ]);
-      page.appendChild(head);
       page.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "Channels" }),
         el("div", { class: "list" }, c.channels.length ? c.channels.map((ch) => el("div", { class: "list-item" }, [
