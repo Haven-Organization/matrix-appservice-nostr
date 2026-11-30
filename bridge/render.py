@@ -172,6 +172,16 @@ def room_name_content(name: str, formatted_body: str | None) -> dict[str, Any]:
     return content
 
 
+def profile_name_html(profile: dict[str, Any], label: str) -> str:
+    """A pill's text: the profile's MSC4589 formatted displayname (custom
+    emoji as images) when it has one for this same plain name, as clients
+    don't draw emoji from a plain name; else the escaped label."""
+    formatted = profile.get(FORMATTED_DISPLAYNAME_FIELD)
+    if isinstance(formatted, dict) and profile.get("displayname") == label and formatted.get("formatted_body"):
+        return str(formatted["formatted_body"])
+    return html.escape(label)
+
+
 async def build_formatted_displayname(
     app: FastAPI, raw: dict[str, Any], as_user_id: str, display_name: str,
 ) -> str | None:

@@ -22,6 +22,7 @@ from fastapi import FastAPI
 
 from bridge.homeserver_client import HomeserverError
 from bridge.notifications import notify
+from bridge.render import profile_name_html
 from bridge.repository import NostrId
 from bridge.users import bot_mxid
 
@@ -107,8 +108,8 @@ async def post_preview(app: FastAPI, room_id: str, event_id: str) -> tuple[str, 
 
 async def actor_parts(app: FastAPI, pubkey: str) -> tuple[str, str]:
     """(plain label, HTML pill) for whoever did something: a local ID's
-    owner, or the account's ghost. The pill's text is their name, its title
-    their handle; an empty pill would vanish from notification text."""
+    owner, or the account's ghost. The pill's text is their name (custom
+    emoji as images), its title their handle; an empty pill would vanish from notification text."""
     from bridge import remote as remotes
 
     repository = app.state.repository
@@ -116,22 +117,19 @@ async def actor_parts(app: FastAPI, pubkey: str) -> tuple[str, str]:
     if local is not None:
         handle = f"{local.name}@{app.state.config.bridge.domain}"
         mxid = local.matrix_user_id
-        try:
-            name = (await app.state.homeserver.get_profile(mxid)).get("displayname") or handle
-        except HomeserverError:
-            name = handle
     else:
         remote = await remotes.get_or_create_remote(app, pubkey)
         handle = remote.nip05 or remotes.short_npub(pubkey)
         mxid = remote.ghost_user_id
-        try:
-            name = (await app.state.homeserver.get_profile(mxid)).get("displayname") or handle
-        except HomeserverError:
-            name = handle
+    try:
+        profile = await app.state.homeserver.get_profile(mxid)
+    except HomeserverError:
+        profile = {}
+    name = profile.get("displayname") or handle
     label = f"{name} ({handle})" if name != handle else name
     pill = (
         f'<a href="https://matrix.to/#/{html.escape(mxid, quote=True)}" title="{html.escape(handle, quote=True)}">'
-        f"{html.escape(name)}</a>"
+        f"{profile_name_html(profile, name)}</a>"
     )
     return label, pill
 

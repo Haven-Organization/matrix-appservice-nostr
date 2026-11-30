@@ -382,3 +382,30 @@ def test_name_pills_carry_the_formatted_displayname() -> None:
     assert asyncio.run(_name_pill(app, "@a:example.org", "Old name")).endswith(">Old name</a>")
     assert asyncio.run(_name_pill(app, "@b:example.org", "Plain <b>")).endswith(">Plain &lt;b&gt;</a>")
     assert asyncio.run(_name_pill(app, None, "No <one>")) == "No &lt;one&gt;"
+
+
+def test_notification_pills_carry_the_formatted_displayname() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from bridge.notify_format import actor_parts
+
+    emoji = '<img data-mx-emoticon src="mxc://example.org/e" alt=":choom:" title=":choom:">'
+    profile = {"displayname": "DJ :choom:"}
+
+    class Homeserver:
+        async def get_profile(self, mxid):
+            return profile
+
+    class Repository:
+        async def get_id_by_pubkey(self, pubkey):
+            return SimpleNamespace(name="dj", matrix_user_id="@dj:example.org")
+
+    app = SimpleNamespace(state=SimpleNamespace(
+        homeserver=Homeserver(), repository=Repository(),
+        config=SimpleNamespace(bridge=SimpleNamespace(domain="example.org"))))
+    start = '<a href="https://matrix.to/#/@dj:example.org" title="dj@example.org">'
+    assert asyncio.run(actor_parts(app, "ab")) == ("DJ :choom: (dj@example.org)", f"{start}DJ :choom:</a>")
+    profile["org.matrix.msc4589.formatted_displayname"] = {
+        "format": "org.matrix.custom.html", "formatted_body": f"DJ {emoji}"}
+    assert asyncio.run(actor_parts(app, "ab")) == ("DJ :choom: (dj@example.org)", f"{start}DJ {emoji}</a>")

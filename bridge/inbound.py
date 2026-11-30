@@ -63,7 +63,7 @@ from bridge.nostr import event as nostr_event
 from bridge.nostr import nip19
 from bridge import notify_format
 from bridge.notifications import notify
-from bridge.render import FORMATTED_DISPLAYNAME_FIELD, message_content, render
+from bridge.render import message_content, profile_name_html, render
 from bridge.repository import EventRow, NostrId, RemoteAccount
 from bridge.users import bot_mxid
 
@@ -188,21 +188,15 @@ async def _ghost_label(app: FastAPI, remote: RemoteAccount) -> str:
 
 
 async def _name_pill(app: FastAPI, mxid: str | None, label: str) -> str:
-    """``label`` as a pill of ``mxid``, its text the MSC4589 formatted
-    displayname (custom emoji as images) when ``mxid``'s profile has one for
-    that same plain name, as clients don't draw emoji from a plain name.
-    Without ``mxid``, just the escaped label."""
+    """``label`` as a pill of ``mxid``, its custom emoji as images (see
+    ``profile_name_html``). Without ``mxid``, just the escaped label."""
     if not mxid:
         return html.escape(label)
-    inner = html.escape(label)
     try:
         profile = await app.state.homeserver.get_profile(mxid)
     except HomeserverError:
         profile = {}
-    formatted = profile.get(FORMATTED_DISPLAYNAME_FIELD)
-    if isinstance(formatted, dict) and profile.get("displayname") == label and formatted.get("formatted_body"):
-        inner = str(formatted["formatted_body"])
-    return f'<a href="https://matrix.to/#/{html.escape(mxid)}">{inner}</a>'
+    return f'<a href="https://matrix.to/#/{html.escape(mxid)}">{profile_name_html(profile, label)}</a>'
 
 
 def _event_link(room_id: str, event_id: str) -> str:
