@@ -1,300 +1,38 @@
 """The widget's page (``GET /widget``): one HTML document with its CSS and
 script inline, served by ``bridge.widget``.
 
-Its shell, components, styles and helpers are the same as the sibling
-bridges' widgets (matrix-appservice-activitypub's is the reference), so
-the three look and behave alike; only the accent color (purple here) and
-the sections that depend on the network differ.
+Its shell, components, styles and helpers are ``bridge.widget_ui``, the
+same files as in the sibling bridges, so the three widgets look and behave
+alike; only the accent color (purple here) and the sections that depend on
+the network differ.
 """
 
-PAGE = r"""<!doctype html>
-<html>
+from bridge.widget_ui import build_page
+
+PAGE = build_page(r"""<!doctype html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nostr Bridge</title>
 <style>
-  :root {
-    --bg: #ffffff; --card: #ffffff; --border: #e1e6ec;
-    --text: #1b1d22; --muted: #656d77; --muted2: #818a95;
-    --accent: #662482; --accent-text: #ffffff; --hover: #f0f2f5;
-    --danger: #dc2626; --danger-bg: #fef2f2; --ok-bg: #f0fdf4; --ok-text: #15803d;
-    --radius-card: 12px; --radius-inner: 8px; --radius-chip: 6px;
-  }
+/*UI_CSS*/
+  /* Nostr: purple where Haven is green. */
+  :root { --accent: #662482; --accent-hover: #57206f; --accent-pressed: #491a5e; --accent-subtle: #f1e6f6; --accent-line: #cfa9e0; }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #101317; --card: #101317; --border: #26282d; --text: #ebeef2;
-      --muted: #808994; --muted2: #656c76; --accent: #b77ad6; --accent-text: #101317;
-      --hover: #1d1f24; --danger: #f87171; --danger-bg: #2a1618; --ok-bg: #12241a; --ok-text: #4ade80;
-    }
+    :root:not([data-theme="light"]) { --accent: #9171f9; --accent-hover: #9e87fc; --accent-pressed: #ad9cfe; --accent-subtle: #2c0080; --accent-line: #3d0c9c; }
   }
-  :root[data-theme="dark"] {
-    --bg: #101317; --card: #101317; --border: #26282d; --text: #ebeef2;
-    --muted: #808994; --muted2: #656c76; --accent: #b77ad6; --accent-text: #101317;
-    --hover: #1d1f24; --danger: #f87171; --danger-bg: #2a1618; --ok-bg: #12241a; --ok-text: #4ade80;
-  }
-  :root[data-theme="light"] {
-    --bg: #ffffff; --card: #ffffff; --border: #e1e6ec; --text: #1b1d22;
-    --muted: #656d77; --muted2: #818a95; --accent: #662482; --accent-text: #ffffff;
-    --hover: #f0f2f5; --danger: #dc2626; --danger-bg: #fef2f2; --ok-bg: #f0fdf4; --ok-text: #15803d;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 0; background: var(--bg); color: var(--text);
-    font: 16px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    min-height: 100vh;
-  }
-  #content { padding: 16px; }
-  .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card);
-    padding: 16px; margin-bottom: 12px;
-  }
-  h1 { font-size: 15px; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
-  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
-  .sub { color: var(--muted); font-size: 13px; margin: 0 0 12px; word-break: break-word; }
-  .badge {
-    display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px;
-    background: var(--accent); color: var(--accent-text); font-weight: 600;
-  }
-  .badge.plain { background: var(--hover); color: var(--text); }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; align-items: center; }
-  .row:last-child { margin-bottom: 0; }
-  button {
-    font: inherit; font-size: 13px; font-weight: 600; border: 1px solid var(--border); background: var(--card);
-    color: var(--text); border-radius: var(--radius-inner); padding: 8px 14px; cursor: pointer;
-  }
-  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-  button.danger { color: var(--danger); border-color: var(--danger); }
-  button:disabled { opacity: .5; cursor: default; }
-  button:not(:disabled):hover { background: var(--hover); }
-  button.primary:not(:disabled):hover { filter: brightness(1.08); background: var(--accent); }
-  button:not(:disabled):active { transform: translateY(1px); }
-  input[type=text], input[type=number], input[type=password], select {
-    font: inherit; font-size: 13px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
-    border-radius: var(--radius-inner); padding: 8px 10px; flex: 1; min-width: 120px;
-  }
-  .toast {
-    position: fixed; left: 16px; right: 16px; bottom: 16px; padding: 10px 14px; border-radius: var(--radius-inner);
-    font-size: 13px; font-weight: 600; display: none; z-index: 60;
-  }
-  .toast.ok { background: var(--ok-bg); color: var(--ok-text); display: block; }
-  .toast.err { background: var(--danger-bg); color: var(--danger); display: block; }
-  .kv { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0; gap: 12px; }
-  .kv span:first-child { color: var(--muted); }
-  .kv span:last-child { overflow-wrap: anywhere; text-align: right; }
-  .list { display: flex; flex-direction: column; gap: 6px; }
-  .list-item {
-    display: flex; justify-content: space-between; align-items: center; padding: 8px 10px;
-    border: 1px solid var(--border); border-radius: var(--radius-inner); font-size: 13px; gap: 10px;
-  }
-  .list-item.clickable { cursor: pointer; }
-  .list-item.clickable:hover { background: var(--hover); }
-  .checkbox-label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
-  .muted { color: var(--muted); }
-  .spinner { text-align: center; color: var(--muted); padding: 40px 0; }
-  .confirm-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
-  .confirm-row .muted { font-size: 13px; }
-  a { color: var(--accent); }
-  .toggle-on { background: var(--ok-bg); color: var(--ok-text); border-color: var(--ok-bg); }
-  .warn { background: var(--danger-bg); color: var(--danger); border-radius: var(--radius-inner); padding: 8px 10px; font-size: 13px; margin-bottom: 8px; }
-  .secret { font-family: ui-monospace, monospace; word-break: break-all; background: var(--hover); padding: 8px; border-radius: var(--radius-inner); font-size: 13px; }
-  .mono { font-family: ui-monospace, monospace; font-size: 11px; word-break: break-all; }
-  details summary { cursor: pointer; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
-
-  #shell { display: flex; min-height: 100vh; align-items: stretch; }
-  #sidebar {
-    display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; width: 176px; flex-shrink: 0;
-    border-right: 1px solid var(--border); background: var(--card);
-    position: sticky; top: 0; align-self: flex-start; height: 100vh; overflow-y: auto;
-    transition: width .15s ease;
-  }
-  #shell.collapsed #sidebar { width: 56px; }
-  .nav-item {
-    display: flex; align-items: center; gap: 10px; font: inherit; font-size: 13px; font-weight: 600;
-    color: var(--muted); background: none; border: none; border-radius: var(--radius-inner);
-    padding: 10px; cursor: pointer; white-space: nowrap; text-align: left; width: 100%; overflow: hidden;
-  }
-  .nav-item:hover { background: var(--hover); color: var(--text); }
-  .nav-item.active { background: var(--hover); color: var(--accent); }
-  .nav-item .icon { flex-shrink: 0; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; font-size: 16px; }
-  .nav-item .label { overflow: hidden; text-overflow: ellipsis; }
-  #shell.collapsed .nav-item .label { display: none; }
-  #shell.collapsed .nav-item { justify-content: center; }
-  .mobile-menu-btn {
-    display: none; position: fixed; top: 12px; left: 12px; width: 34px; height: 34px; border-radius: 50%;
-    border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 15px;
-    align-items: center; justify-content: center; cursor: pointer;
-    box-shadow: 0 2px 8px rgba(0,0,0,.15); z-index: 40;
-  }
-  .mobile-menu-btn:hover { background: var(--hover); }
-  @media (max-width: 720px) {
-    #sidebar { display: none; }
-    #shell.mobile-menu-open #sidebar {
-      display: flex; position: fixed; inset: 0; z-index: 50; width: 100%; height: 100vh; padding: 16px 12px;
-    }
-    #shell.mobile-menu-open .nav-item { justify-content: flex-start; padding: 14px 12px; font-size: 15px; }
-    #shell.mobile-menu-open .nav-item .label { display: inline; }
-    #shell.mobile-menu-open #sidebar-toggle { display: none; }
-    #shell.mobile-menu-open #content { display: none; }
-    .mobile-menu-btn { display: flex; }
-    body #content { padding-top: 56px; }
-  }
-  #content { padding: 16px; flex: 1; min-width: 0; max-width: 700px; }
-  .placeholder { text-align: center; color: var(--muted); padding: 48px 16px; font-size: 13px; }
-  .browse-source-notice { padding: 16px; border-bottom: 1px solid var(--border); }
-
-  .post-card { display: flex; gap: 12px; padding: 16px; position: relative; }
-  .post-card + .post-card { border-top: 1px solid var(--border); }
-  .avatar { width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; background: var(--hover); object-fit: cover; }
-  .avatar.sm { width: 24px; height: 24px; }
-  .avatar-fallback {
-    display: flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-text);
-    font-weight: 700; font-size: 1.1em;
-  }
-  .post-body { flex: 1; min-width: 0; }
-  .post-header { display: flex; align-items: baseline; gap: 6px; font-size: 14px; }
-  .post-header-left { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; }
-  .post-header-right { margin-left: auto; flex-shrink: 0; display: flex; align-items: center; gap: 2px; }
-  .post-header .name { font-weight: 600; color: var(--text); }
-  .post-header .handle, .post-header .time { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .post-header .time { text-decoration: none; }
-  .post-header .time:hover { text-decoration: underline; }
-  .view-icon-btn { border: none; background: none; color: var(--muted); font-size: 13px; padding: 0 0 0 4px; cursor: pointer; flex-shrink: 0; line-height: 1; }
-  .view-icon-btn:hover { color: var(--text); }
-  .post-timestamp-full { font-size: 12px; color: var(--muted); margin: 6px 0; }
-  .boosted-by { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  .boosted-by img.emoji, .post-header .name img.emoji { width: 1em; height: 1em; }
-  .reply-to-line { font-size: 12px; color: var(--muted); margin-bottom: 4px; cursor: pointer; }
-  .post-card.chain-link + .post-card { border-top: none; }
-  .post-card.chain-link::after {
-    content: ""; position: absolute; left: 35px; top: 56px; bottom: -17px; width: 2px; background: var(--border);
-  }
-  .reply-to-line:hover { color: var(--accent); }
-  .post-content { font-size: 16px; line-height: 1.5; margin: 4px 0; overflow-wrap: break-word; }
-  .post-content p { margin: 0 0 8px; }
-  .post-content p:last-child { margin-bottom: 0; }
-  .post-content a { color: var(--accent); }
-  .post-content .hashtag { color: var(--accent); }
-  img.emoji { width: 1.2em; height: 1.2em; vertical-align: -0.2em; object-fit: contain; }
-  .post-media { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 8px 0; border-radius: var(--radius-inner); overflow: hidden; }
-  .post-media img, .post-media video { width: 100%; max-height: 360px; object-fit: cover; display: block; background: var(--hover); }
-  .post-media-audio { width: 100%; grid-column: 1 / -1; }
-  .post-media.single { grid-template-columns: 1fr; }
-  .post-media.single img, .post-media.single video { max-height: 560px; object-fit: contain; }
-  .post-counts { display: flex; gap: 14px; margin-top: 8px; font-size: 13px; color: var(--muted); }
-  .post-counts .count-item { display: flex; align-items: center; gap: 4px; }
-  .post-actions { display: flex; gap: 4px; margin-top: 8px; }
-  .post-actions button, .post-actions a {
-    border: none; background: none; padding: 6px 8px; font-size: 12px; color: var(--muted);
-    display: flex; align-items: center; gap: 4px; border-radius: var(--radius-chip);
-    text-decoration: none; cursor: pointer;
-  }
-  .post-actions button:hover, .post-actions a:hover { background: var(--hover); color: var(--text); }
-  .post-actions button.imported, .post-actions a.imported { color: var(--ok-text); }
-  a.link-button {
-    font: inherit; font-size: 13px; font-weight: 600; border: 1px solid var(--border); background: var(--card);
-    color: var(--text); border-radius: var(--radius-inner); padding: 8px 14px; cursor: pointer;
-    display: inline-block; text-decoration: none;
-  }
-  a.link-button:hover { background: var(--hover); }
-  .post-card.open-thread { cursor: pointer; }
-  .post-card.thread-ancestor { opacity: .8; }
-  .post-card.thread-focus { background: var(--hover); border-radius: var(--radius-card); cursor: default; }
-  .thread-chain { margin-bottom: 12px; }
-  .skel { background: var(--border); opacity: .5; border-radius: 4px; height: 12px; }
-  .skel-card { display: flex; gap: 12px; padding: 16px; }
-  .skel-card + .skel-card { border-top: 1px solid var(--border); }
-  .skel-lines { flex: 1; display: flex; flex-direction: column; gap: 8px; }
-  .account-card { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-inner); }
-  .account-card .meta { flex: 1; min-width: 0; }
-  .account-card .name { font-weight: 600; font-size: 13px; }
-  .account-card .handle { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .scope-toggle { display: flex; gap: 2px; background: var(--hover); border-radius: var(--radius-inner); padding: 2px; }
-  .scope-toggle button { border: none; background: none; }
-  .scope-toggle button.active { background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
-
-  .identity-card {
-    display: flex; align-items: center; gap: 8px; padding: 8px; margin-top: auto;
-    border-radius: var(--radius-inner); cursor: pointer; position: relative; width: 100%;
-    border: none; background: none; text-align: left; color: var(--text); font: inherit;
-  }
-  .identity-card:hover { background: var(--hover); }
-  .identity-card .avatar { width: 28px; height: 28px; }
-  .identity-meta { flex: 1; min-width: 0; overflow: hidden; }
-  .identity-meta .name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .identity-meta .handle { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #shell.collapsed .identity-meta, #shell.collapsed .identity-dropdown-btn { display: none; }
-  #shell.collapsed .identity-card { justify-content: center; }
-  .identity-dropdown-btn {
-    border: none; background: none; color: var(--muted); padding: 4px; cursor: pointer; font-size: 12px; flex-shrink: 0;
-  }
-  .form-error {
-    color: #e5484d; font-size: 13px; margin-top: 8px; padding: 8px 10px;
-    border: 1px solid #e5484d; border-radius: var(--radius-inner); background: rgba(229,72,77,.08);
-  }
-  .form-textarea {
-    font: inherit; font-size: 13px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
-    border-radius: var(--radius-inner); padding: 8px 10px; width: 100%; resize: vertical;
-  }
-
-  .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center;
-    justify-content: center; z-index: 50; padding: 16px;
-  }
-  .modal-backdrop .card { max-width: 480px; width: 100%; max-height: 85vh; overflow-y: auto; margin-bottom: 0; }
-  .modal-close { border: none; background: none; color: var(--muted); font-size: 16px; padding: 4px 8px; cursor: pointer; }
-  .modal-actions { justify-content: flex-end; }
-  .clickable { cursor: pointer; }
-
-  .back-link {
-    border: none; background: none; color: var(--text); font-weight: 600; font-size: 13px;
-    cursor: pointer; padding: 4px 0 12px; display: block;
-  }
-  .back-link:hover { color: var(--accent); background: none; }
-  .profile-page { max-width: 700px; }
-  .profile-banner-wrap {
-    position: relative; width: 100%; height: 180px; border-radius: var(--radius-card);
-    overflow: hidden; background: var(--hover); margin-bottom: 44px;
-  }
-  .profile-banner-empty { background: linear-gradient(135deg, var(--hover), var(--border)); }
-  .profile-banner-img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .banner-edit-btn {
-    position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; border-radius: 50%;
-    border: none; background: rgba(0,0,0,.55); color: #fff; cursor: pointer; font-size: 14px;
-    display: flex; align-items: center; justify-content: center; padding: 0;
-  }
-  .profile-header-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-  .profile-avatar-xl {
-    width: 88px; height: 88px; font-size: 32px; border: 4px solid var(--bg);
-    margin-top: -66px; position: relative; z-index: 1; flex-shrink: 0;
-  }
-  .profile-stats { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding-bottom: 8px; }
-  .profile-stat { color: var(--muted); font-size: 13px; }
-  .profile-name { font-size: 20px; font-weight: 700; margin: 4px 0 0; }
-  .profile-handle { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; margin: 2px 0 10px; overflow-wrap: anywhere; }
-  .copy-btn { border: none; background: none; color: var(--muted); cursor: pointer; padding: 2px; font-size: 12px; }
-  .copy-btn:hover { color: var(--text); }
-  .profile-bio { font-size: 14px; line-height: 1.5; margin-bottom: 10px; overflow-wrap: break-word; }
-  .profile-bio p { margin: 0 0 8px; }
-
-  .scroll-top-btn {
-    position: fixed; top: 16px; right: 16px; width: 36px; height: 36px; border-radius: 50%;
-    border: 1px solid var(--border); background: var(--card); color: var(--text); font: inherit; font-weight: 700;
-    cursor: pointer; display: none; align-items: center; justify-content: center;
-    box-shadow: 0 2px 8px rgba(0,0,0,.15); z-index: 40;
-  }
-  .scroll-top-btn.visible { display: flex; }
-  .scroll-top-btn:hover { background: var(--hover); }
+  :root[data-theme="dark"] { --accent: #9171f9; --accent-hover: #9e87fc; --accent-pressed: #ad9cfe; --accent-subtle: #2c0080; --accent-line: #3d0c9c; }
 </style>
 </head>
 <body>
   <div id="shell">
-    <div id="sidebar"></div>
-    <div id="content"><div id="app"><div class="spinner">Connecting&hellip;</div></div></div>
+    <nav id="sidebar"><div id="sidebar-nav"></div></nav>
+    <main id="content"><div id="app"><div class="spinner">Connecting&hellip;</div></div></main>
   </div>
-  <div id="toast" class="toast"></div>
-  <button id="scroll-top-btn" class="scroll-top-btn" title="Scroll to top">^</button>
-  <button id="mobile-menu-btn" class="mobile-menu-btn" title="Menu" aria-label="Menu">&#9776;</button>
+  <div id="toast" class="toast" role="status"></div>
+  <button id="scroll-top-btn" class="round-btn scroll-top-btn" type="button" title="Scroll to top" aria-label="Scroll to top"></button>
+  <button id="mobile-menu-btn" class="round-btn mobile-menu-btn" type="button" title="Menu" aria-label="Menu"></button>
 
 <script>
 (function () {
@@ -305,6 +43,8 @@ PAGE = r"""<!doctype html>
   const theme = params.get("theme") || "";
   if (theme.indexOf("dark") !== -1) document.documentElement.setAttribute("data-theme", "dark");
   else if (theme.indexOf("light") !== -1) document.documentElement.setAttribute("data-theme", "light");
+
+/*UI_JS*/
 
   // -- Matrix Widget API (postMessage) ---------------------------------------
   // Every bridge action goes through the bridge's own API, signed in with the verified OpenID identity. The one
@@ -470,14 +210,6 @@ PAGE = r"""<!doctype html>
     return "Request failed (" + status + ")";
   }
 
-  function toast(message, ok) {
-    const node = document.getElementById("toast");
-    node.textContent = message;
-    node.className = "toast " + (ok ? "ok" : "err");
-    clearTimeout(toast._t);
-    toast._t = setTimeout(() => { node.className = "toast"; }, 4000);
-  }
-
   // Runs an action, then reloads the context. Actions that are commands
   // answer in the room too.
   async function doAction(path, body, busyBtn) {
@@ -494,48 +226,10 @@ PAGE = r"""<!doctype html>
     }
   }
 
-  function el(tag, attrs, children) {
-    const node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach((k) => {
-      if (k === "text") node.textContent = attrs[k];
-      else if (k === "class") node.className = attrs[k];
-      else if (k.indexOf("on") === 0) node.addEventListener(k.slice(2), attrs[k]);
-      else node.setAttribute(k, attrs[k]);
-    });
-    (children || []).forEach((c) => { if (c) node.appendChild(c); });
-    return node;
-  }
-
-  // An image, or an initial-letter circle when there's none or it fails.
-  function avatarEl(url, label, extraClass, style, onclick) {
-    const cls = "avatar" + (extraClass ? " " + extraClass : "");
-    const initial = ((label || "").trim().charAt(0) || "?").toUpperCase();
-    const attrs = { class: cls + " avatar-fallback", text: initial, style: style || "" };
-    if (onclick) attrs.onclick = onclick;
-    if (!url) return el("div", attrs);
-    const imgAttrs = { class: cls, src: url, alt: "", style: style || "" };
-    if (onclick) imgAttrs.onclick = onclick;
-    const img = el("img", imgAttrs);
-    img.addEventListener("error", () => { img.replaceWith(el("div", attrs)); }, { once: true });
-    return img;
-  }
-
-  function nameNode(tag, cls, plain, nameHtml, onclick) {
-    const node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (nameHtml) node.innerHTML = nameHtml; else node.textContent = plain;
-    if (onclick) node.addEventListener("click", onclick);
-    return node;
-  }
-
   function matrixToUrl(roomId, eventId) {
     let url = "https://matrix.to/#/" + encodeURIComponent(roomId);
     if (eventId) url += "/" + encodeURIComponent(eventId);
     return url;
-  }
-
-  function linkButton(icon, title, href) {
-    return el("a", { class: "link-button", text: title, title: title, "aria-label": title, href: href, target: "_blank", rel: "noopener" });
   }
 
   function copyText(text) {
@@ -544,11 +238,11 @@ PAGE = r"""<!doctype html>
 
   let ctx = null;
   const NAV_ITEMS = [
-    { id: "home", label: "Home", icon: "\u{1F3E0}" },
-    { id: "communities", label: "Communities", icon: "\u{1F465}" },
-    { id: "profile", label: "Profile", icon: "\u{1F464}" },
-    { id: "settings", label: "Settings", icon: "\u{2699}\u{FE0F}" },
-    { id: "admin", label: "Admin", icon: "\u{1F6E0}\u{FE0F}" },
+    { id: "home", label: "Home", icon: "public" },
+    { id: "communities", label: "Communities", icon: "group" },
+    { id: "profile", label: "Profile", icon: "user-profile-solid" },
+    { id: "settings", label: "Settings", icon: "settings" },
+    { id: "admin", label: "Admin", icon: "admin" },
   ];
   let currentTab = "home";
   // Pages opened over a section; "Back" returns to the section as it was.
@@ -558,36 +252,10 @@ PAGE = r"""<!doctype html>
   let communityView = null;
   let adminSubTab = "access";
   let settingsSubTab = "notifications";
-  let sidebarCollapsed = (function () {
-    try { return localStorage.getItem("nostr-bridge-sidebar-collapsed") === "1"; } catch (e) { return false; }
-  })();
   let mobileMenuOpen = false;
 
   function clearOverlays() {
     profileView = null; threadView = null; createIdentityView = false; communityView = null;
-  }
-
-  // -- modal ------------------------------------------------------------------
-
-  function openModal(contentNode) {
-    closeModal();
-    const backdrop = el("div", {
-      id: "modal-backdrop", class: "modal-backdrop",
-      onclick: (e) => { if (e.target.id === "modal-backdrop") closeModal(); },
-    }, [contentNode]);
-    document.body.appendChild(backdrop);
-  }
-  function closeModal() {
-    const existing = document.getElementById("modal-backdrop");
-    if (existing) existing.remove();
-  }
-  function modalHeader(title, extra) {
-    return el("div", { class: "row" }, [
-      el("h2", { text: title, style: "margin:0;" }),
-      el("div", { style: "margin-left:auto;display:flex;gap:4px;" }, (extra || []).concat([
-        el("button", { class: "modal-close", text: "✕", onclick: closeModal }),
-      ])),
-    ]);
   }
 
   // -- identity (sidebar card) ------------------------------------------------
@@ -603,52 +271,36 @@ PAGE = r"""<!doctype html>
   function renderIdentityCard(bar) {
     if (!ctx) return;
     if (!ctx.has_profile) {
-      bar.appendChild(el("button", {
-        class: "identity-card", title: "Create your Nostr identity",
-        onclick: (e) => { e.stopPropagation(); openCreateIdentity(); },
-      }, [
-        el("span", { class: "icon", text: "\u{2795}" }),
-        el("div", { class: "identity-meta" }, [el("div", { class: "name", text: "Create profile" })]),
-      ]));
+      bar.appendChild(identityCard(icon("plus"), "Create profile", "", openCreateIdentity));
       return;
     }
     const active = activeId();
     const others = ctx.ids.filter((i) => !i.active);
     const hasDropdownContent = others.length > 0 || canCreateMore();
-    const children = [
+    bar.appendChild(identityCard(
       avatarEl(active && active.avatar_url, active && (active.display_name || active.handle)),
-      el("div", { class: "identity-meta" }, [
-        el("div", { class: "name", text: active ? (active.display_name || active.handle) : "…" }),
-        el("div", { class: "handle muted", text: active ? active.handle : "" }),
-      ]),
-    ];
-    if (hasDropdownContent) children.push(el("span", { class: "identity-dropdown-btn", text: "⌄" }));
-    bar.appendChild(el("button", {
-      class: "identity-card", title: active ? active.handle : "",
-      onclick: (e) => {
-        if (!hasDropdownContent) return;
-        e.stopPropagation();
-        openIdentitySwitchModal(others);
-      },
-    }, children));
+      active ? (active.display_name || active.handle) : "…",
+      active ? active.handle : "",
+      hasDropdownContent ? () => openIdentitySwitchModal(others) : null,
+    ));
   }
 
   function openIdentitySwitchModal(others) {
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(modalHeader("Switch identity"));
-    const list = el("div", { class: "list" });
+    const body = modalBody("Switch identity");
+    const list = el("div", { class: "menu-list" });
     others.forEach((i) => {
       list.appendChild(el("button", {
-        class: "nav-item", text: (i.display_name || i.name) + " (" + i.handle + ")",
+        class: "nav-item", type: "button",
         onclick: () => {
           closeModal();
           api("/widget/api/switch", { method: "POST", body: { id: String(i.number) } })
             .then(() => loadContext()).catch((e2) => toast(e2.message, false));
         },
-      }));
+      }, [icon("user-profile"), el("span", { class: "label", text: (i.display_name || i.name) + " (" + i.handle + ")" })]));
     });
     if (canCreateMore()) {
-      list.appendChild(el("button", { class: "nav-item", text: "+ New identity", onclick: () => { closeModal(); openCreateIdentity(); } }));
+      list.appendChild(el("button", { class: "nav-item", type: "button", onclick: () => { closeModal(); openCreateIdentity(); } },
+        [icon("plus"), el("span", { class: "label", text: "New identity" })]));
     }
     body.appendChild(list);
     openModal(body);
@@ -662,72 +314,48 @@ PAGE = r"""<!doctype html>
   }
 
   function renderCreateIdentityPage(app) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { createIdentityView = false; render(); } }));
-    const page = el("div", { class: "profile-page" });
-    page.appendChild(el("h2", { text: ctx.has_profile ? "New identity" : "Create your Nostr identity" }));
-    page.appendChild(el("div", { class: "sub", text: "Pick a name: it becomes your Nostr handle, name@" + ctx.domain + ". " +
-      (ctx.has_profile ? "" : "Leave it empty to use your Matrix username. ") +
-      "To bring a key you already have, use Profile, Keys instead." }));
-    const errorBox = el("div", { class: "form-error", style: "display:none" });
-    const input = el("input", { type: "text", placeholder: ctx.has_profile ? "name" : "name (optional)",
-      onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); submitBtn.click(); } } });
-    const submitBtn = primaryButton("\u{2713}", "Create", () => {
-      errorBox.style.display = "none";
-      if (ctx.has_profile && !input.value.trim()) { errorBox.textContent = "Choose a name first."; errorBox.style.display = ""; return; }
+    const page = bleedPage(() => { createIdentityView = false; render(); });
+    const error = errorBox();
+    const input = el("input", { type: "text", onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); submitBtn.click(); } } });
+    const submitBtn = primaryButton("Create", () => {
+      error.hide();
+      if (ctx.has_profile && !input.value.trim()) { error.show("Choose a name first."); return; }
       submitBtn.disabled = true;
       const before = ctx.ids.length;
       api("/widget/api/create", { method: "POST", body: { name: input.value.trim() } })
         .then(() => loadContext())
         .then(() => {
           if (ctx.ids.length > before) { toast("Identity created.", true); createIdentityView = false; render(); }
-          else { errorBox.textContent = "It wasn't created: the bot says why in the room."; errorBox.style.display = ""; }
+          else error.show("It wasn't created: the bot says why in the room.");
         })
-        .catch((e) => { errorBox.textContent = e.message; errorBox.style.display = ""; })
+        .catch((e) => error.show(e.message))
         .finally(() => { submitBtn.disabled = false; });
     });
-    page.appendChild(el("div", { class: "row" }, [input, submitBtn]));
-    page.appendChild(errorBox);
+    page.appendChild(el("div", { class: "pad" }, [
+      el("h2", { text: ctx.has_profile ? "New identity" : "Create your Nostr identity" }),
+      el("div", { class: "sub", text: "Pick a name: it becomes your Nostr handle, name@" + ctx.domain + ". " +
+        (ctx.has_profile ? "" : "Leave it empty to use your Matrix username. ") +
+        "To bring a key you already have, use Profile, Keys instead." }),
+      el("div", { class: "row" }, [field(ctx.has_profile ? "name" : "name (optional)", input), submitBtn]),
+      error,
+    ]));
     app.appendChild(page);
     setTimeout(() => input.focus(), 0);
   }
 
   function renderSidebar() {
-    const shell = document.getElementById("shell");
-    shell.classList.toggle("collapsed", sidebarCollapsed);
-    shell.classList.toggle("mobile-menu-open", mobileMenuOpen);
-    const bar = document.getElementById("sidebar");
+    document.getElementById("shell").classList.toggle("mobile-menu-open", mobileMenuOpen);
+    const bar = document.getElementById("sidebar-nav");
     bar.innerHTML = "";
     if (!ctx) return;
-    if (mobileMenuOpen) {
-      bar.appendChild(el("button", { class: "nav-item", title: "Close menu", onclick: () => { mobileMenuOpen = false; render(); } }, [
-        el("span", { class: "icon", text: "✕" }),
-        el("span", { class: "label", text: "Close" }),
-      ]));
-    }
+    bar.appendChild(navItem("close", "Close", false, () => { mobileMenuOpen = false; render(); }, "menu-close"));
     const anyOverlayShowing = !!(profileView || threadView || createIdentityView || communityView);
     NAV_ITEMS.forEach((t) => {
       if (t.id === "admin" && !ctx.is_admin) return;
-      bar.appendChild(el("button", {
-        class: "nav-item" + (!anyOverlayShowing && t.id === currentTab ? " active" : ""),
-        title: t.label,
-        onclick: () => { currentTab = t.id; clearOverlays(); mobileMenuOpen = false; render(); },
-      }, [
-        el("span", { class: "icon", text: t.icon }),
-        el("span", { class: "label", text: t.label }),
-      ]));
+      bar.appendChild(navItem(t.icon, t.label, !anyOverlayShowing && t.id === currentTab,
+        () => { currentTab = t.id; clearOverlays(); mobileMenuOpen = false; render(); }));
     });
     renderIdentityCard(bar);
-    bar.appendChild(el("button", {
-      id: "sidebar-toggle", class: "nav-item", title: sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar",
-      onclick: () => {
-        sidebarCollapsed = !sidebarCollapsed;
-        try { localStorage.setItem("nostr-bridge-sidebar-collapsed", sidebarCollapsed ? "1" : "0"); } catch (e) {}
-        renderSidebar();
-      },
-    }, [
-      el("span", { class: "icon", text: sidebarCollapsed ? "»" : "«" }),
-      el("span", { class: "label", text: "Collapse" }),
-    ]));
   }
 
   function render() {
@@ -752,36 +380,6 @@ PAGE = r"""<!doctype html>
   }
 
   // -- Home: browsing Nostr -----------------------------------------------------
-
-  function timeAgo(iso) {
-    if (!iso) return "";
-    const diff = (Date.now() - new Date(iso).getTime()) / 1000;
-    if (diff < 60) return "now";
-    if (diff < 3600) return Math.floor(diff / 60) + "m";
-    if (diff < 86400) return Math.floor(diff / 3600) + "h";
-    if (diff < 86400 * 7) return Math.floor(diff / 86400) + "d";
-    return new Date(iso).toLocaleDateString();
-  }
-
-  function fullDateTime(iso) {
-    if (!iso) return "";
-    try {
-      return new Date(iso).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" });
-    } catch (e) {
-      return new Date(iso).toString();
-    }
-  }
-
-  function renderSkeletonCard() {
-    return el("div", { class: "skel-card" }, [
-      el("div", { class: "avatar skel" }),
-      el("div", { class: "skel-lines" }, [
-        el("div", { class: "skel", style: "width:40%" }),
-        el("div", { class: "skel", style: "width:90%" }),
-        el("div", { class: "skel", style: "width:65%" }),
-      ]),
-    ]);
-  }
 
   function importPost(post, btn, onDone) {
     if (btn) btn.disabled = true;
@@ -810,91 +408,30 @@ PAGE = r"""<!doctype html>
   }
 
   function renderPostCard(post, onChange, opts) {
-    const focused = !!(opts && opts.focused);
-    const children = [];
-    if (post.boosted_by) {
-      const b = post.boosted_by;
-      const line = document.createElement("div");
-      line.className = "boosted-by clickable";
-      line.appendChild(document.createTextNode("\u{1F501} "));
-      line.appendChild(nameNode("span", "", b.display_name || b.handle, null, null));
-      line.appendChild(document.createTextNode(" reposted"));
-      line.addEventListener("click", (e) => { e.stopPropagation(); openAccountProfile(b.pubkey); });
-      children.push(line);
-    }
+    const relations = [];
     if (post.in_reply_to) {
       const hint = post.reply_hint_display_name;
-      children.push(el("div", {
-        class: "reply-to-line",
-        text: "↩ Reply to " + (hint ? hint + "'s post" : "a post"),
-        onclick: (e) => { e.stopPropagation(); openThreadView(post.in_reply_to); },
-      }));
+      relations.push(relationLine("↩", "reply to", hint || "", "", hint ? "'s post" : " a post", () => openThreadView(post.in_reply_to)));
     }
-    const openAuthor = (e) => { if (e) e.stopPropagation(); openAccountProfile(post.author.pubkey); };
-    const headerLeft = el("div", { class: "post-header-left" }, [
-      nameNode("span", "name clickable", post.author.display_name, null, openAuthor),
-      el("span", { class: "handle clickable", text: post.author.handle, onclick: openAuthor }),
-    ]);
-    const headerRightChildren = [];
-    if (!focused) {
-      headerRightChildren.push(el("a", {
-        class: "time", text: timeAgo(post.created_at), title: fullDateTime(post.created_at),
-        href: post.url, target: "_blank", rel: "noopener",
-      }));
-    }
-    headerRightChildren.push(el("button", {
-      class: "view-icon-btn", text: "↗", title: "Open on the web",
-      onclick: (e) => { e.stopPropagation(); window.open(post.url, "_blank", "noopener"); },
-    }));
-    const header = el("div", { class: "post-header" }, [headerLeft, el("div", { class: "post-header-right" }, headerRightChildren)]);
-    const content = el("div", { class: "post-content" });
-    content.innerHTML = post.content_html || "";
-    children.push(header, content);
-    if (post.media && post.media.length) {
-      const mediaItems = post.media.slice(0, 4);
-      const mediaClass = "post-media" + (mediaItems.length === 1 ? " single" : "");
-      children.push(el("div", { class: mediaClass }, mediaItems.map((m) => {
-        if (m.type === "video") {
-          const attrs = { src: m.url, controls: "", preload: "metadata" };
-          if (m.thumb) attrs.poster = m.thumb;
-          return el("video", attrs);
-        }
-        if (m.type === "audio") return el("audio", { class: "post-media-audio", src: m.url, controls: "" });
-        return el("a", { href: m.full_url || m.url, target: "_blank", rel: "noopener" }, [
-          el("img", { src: m.url, alt: m.description || "", loading: "lazy" }),
-        ]);
-      })));
-    }
-    if (focused) children.push(el("div", { class: "post-timestamp-full", text: fullDateTime(post.created_at) }));
     const counts = post.counts || { replies: 0, reposts: 0, reactions: 0 };
-    children.push(el("div", { class: "post-counts" }, [
-      el("span", { class: "count-item", text: "\u{1F4AC} " + counts.replies, title: "Replies" }),
-      el("span", { class: "count-item", text: "\u{1F501} " + counts.reposts, title: "Reposts" }),
-      el("span", { class: "count-item", text: "\u{2764}\u{FE0F} " + counts.reactions, title: "Reactions" }),
-    ]));
-    const actions = el("div", { class: "post-actions" });
-    if (post.already_imported) {
-      actions.appendChild(el("a", {
-        class: "imported", text: "View on Matrix",
-        href: matrixToUrl(post.matrix_room_id, post.matrix_event_id), target: "_blank", rel: "noopener",
-      }));
-    } else {
-      actions.appendChild(el("button", {
-        text: "⬇ Import", title: "Import", "aria-label": "Import",
-        onclick: (e) => { e.stopPropagation(); importPost(post, e.target, onChange); },
-      }));
-    }
-    children.push(actions);
-    const card = el("div", { class: "post-card" }, [
-      avatarEl(post.author.avatar_url, post.author.display_name, "clickable", "", openAuthor),
-      el("div", { class: "post-body" }, children),
-    ]);
-    card.addEventListener("click", (e) => {
-      if (e.target.closest("a, button, .clickable, video, audio")) return;
-      openThreadView(post.nevent || post.id);
+    const b = post.boosted_by;
+    return postCard({
+      avatar: post.author.avatar_url, name: post.author.display_name, handle: post.author.handle,
+      onAuthor: () => openAccountProfile(post.author.pubkey),
+      repostedBy: b ? { avatar: b.avatar_url, name: b.display_name || b.handle, handle: b.handle, onclick: () => openAccountProfile(b.pubkey) } : null,
+      time: post.created_at, url: post.url, openTitle: "Open on the web",
+      relations: relations, html: post.content_html, focused: !!(opts && opts.focused),
+      onOpen: () => openThreadView(post.nevent || post.id),
+      media: (post.media || []).map((m) => ({ type: m.type, url: m.url, full: m.full_url, description: m.description, poster: m.thumb })),
+      counts: [
+        { icon: "reply", count: counts.replies, title: "Replies" },
+        { icon: "restart", count: counts.reposts, title: "Reposts" },
+        { icon: "thumb-up", count: counts.reactions, title: "Reactions" },
+      ],
+      actions: [post.already_imported
+        ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
+        : postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))],
     });
-    card.classList.add("open-thread");
-    return card;
   }
 
   let homeState = null;
@@ -927,26 +464,25 @@ PAGE = r"""<!doctype html>
     try { localStorage.setItem(BROWSE_CHOICE_STORAGE_KEY, value); } catch (e) {}
   }
 
-  function browseOptions(selected) {
+  function browseOptions(selected, onAdded) {
     const seen = new Set();
     const options = [{ value: "following", label: "Following" }, { value: "global", label: "Global" }];
-    function addRelay(url, suffix) {
+    function addRelay(url) {
       if (!url || seen.has(url)) return;
       seen.add(url);
-      options.push({ value: "relay:" + url, label: url.replace(/^wss:\/\//, "") + (suffix || "") });
+      options.push({ value: "relay:" + url, label: url.replace(/^wss:\/\//, ""), separated: options.length === 2 });
     }
     (ctx.relays || []).forEach((r) => addRelay(r));
     loadUserRelays().forEach((r) => addRelay(r));
     if (selected && selected.indexOf("relay:") === 0) addRelay(selected.slice(6));
-    options.push({ value: "__add__", label: "+ Add relay…" });
+    options.push({ value: "__add__", label: "Add relay…", separated: true, action: () => openAddRelayModal((url) => onAdded("relay:" + url)) });
     return options;
   }
 
   function openAddRelayModal(onAdded) {
-    const body = el("div", { class: "card profile-modal" });
+    const body = modalBody("Add a relay to browse");
     const input = el("input", { type: "text", placeholder: "wss://relay.example.org" });
-    body.appendChild(modalHeader("Add a relay to browse"));
-    body.appendChild(el("div", { class: "row" }, [input]));
+    body.appendChild(el("div", { class: "row" }, [field("Relay", input)]));
     function submit() {
       const url = normalizeRelay(input.value);
       if (!url) return;
@@ -956,7 +492,7 @@ PAGE = r"""<!doctype html>
       onAdded(url);
     }
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
-    body.appendChild(el("div", { class: "row modal-actions" }, [primaryButton("\u{2795}", "Add", submit)]));
+    body.appendChild(modalActions([primaryButton("Add", submit)]));
     openModal(body);
     setTimeout(() => input.focus(), 0);
   }
@@ -968,33 +504,20 @@ PAGE = r"""<!doctype html>
     }
     const state = homeState;
 
-    const searchInput = el("input", { type: "text", placeholder: "Search people or posts, or paste an npub, name@domain or post link" });
-    const searchResults = el("div", { class: "list" });
+    const search = searchField("Search people or posts, or paste an npub, name@domain or post link", () => runSearch());
+    const searchInput = search.input;
+    const searchResults = el("div");
     function switchTo(value) {
       state.source = value;
       state.posts = []; state.until = null; state.done = false; state.notice = ""; state.scrollY = 0;
       saveBrowseChoice(value);
       render();
     }
-    const sourceSelect = el("select", {
-      onchange: () => {
-        const v = sourceSelect.value;
-        if (v === "__add__") {
-          openAddRelayModal((url) => switchTo("relay:" + url));
-          sourceSelect.value = state.source;
-          return;
-        }
-        switchTo(v);
-      },
-    }, browseOptions(state.source).map((o) => {
-      const attrs = { value: o.value, text: o.label };
-      if (o.value === state.source) attrs.selected = "selected";
-      return el("option", attrs);
-    }));
+    const sourceSelect = dropdown(browseOptions(state.source, switchTo), state.source, switchTo, "What to browse");
 
     function accountRow(a) {
-      return el("div", { class: "account-card clickable", onclick: () => openAccountProfile(a.pubkey) }, [
-        avatarEl(a.avatar_url, a.display_name, "sm"),
+      return el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.pubkey) }, [
+        avatarEl(a.avatar_url, a.display_name),
         el("div", { class: "meta" }, [
           el("div", { class: "name", text: a.display_name }),
           el("div", { class: "handle", text: a.handle }),
@@ -1014,17 +537,16 @@ PAGE = r"""<!doctype html>
         if (!data.accounts.length && !data.posts.length) { searchResults.appendChild(el("div", { class: "muted", text: "Nothing found." })); return; }
         data.accounts.forEach((a) => searchResults.appendChild(accountRow(a)));
         if (data.posts.length) {
-          const postsBox = el("div", { class: "card", style: "padding:0;margin:8px 0 0;" });
+          const postsBox = el("div", { class: "feed section" });
           data.posts.forEach((p) => postsBox.appendChild(renderLiveCard(p)));
           searchResults.appendChild(postsBox);
         }
       } catch (err) { searchResults.innerHTML = ""; toast(err.message, false); }
     }
-    searchInput.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
 
     const browseRow = [sourceSelect];
     if (state.source.indexOf("relay:") === 0 && loadUserRelays().indexOf(state.source.slice(6)) !== -1) {
-      browseRow.push(dangerButton("\u{1F5D1}\u{FE0F}", "Remove", () => {
+      browseRow.push(dangerButton("Remove", () => {
         saveUserRelays(loadUserRelays().filter((r) => r !== state.source.slice(6)));
         switchTo("global");
       }));
@@ -1033,15 +555,12 @@ PAGE = r"""<!doctype html>
       ? "Posts from the accounts your Active identity follows."
       : state.source === "global" ? "Recent posts on this bridge's relays."
       : "Recent posts on " + state.source.slice(6) + ".";
-    app.appendChild(el("div", { class: "card" }, [
-      el("h2", { text: "Browse Nostr" }),
-      el("div", { class: "row" }, [searchInput, primaryButton("\u{1F50D}", "Go", runSearch)]),
-      searchResults,
-      el("div", { class: "row" }, browseRow),
-      el("div", { class: "sub", text: description, style: "margin:0;" }),
-    ]));
+    app.appendChild(el("div", { class: "row" }, [search, primaryButton("Go", runSearch)]));
+    app.appendChild(searchResults);
+    app.appendChild(el("div", { class: "row" }, browseRow));
+    app.appendChild(el("div", { class: "sub small", text: description }));
 
-    const feed = el("div", { class: "card", style: "padding:0;" });
+    const feed = el("div", { class: "feed" });
     app.appendChild(feed);
     const sentinel = el("div");
     app.appendChild(sentinel);
@@ -1057,7 +576,7 @@ PAGE = r"""<!doctype html>
         return;
       }
       state.posts.forEach((p) => feed.appendChild(renderPostCard(p, renderFeedList)));
-      if (state.loading) { for (let i = 0; i < 3; i++) feed.appendChild(renderSkeletonCard()); }
+      if (state.loading) { for (let i = 0; i < 3; i++) feed.appendChild(skeletonCard()); }
     }
 
     async function loadMore() {
@@ -1104,42 +623,10 @@ PAGE = r"""<!doctype html>
 
   // -- profiles (own, or any account) -----------------------------------------
 
-  function profileBanner(bannerUrl, onUpload) {
-    const wrap = el("div", { class: "profile-banner-wrap" + (bannerUrl ? "" : " profile-banner-empty") });
-    if (bannerUrl) wrap.appendChild(el("img", { class: "profile-banner-img", src: bannerUrl, alt: "" }));
-    if (onUpload) {
-      const fileInput = el("input", { type: "file", accept: "image/*", style: "display:none" });
-      fileInput.addEventListener("change", () => { if (fileInput.files[0]) onUpload(fileInput.files[0]); });
-      wrap.appendChild(el("button", { class: "banner-edit-btn", text: "✎", title: "Change banner", onclick: () => fileInput.click() }));
-      wrap.appendChild(fileInput);
-    }
-    return wrap;
-  }
-
-  function appendProfileIdentity(page, avatarUrl, name, handle, actionsNode, onAvatarUpload) {
-    let avatar = avatarEl(avatarUrl, name, "profile-avatar-xl");
-    if (onAvatarUpload) {
-      const fileInput = el("input", { type: "file", accept: "image/*", style: "display:none" });
-      fileInput.addEventListener("change", () => { if (fileInput.files[0]) onAvatarUpload(fileInput.files[0]); });
-      avatar.classList.add("clickable");
-      avatar.title = "Change avatar";
-      avatar.addEventListener("click", () => fileInput.click());
-      avatar = el("div", { style: "position:relative;" }, [avatar, fileInput]);
-    }
-    page.appendChild(el("div", { class: "profile-header-row" }, [avatar, actionsNode || el("div", {})]));
-    page.appendChild(el("div", { class: "profile-name", text: name }));
-    page.appendChild(el("div", { class: "profile-handle" }, [
-      el("span", { text: handle }),
-      el("button", { class: "copy-btn", text: "⧉", title: "Copy", onclick: () => copyText(handle) }),
-    ]));
-  }
-
   function renderProfilePostFeed(page, pubkey) {
-    page.appendChild(el("h2", { text: "Posts" }));
-    const feed = el("div", { class: "card", style: "padding:0;" }, [el("div", { class: "placeholder", text: "Loading…" })]);
+    const feed = el("div", { class: "feed" }, [el("div", { class: "placeholder", text: "Loading…" })]);
     const sentinel = el("div");
-    page.appendChild(feed);
-    page.appendChild(sentinel);
+    page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
     let until = null, loading = false, done = false, first = true;
     function loadMorePosts() {
       if (loading || done) return;
@@ -1176,8 +663,9 @@ PAGE = r"""<!doctype html>
   }
 
   function renderProfilePage(app, view) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { profileView = null; render(); } }));
-    const page = el("div", { class: "profile-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(() => { profileView = null; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
     app.appendChild(page);
     function act(path, body, btn) {
       if (btn) btn.disabled = true;
@@ -1187,72 +675,60 @@ PAGE = r"""<!doctype html>
         .finally(() => { if (btn) btn.disabled = false; });
     }
     function renderAccount(p) {
-      page.innerHTML = "";
-      page.appendChild(profileBanner(p.banner_url, null));
-      const buttons = [];
+      content.innerHTML = "";
+      const top = [];
       if (p.is_local) {
-        if (p.room_id) buttons.push(linkButton("", "Open Profile Room", matrixToUrl(p.room_id)));
+        if (p.room_id) top.push(small(linkButton("Open Profile Room", matrixToUrl(p.room_id))));
       } else if (activeId()) {
-        buttons.push(p.is_following
-          ? dangerButton("\u{2796}", "Unfollow", (e) => act("/widget/api/unfollow", { account: p.npub }, e.target))
-          : primaryButton("\u{2795}", "Follow", (e) => act("/widget/api/follow", { account: p.npub }, e.target)));
-        buttons.push(plainButton("\u{2709}\u{FE0F}", "DM", (e) => act("/widget/api/dm", { account: p.npub }, e.target)));
-        if (p.room_id) buttons.push(linkButton("", "Open room", matrixToUrl(p.room_id)));
+        if (p.room_id) top.push(small(linkButton("Open room", matrixToUrl(p.room_id))));
+        top.push(small(plainButton("DM", (e) => act("/widget/api/dm", { account: p.npub }, e.currentTarget))));
+        top.push(small(p.is_following
+          ? dangerButton("Unfollow", (e) => act("/widget/api/unfollow", { account: p.npub }, e.currentTarget))
+          : primaryButton("Follow", (e) => act("/widget/api/follow", { account: p.npub }, e.currentTarget))));
       }
-      appendProfileIdentity(page, p.avatar_url, p.display_name, p.handle, el("div", { class: "row" }, buttons));
-      page.appendChild(el("div", { class: "profile-handle" }, [
-        el("span", { class: "mono", text: p.npub }),
-        el("button", { class: "copy-btn", text: "⧉", title: "Copy npub", onclick: () => copyText(p.npub) }),
-      ]));
-      if (p.bio_html) { const bio = el("div", { class: "profile-bio" }); bio.innerHTML = p.bio_html; page.appendChild(bio); }
-      if (p.website) page.appendChild(el("div", { class: "sub" }, [el("a", { href: p.website, target: "_blank", rel: "noopener", text: p.website })]));
+      const extra = [];
+      if (p.website) extra.push(el("div", { class: "sub" }, [el("a", { href: p.website, target: "_blank", rel: "noopener", text: p.website })]));
       if (!p.is_local && activeId()) {
-        page.appendChild(el("div", { class: "row" }, [
-          p.is_blocked
-            ? plainButton("\u{1F513}", "Unblock", (e) => act("/widget/api/block", { account: p.npub, block: false }, e.target))
-            : dangerButton("\u{1F6AB}", "Block", withConfirm("Block this account? This also unfollows it.",
-                (btn) => act("/widget/api/block", { account: p.npub, block: true }, btn))),
+        extra.push(el("div", { class: "row" }, [
+          small(p.is_blocked
+            ? plainButton("Unblock", (e) => act("/widget/api/block", { account: p.npub, block: false }, e.currentTarget))
+            : dangerButton("Block", withConfirm("Block this account? This also unfollows it.",
+                (btn) => act("/widget/api/block", { account: p.npub, block: true }, btn)))),
         ]));
       }
-      page.appendChild(el("div", { class: "sub" }, [el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on the web →" })]));
-      renderProfilePostFeed(page, p.pubkey);
+      extra.push(el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on the web" }));
+      content.appendChild(profileHeader({
+        banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, handle: p.handle, id: p.npub, bio: p.bio_html, top: top, extra: extra,
+      }));
+      renderProfilePostFeed(content, p.pubkey);
     }
     function refresh() {
       return api("/widget/api/browse/account?pubkey=" + encodeURIComponent(view.pubkey)).then(renderAccount);
     }
     refresh().catch((e) => {
-      page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load that profile." }));
+      content.innerHTML = "";
+      content.appendChild(loadingNote(e.message || "Couldn't load that profile."));
     });
   }
 
   function renderThreadPage(app, view) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { threadView = null; render(); } }));
-    const page = el("div", { class: "profile-page thread-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(() => { threadView = null; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
     app.appendChild(page);
     api("/widget/api/browse/thread?ref=" + encodeURIComponent(view.ref)).then((data) => {
-      page.innerHTML = "";
-      if (!data.post) { page.appendChild(el("div", { class: "muted", text: "Couldn't load that post." })); return; }
-      const rootChain = el("div", { class: "thread-chain" });
-      const chain = (data.ancestors || []).concat([data.post]);
-      chain.forEach((p, i) => {
-        const isFocus = i === chain.length - 1;
-        if (!isFocus && p.counts && (p.counts.replies || 0) < 1) p.counts = Object.assign({}, p.counts, { replies: 1 });
-        const card = renderLiveCard(p, { focused: isFocus });
-        card.classList.add(isFocus ? "thread-focus" : "thread-ancestor");
-        if (!isFocus) card.classList.add("chain-link");
-        rootChain.appendChild(card);
+      content.innerHTML = "";
+      if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
+      const ancestors = (data.ancestors || []).map((p) => {
+        // The next post down this chain is a reply to it.
+        if (p.counts && (p.counts.replies || 0) < 1) p.counts = Object.assign({}, p.counts, { replies: 1 });
+        return renderLiveCard(p);
       });
-      page.appendChild(rootChain);
-      if (data.replies && data.replies.length) {
-        page.appendChild(el("h2", { text: "Replies" }));
-        data.replies.forEach((reply) => {
-          page.appendChild(el("div", { class: "card", style: "padding:0;" }, [renderLiveCard(reply)]));
-        });
-      }
+      content.appendChild(threadLayout(ancestors, renderLiveCard(data.post, { focused: true }),
+        (data.replies || []).map((reply) => ({ post: renderLiveCard(reply) }))));
     }).catch((e) => {
-      page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load that thread." }));
+      content.innerHTML = "";
+      content.appendChild(loadingNote(e.message || "Couldn't load that thread."));
     });
   }
 
@@ -1260,17 +736,18 @@ PAGE = r"""<!doctype html>
 
   function renderOwnProfileTab(app) {
     if (!ctx.has_profile) {
-      app.appendChild(el("div", { class: "card" }, [
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "Get started" }),
         el("div", { class: "sub", text: "You don't have a Nostr identity yet." }),
         el("div", { class: "row" }, [
-          primaryButton("\u{2795}", "Create my identity", openCreateIdentity),
+          primaryButton("Create my identity", openCreateIdentity),
         ]),
       ]));
       renderKeysCards(app);
       return;
     }
-    const page = el("div", { class: "profile-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(null);
+    page.appendChild(loadingNote());
     app.appendChild(page);
     const active = activeId();
 
@@ -1283,90 +760,88 @@ PAGE = r"""<!doctype html>
 
     function renderOwn(s) {
       page.innerHTML = "";
-      page.appendChild(profileBanner(s.banner_url, s.editable ? (file) => upload("banner", file) : null));
-      const followingStat = el("div", { class: "profile-stat clickable", text: "Following: " + s.following_count + "  ›" });
-      followingStat.addEventListener("click", () => openFollowingList(s));
-      const statsBox = el("div", { class: "profile-stats" }, [
-        el("div", { class: "profile-stat", text: "Known followers: " + s.followers_count }),
-        followingStat,
-      ]);
-      appendProfileIdentity(page, s.avatar_url, s.display_name || s.handle, s.handle, statsBox,
-        s.editable ? (file) => upload("avatar", file) : null);
-      page.appendChild(el("div", { class: "profile-handle" }, [
-        el("span", { class: "mono", text: s.npub }),
-        el("button", { class: "copy-btn", text: "⧉", title: "Copy npub", onclick: () => copyText(s.npub) }),
+      const extra = [];
+      if (s.website) extra.push(el("div", { class: "sub" }, [el("a", { href: s.website, target: "_blank", rel: "noopener", text: s.website })]));
+      if (s.lud16) extra.push(el("div", { class: "sub", text: "\u{26A1} " + s.lud16 }));
+      if (!s.editable) extra.push(el("div", { class: "sub", text: "This identity has no Profile Room: its profile follows your Matrix name and avatar." }));
+      extra.push(el("div", { class: "row" }, [
+        s.editable ? small(primaryButton("Edit profile", () => openEditProfile(s))) : null,
+        small(plainButton("Import follows", (e) => doAction("/widget/api/import_follows", { id: String(s.number) }, e.currentTarget))),
+        s.room_id ? small(linkButton("Open Profile Room", matrixToUrl(s.room_id))) : null,
       ]));
-      if (s.about) page.appendChild(el("div", { class: "profile-bio", text: s.about }));
-      if (s.website) page.appendChild(el("div", { class: "sub" }, [el("a", { href: s.website, target: "_blank", rel: "noopener", text: s.website })]));
-      if (s.lud16) page.appendChild(el("div", { class: "sub", text: "\u{26A1} " + s.lud16 }));
-      const row = el("div", { class: "row" });
-      if (s.editable) row.appendChild(primaryButton("\u{270F}\u{FE0F}", "Edit profile", () => openEditProfile(s)));
-      else row.appendChild(el("span", { class: "sub", style: "margin:0;", text: "This identity has no Profile Room: its profile follows your Matrix name and avatar." }));
-      row.appendChild(plainButton("\u{2B07}\u{FE0F}", "Import follows", (e) => doAction("/widget/api/import_follows", { id: String(s.number) }, e.target)));
-      if (s.room_id) row.appendChild(linkButton("", "Open Profile Room", matrixToUrl(s.room_id)));
-      page.appendChild(row);
-      page.appendChild(el("div", { class: "sub" }, [el("a", { href: s.public_url, target: "_blank", rel: "noopener", text: "View on the web →" })]));
-      renderIdentitiesCard(page);
-      renderKeysCards(page);
+      extra.push(el("a", { href: s.public_url, target: "_blank", rel: "noopener", text: "View on the web" }));
+      page.appendChild(profileHeader({
+        banner: s.banner_url, onBanner: s.editable ? (file) => upload("banner", file) : null,
+        avatar: s.avatar_url, onAvatar: s.editable ? (file) => upload("avatar", file) : null,
+        name: s.display_name || s.handle, handle: s.handle, id: s.npub, bioText: s.about, extra: extra,
+        top: [el("div", { class: "profile-stats" }, [
+          el("div", { class: "profile-stat", text: "Known followers: " + s.followers_count }),
+          el("div", { class: "profile-stat clickable", text: "Following: " + s.following_count, title: "Following", onclick: () => openFollowingList(s) }),
+        ])],
+      }));
+      const more = el("div", { class: "profile-body" });
+      renderIdentitiesCard(more);
+      renderKeysCards(more);
+      page.appendChild(more);
       renderProfilePostFeed(page, s.pubkey);
     }
     api("/widget/api/profile?id=" + active.number).then(renderOwn).catch((e) => {
       page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load your profile." }));
+      page.appendChild(loadingNote(e.message || "Couldn't load your profile."));
     });
   }
 
   function openEditProfile(s) {
     const f = s.fields || {};
-    const name = el("input", { type: "text", value: f.name || "", placeholder: "display name" });
-    const about = el("textarea", { class: "form-textarea", rows: "4", placeholder: "about you" });
+    const name = el("input", { type: "text", value: f.name || "" });
+    const about = el("textarea", { rows: "4" });
     about.value = f.about || "";
     const website = el("input", { type: "text", value: f.website || "", placeholder: "https://example.org" });
-    const lud16 = el("input", { type: "text", value: f.lud16 || "", placeholder: "lightning address (name@example.org)" });
-    const body = el("div", { class: "card profile-modal" }, [
-      modalHeader("Edit profile"),
+    const lud16 = el("input", { type: "text", value: f.lud16 || "", placeholder: "name@example.org" });
+    const body = modalBody("Edit profile");
+    [
       el("div", { class: "sub", text: "This is your Profile Room's name and topic too. Changes are published to Nostr." }),
-      el("div", { class: "row" }, [name]),
-      el("div", { class: "row" }, [about]),
-      el("div", { class: "row" }, [website]),
-      el("div", { class: "row" }, [lud16]),
-      el("div", { class: "row modal-actions" }, [
-        plainButton("\u{2715}", "Cancel", closeModal),
-        primaryButton("\u{1F4BE}", "Save", (e) => {
-          e.target.disabled = true;
+      el("div", { class: "row" }, [field("Display name", name)]),
+      el("div", { class: "row" }, [field("About you", about)]),
+      el("div", { class: "row" }, [field("Website", website)]),
+      el("div", { class: "row" }, [field("Lightning address", lud16)]),
+      modalActions([
+        plainButton("Cancel", closeModal),
+        primaryButton("Save", (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
           api("/widget/api/profile/update", { method: "POST", body: {
             id: String(s.number), name: name.value, about: about.value, website: website.value, lud16: lud16.value,
           } }).then(() => { toast("Profile updated.", true); closeModal(); return loadContext(); })
             .catch((err) => toast(err.message, false))
-            .finally(() => { e.target.disabled = false; });
+            .finally(() => { btn.disabled = false; });
         }),
       ]),
-    ]);
+    ].forEach((node) => body.appendChild(node));
     openModal(body);
   }
 
   function openFollowingList(s) {
-    const body = el("div", { class: "card profile-modal" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const body = modalBody("Following");
+    const content = el("div", {}, [el("div", { class: "muted", text: "Loading…" })]);
+    body.appendChild(content);
     openModal(body);
     function load() {
       api("/widget/api/following?id=" + s.number).then((data) => {
-        body.innerHTML = "";
-        body.appendChild(modalHeader("Following", [
-          el("button", { class: "modal-close", text: "\u{2B07} Import follows", style: "font-size:13px;",
-            onclick: (e) => doAction("/widget/api/import_follows", { id: String(s.number) }, e.target) }),
+        content.innerHTML = "";
+        content.appendChild(el("div", { class: "row" }, [
+          small(plainButton("Import follows", (e) => doAction("/widget/api/import_follows", { id: String(s.number) }, e.currentTarget))),
         ]));
-        if (!data.following.length) { body.appendChild(el("div", { class: "muted", text: "Not following anyone yet." })); return; }
-        body.appendChild(el("div", { class: "list" }, data.following.map((f) =>
-          el("div", { class: "list-item" }, [
-            el("div", { class: "clickable", style: "display:flex;align-items:center;gap:8px;min-width:0;",
-              onclick: () => { closeModal(); openAccountProfile(f.pubkey); } }, [
-              avatarEl(f.avatar_url, f.display_name, "sm"),
-              el("span", { text: f.display_name, style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" }),
-            ]),
-            plainButton("\u{2796}", "Unfollow", (e) => doAction("/widget/api/unfollow", { account: f.npub }, e.target).then(load)),
-          ])
-        )));
-      }).catch(() => { body.innerHTML = ""; body.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+        if (!data.following.length) { content.appendChild(el("div", { class: "muted", text: "Not following anyone yet." })); return; }
+        content.appendChild(el("div", { class: "list" }, data.following.map((f) => {
+          const open = () => { closeModal(); openAccountProfile(f.pubkey); };
+          return el("div", { class: "list-item" }, [
+            avatarEl(f.avatar_url, f.display_name, "clickable", open),
+            el("span", { class: "grow name clickable", text: f.display_name, onclick: open }),
+            small(plainButton("Unfollow", (e) => doAction("/widget/api/unfollow", { account: f.npub }, e.currentTarget).then(load))),
+          ]);
+        })));
+      }).catch(() => { content.innerHTML = ""; content.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
     load();
   }
@@ -1374,76 +849,71 @@ PAGE = r"""<!doctype html>
   function renderIdentitiesCard(page) {
     const list = el("div", { class: "list" });
     ctx.ids.forEach((i) => {
-      const meta = el("div", { style: "min-width:0;" }, [
-        el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;" }, [
-          el("span", { style: "font-weight:600;", text: i.handle }),
-          i.active ? el("span", { class: "badge", text: "active" }) : null,
-          i.tier === "shadow" ? el("span", { class: "badge plain", text: "shadow" }) : null,
-        ]),
-        el("div", { class: "muted", style: "font-size:12px;", text: "key " + i.key + " · " + i.followers + " known followers" }),
-      ]);
       list.appendChild(el("div", { class: "list-item" }, [
-        meta,
-        i.active ? null : plainButton("", "Switch", (e) => doAction("/widget/api/switch", { id: String(i.number) }, e.target)),
+        el("div", { class: "meta" }, [
+          el("div", { class: "name wrap" }, [
+            el("span", { text: i.handle }),
+            i.active ? badge("active", true) : null,
+            i.tier === "shadow" ? badge("shadow") : null,
+          ]),
+          el("div", { class: "note", text: "key " + i.key + " · " + i.followers + " known followers" }),
+        ]),
+        i.active ? null : small(plainButton("Switch", (e) => doAction("/widget/api/switch", { id: String(i.number) }, e.currentTarget))),
       ]));
     });
-    const children = [el("h2", { text: "Your identities" }),
-      el("div", { class: "sub", text: "Your Active identity is the one that posts, follows and replies for you." }), list];
-    if (canCreateMore()) children.push(el("div", { class: "row", style: "margin-top:8px;" }, [plainButton("\u{2795}", "New identity", openCreateIdentity)]));
-    page.appendChild(el("div", { class: "card", style: "margin-top:12px;" }, children));
+    const children = [el("div", { class: "sub", text: "Your Active identity is the one that posts, follows and replies for you." }), list];
+    if (canCreateMore()) children.push(el("div", { class: "row" }, [plainButton("New identity", openCreateIdentity)]));
+    page.appendChild(section("Your identities", children));
   }
 
   // Bringing your own key, a remote signer, and exporting a key. Keys go
   // only to the bridge, over HTTPS, never into a room message.
   function renderKeysCards(page) {
     function modeFields() {
-      const mode = el("select", {}, [el("option", { value: "new", text: "as a new identity" })].concat(
-        ctx.ids.length ? [el("option", { value: "replace", text: "replacing an identity's key" })] : []));
-      const name = el("input", { type: "text", placeholder: "name for the new identity" });
-      const idSelect = el("select", {}, ctx.ids.map((i) => el("option", { value: String(i.number), text: i.handle })));
-      const confirm = el("input", { type: "text", placeholder: "type the identity's name to confirm" });
-      const warn = el("div", { class: "warn", style: "display:none", text: "Replacing a key loses the followers of the old key: they follow the key, not the handle." });
-      const newRow = el("div", { class: "row" }, [name]);
-      const replaceRow = el("div", { class: "row", style: "display:none" }, [idSelect, confirm]);
-      const follows = el("input", { type: "checkbox", checked: "checked" });
-      const posts = el("input", { type: "checkbox", checked: "checked" });
-      mode.addEventListener("change", () => {
-        const r = mode.value === "replace";
-        newRow.style.display = r ? "none" : "";
-        replaceRow.style.display = r ? "" : "none";
-        warn.style.display = r ? "" : "none";
-      });
+      const name = el("input", { type: "text" });
+      const idSelect = dropdown(ctx.ids.map((i) => ({ value: String(i.number), label: i.handle })), ctx.ids.length ? String(ctx.ids[0].number) : "", null, "Identity");
+      const confirm = el("input", { type: "text" });
+      const warn = el("div", { class: "warn hidden", text: "Replacing a key loses the followers of the old key: they follow the key, not the handle." });
+      const newRow = el("div", { class: "row" }, [field("Name for the new identity", name)]);
+      const replaceRow = el("div", { class: "row hidden" }, [idSelect, field("Type the identity's name to confirm", confirm)]);
+      const follows = checkRow("bring in who this key follows", true);
+      const posts = checkRow("bring in its latest posts", true);
+      const mode = dropdown([{ value: "new", label: "as a new identity" }].concat(
+        ctx.ids.length ? [{ value: "replace", label: "replacing an identity's key" }] : []), "new", (value) => {
+        const replacing = value === "replace";
+        newRow.classList.toggle("hidden", replacing);
+        replaceRow.classList.toggle("hidden", !replacing);
+        warn.classList.toggle("hidden", !replacing);
+      }, "How to use this key");
       return {
-        nodes: [el("div", { class: "row" }, [mode]), newRow, replaceRow, warn,
-          el("div", { class: "row" }, [el("label", { class: "checkbox-label" }, [follows, el("span", { text: "bring in who this key follows" })])]),
-          el("div", { class: "row" }, [el("label", { class: "checkbox-label" }, [posts, el("span", { text: "bring in its latest posts" })])])],
+        nodes: [el("div", { class: "row" }, [mode]), newRow, replaceRow, warn, follows, posts],
         body: () => {
-          const b = { mode: mode.value, import_follows: follows.checked, import_posts: posts.checked ? 20 : 0 };
+          const b = { mode: mode.value, import_follows: follows.input.checked, import_posts: posts.input.checked ? 20 : 0 };
           if (mode.value === "new") b.name = name.value; else { b.id = idSelect.value; b.confirm = confirm.value; }
           return b;
         },
       };
     }
     const imp = modeFields();
-    const keyInput = el("input", { type: "password", placeholder: "nsec1… or ncryptsec1… or hex", autocomplete: "off" });
-    const pwInput = el("input", { type: "password", placeholder: "password (only for ncryptsec)", autocomplete: "off" });
+    const keyInput = el("input", { type: "password", autocomplete: "off" });
+    const pwInput = el("input", { type: "password", autocomplete: "off" });
     const sig = modeFields();
     const uriInput = el("input", { type: "text", placeholder: "bunker://…", autocomplete: "off" });
     const authBox = el("div");
-    page.appendChild(el("div", { class: "card" }, [
+    page.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Bring your own key" }),
       el("div", { class: "sub", text: "Use a Nostr key you already have, so your existing followers come with you. Keys go straight to the bridge over HTTPS and are stored encrypted; never paste one into a chat message." }),
       el("details", {}, [el("summary", { text: "Import an nsec or ncryptsec" }),
-        el("div", { class: "row" }, [keyInput]), el("div", { class: "row" }, [pwInput])].concat(imp.nodes).concat([
-        el("div", { class: "row" }, [primaryButton("", "Import key", (e) => {
+        el("div", { class: "row" }, [field("nsec1… or ncryptsec1… or hex", keyInput)]), el("div", { class: "row" }, [field("Password (only for ncryptsec)", pwInput)])].concat(imp.nodes).concat([
+        el("div", { class: "row" }, [primaryButton("Import key", (e) => {
           const body = Object.assign(imp.body(), { key: keyInput.value, password: pwInput.value });
           doAction("/widget/api/key/import", body, e.target).then(() => { keyInput.value = ""; pwInput.value = ""; });
         })]),
       ])),
       el("details", {}, [el("summary", { text: "Connect a remote signer (NIP-46)" }),
         el("div", { class: "sub", text: "Your key stays in your signer app (nsec.app, Amber, …). Paste its bunker:// address. Posting and DMs need the signer to be online." }),
-        el("div", { class: "row" }, [uriInput])].concat(sig.nodes).concat([
-        el("div", { class: "row" }, [primaryButton("", "Connect signer", (e) => {
+        el("div", { class: "row" }, [field("Signer address", uriInput)])].concat(sig.nodes).concat([
+        el("div", { class: "row" }, [primaryButton("Connect signer", (e) => {
           e.target.disabled = true;
           api("/widget/api/key/import", { method: "POST", body: Object.assign(sig.body(), { uri: uriInput.value }) })
             .then((r) => {
@@ -1464,15 +934,15 @@ PAGE = r"""<!doctype html>
     ]));
     const exportable = ctx.ids.filter((i) => i.exportable);
     if (!exportable.length) return;
-    const exportSelect = el("select", {}, exportable.map((i) => el("option", { value: String(i.number), text: i.handle })));
-    const exportPw = el("input", { type: "password", placeholder: "password to protect it (recommended)", autocomplete: "off" });
+    const exportSelect = dropdown(exportable.map((i) => ({ value: String(i.number), label: i.handle })), String(exportable[0].number), null, "Identity");
+    const exportPw = el("input", { type: "password", autocomplete: "off" });
     const exported = el("div");
-    page.appendChild(el("div", { class: "card" }, [
+    page.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Export a key" }),
       el("div", { class: "warn", text: "Anyone with this key is that Nostr identity. Only export it to put it in your own Nostr app or signer." }),
       el("div", { class: "row" }, [exportSelect]),
-      el("div", { class: "row" }, [exportPw]),
-      el("div", { class: "row" }, [dangerButton("", "Show key", (e) => {
+      el("div", { class: "row" }, [field("Password to protect it (recommended)", exportPw)]),
+      el("div", { class: "row" }, [dangerButton("Show key", (e) => {
         e.target.disabled = true;
         api("/widget/api/key/export", { method: "POST", body: { id: exportSelect.value, password: exportPw.value } })
           .then((r) => {
@@ -1494,58 +964,46 @@ PAGE = r"""<!doctype html>
   function renderCommunitiesTab(app) {
     const linkInput = el("input", { type: "text", placeholder: "Concord invite link, or a NIP-29 group (naddr1… or relay.example'group)" });
     const nameInput = el("input", { type: "text", placeholder: "name of a new community" });
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Join or create" }),
       el("div", { class: "sub", text: "Concord communities (Armada, Vector, …) are encrypted on Nostr, but stored readable on this homeserver once bridged. NIP-29 groups (Flotilla, Chachi, 0xchat, …) live on one relay. The bot answers in this room." }),
-      el("div", { class: "row" }, [linkInput, primaryButton("\u{1F517}", "Join", (e) => {
+      el("div", { class: "row" }, [linkInput, primaryButton("Join", (e) => {
         if (!linkInput.value.trim()) return;
         doAction("/widget/api/communities/join", { link: linkInput.value.trim() }, e.target).then(() => { linkInput.value = ""; communitiesCache = null; render(); });
       })]),
-      el("div", { class: "row" }, [nameInput, plainButton("\u{2795}", "Create community", (e) => {
+      el("div", { class: "row" }, [nameInput, plainButton("Create community", (e) => {
         if (!nameInput.value.trim()) return;
         doAction("/widget/api/communities/create", { name: nameInput.value.trim() }, e.target).then(() => { nameInput.value = ""; communitiesCache = null; render(); });
       })]),
     ]));
-    const concordList = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const concordList = el("div", { class: "tile-grid" }, [el("div", { class: "muted", text: "Loading…" })]);
     const groupList = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
-    app.appendChild(el("div", { class: "card" }, [el("h2", { text: "Concord communities" }), concordList]));
-    app.appendChild(el("div", { class: "card" }, [el("h2", { text: "NIP-29 groups" }), groupList]));
+    app.appendChild(el("div", { class: "section" }, [el("h2", { text: "Concord communities" }), concordList]));
+    app.appendChild(el("div", { class: "section" }, [el("h2", { text: "NIP-29 groups" }), groupList]));
     api("/widget/api/communities").then((data) => {
       communitiesCache = data;
       concordList.innerHTML = "";
       if (!data.concord.length) concordList.appendChild(el("div", { class: "muted", text: "None yet." }));
       data.concord.forEach((c) => {
-        concordList.appendChild(el("div", { class: "list-item clickable", onclick: (e) => {
-          if (e.target.closest("a, button")) return;
-          clearOverlays(); communityView = { id: c.id }; render();
-        } }, [
-          el("div", { style: "min-width:0;" }, [
-            el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;" }, [
-              el("span", { style: "font-weight:600;", text: c.name }),
-              el("span", { class: "badge" + (c.role === "member" ? " plain" : ""), text: c.role }),
-            ]),
-            el("div", { class: "muted", style: "font-size:12px;", text: c.channels.length + " channels · as " + c.as.join(", ") }),
-          ]),
-          el("div", { class: "row", style: "margin:0;flex-wrap:nowrap;" }, [
-            c.space_id ? linkButton("", "Open", matrixToUrl(c.space_id)) : null,
-          ]),
-        ]));
+        concordList.appendChild(tile({
+          avatar: c.avatar_url, name: c.name, handle: "as " + c.as.join(", "),
+          foot: c.role + " · " + c.channels.length + " channel" + (c.channels.length === 1 ? "" : "s"),
+          action: c.space_id ? small(linkButton("Open", matrixToUrl(c.space_id))) : null,
+        }, () => { clearOverlays(); communityView = { id: c.id }; render(); }));
       });
       groupList.innerHTML = "";
       if (!data.groups.length) groupList.appendChild(el("div", { class: "muted", text: "None yet." }));
       data.groups.forEach((g) => {
-        groupList.appendChild(el("div", { class: "list-item" }, [
-          el("div", { style: "min-width:0;" }, [
-            el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;" }, [
-              el("span", { style: "font-weight:600;", text: g.name }),
-              el("span", { class: "badge" + (g.role === "member" ? " plain" : ""), text: g.role }),
-              g.private ? el("span", { class: "badge plain", text: "private" }) : null,
+        groupList.appendChild(el("div", { class: "list-item stack" }, [
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, [
+              el("span", { text: g.name }), badge(g.role, g.role !== "member"), g.private ? badge("private") : null,
             ]),
-            el("div", { class: "muted", style: "font-size:12px;", text: "on " + g.host + " · as " + g.as.join(", ") }),
+            el("div", { class: "note", text: "on " + g.host + " · as " + g.as.join(", ") }),
           ]),
-          el("div", { class: "row", style: "margin:0;flex-wrap:nowrap;" }, [
-            g.room_id ? linkButton("", "Open", matrixToUrl(g.room_id)) : null,
-            dangerButton("\u{1F6AA}", "Leave", withConfirm("Leave " + g.name + "?", (btn) => leaveCommunity("group", g.key, btn))),
+          el("div", { class: "actions" }, [
+            g.room_id ? small(linkButton("Open", matrixToUrl(g.room_id))) : null,
+            small(dangerButton("Leave", withConfirm("Leave " + g.name + "?", (btn) => leaveCommunity("group", g.key, btn)))),
           ]),
         ]));
       });
@@ -1562,36 +1020,40 @@ PAGE = r"""<!doctype html>
   }
 
   function renderCommunityPage(app, view) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { communityView = null; render(); } }));
-    const page = el("div", { class: "profile-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(() => { communityView = null; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
     app.appendChild(page);
     function draw(data) {
       const c = data.concord.find((x) => x.id === view.id);
-      page.innerHTML = "";
-      if (!c) { page.appendChild(el("div", { class: "muted", text: "You're not in that community any more." })); return; }
-      const head = el("div", { class: "card" }, [
-        el("h1", {}, [el("span", { text: c.name }), el("span", { class: "badge" + (c.role === "member" ? " plain" : ""), text: c.role })]),
+      content.innerHTML = "";
+      if (!c) { content.appendChild(loadingNote("You're not in that community any more.")); return; }
+      const page = el("div", { class: "pad" });
+      content.appendChild(page);
+      const head = el("div", { class: "section" }, [
+        el("h2", { text: c.name }),
+        el("div", { class: "row" }, [badge(c.role, c.role !== "member")]),
         c.description ? el("div", { class: "sub", text: c.description }) : null,
         el("div", { class: "sub", text: c.members + " members · you're in as " + c.as.join(", ") }),
         el("div", { class: "row" }, [
-          c.space_id ? linkButton("", "Open space", matrixToUrl(c.space_id)) : null,
-          c.can_leave ? dangerButton("\u{1F6AA}", "Leave", withConfirm("Leave " + c.name + "? You'll be taken out of its rooms.", (btn) => leaveCommunity("concord", c.id, btn))) : null,
+          c.space_id ? linkButton("Open space", matrixToUrl(c.space_id)) : null,
+          c.can_leave ? dangerButton("Leave", withConfirm("Leave " + c.name + "? You'll be taken out of its rooms.", (btn) => leaveCommunity("concord", c.id, btn))) : null,
         ]),
       ]);
       page.appendChild(head);
-      page.appendChild(el("div", { class: "card" }, [
+      page.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "Channels" }),
         el("div", { class: "list" }, c.channels.length ? c.channels.map((ch) => el("div", { class: "list-item" }, [
-          el("span", { text: "#" + ch.name + (ch.private ? " (private)" : "") }),
-          ch.room_id ? linkButton("", "Open", matrixToUrl(ch.room_id)) : null,
+          el("span", { class: "grow name", text: "#" + ch.name + (ch.private ? " (private)" : "") }),
+          ch.room_id ? small(linkButton("Open", matrixToUrl(ch.room_id))) : null,
         ])) : [el("div", { class: "muted", text: "No channels you can read." })]),
       ]));
       if (c.can_add_channels) {
         const channelName = el("input", { type: "text", placeholder: "channel name" });
-        page.appendChild(el("div", { class: "card" }, [
+        page.appendChild(el("div", { class: "section" }, [
           el("h2", { text: "Add a channel" }),
           el("div", { class: "sub", text: "Makes the room this widget is in a channel of " + c.name + ". It keeps its name, avatar and members." }),
-          el("div", { class: "row" }, [channelName, primaryButton("\u{2795}", "Make this room a channel", (e) => {
+          el("div", { class: "row" }, [channelName, primaryButton("Make this room a channel", (e) => {
             if (!channelName.value.trim()) return;
             doAction("/widget/api/communities/concord/channel", { community: c.id, name: channelName.value.trim() }, e.target).then(() => render());
           })]),
@@ -1599,10 +1061,10 @@ PAGE = r"""<!doctype html>
       }
       if (c.can_invite) {
         const who = el("input", { type: "text", placeholder: "npub, name@domain or a Matrix ghost's ID" });
-        page.appendChild(el("div", { class: "card" }, [
+        page.appendChild(el("div", { class: "section" }, [
           el("h2", { text: "Invite someone" }),
           el("div", { class: "sub", text: "A direct invite, sent over Nostr to their Concord app. Someone with an identity here is invited to the space instead." }),
-          el("div", { class: "row" }, [who, primaryButton("\u{2709}\u{FE0F}", "Invite", (e) => {
+          el("div", { class: "row" }, [who, primaryButton("Invite", (e) => {
             if (!who.value.trim()) return;
             doAction("/widget/api/communities/concord/invite", { community: c.id, who: who.value.trim() }, e.target).then(() => { who.value = ""; });
           })]),
@@ -1610,28 +1072,28 @@ PAGE = r"""<!doctype html>
       }
       if (c.can_manage_links) {
         const label = el("input", { type: "text", placeholder: "label (optional)" });
-        page.appendChild(el("div", { class: "card" }, [
+        page.appendChild(el("div", { class: "section" }, [
           el("h2", { text: "Invite links" }),
           el("div", { class: "sub", text: "Anyone with a link can join, in Armada, Vector or here." }),
-          el("div", { class: "list" }, c.links.length ? c.links.map((l) => el("div", { class: "list-item" }, [
-            el("div", { style: "min-width:0;" }, [
-              el("div", { style: "font-weight:600;", text: l.label || "(no label)" }),
+          el("div", { class: "list" }, c.links.length ? c.links.map((l) => el("div", { class: "list-item stack" }, [
+            el("div", { class: "meta" }, [
+              el("div", { class: "name", text: l.label || "(no label)" }),
               el("div", { class: "mono muted", text: l.url }),
             ]),
-            el("div", { class: "row", style: "margin:0;flex-wrap:nowrap;" }, [
-              plainButton("", "Copy", () => copyText(l.url)),
-              dangerButton("", "Revoke", withConfirm("Retire this link? People who joined with it stay members.", (btn) =>
-                doAction("/widget/api/communities/concord/revoke", { community: c.id, number: String(l.number) }, btn).then(() => render()))),
+            el("div", { class: "actions" }, [
+              small(plainButton("Copy", () => copyText(l.url))),
+              small(dangerButton("Revoke", withConfirm("Retire this link? People who joined with it stay members.", (btn) =>
+                doAction("/widget/api/communities/concord/revoke", { community: c.id, number: String(l.number) }, btn).then(() => render())))),
             ]),
           ])) : [el("div", { class: "muted", text: "No links yet." })]),
-          el("div", { class: "row", style: "margin-top:8px;" }, [label, primaryButton("\u{1F517}", "Make a link", (e) =>
+          el("div", { class: "row" }, [label, primaryButton("Make a link", (e) =>
             doAction("/widget/api/communities/concord/link", { community: c.id, label: label.value.trim() }, e.target).then(() => render()))]),
         ]));
       }
     }
     api("/widget/api/communities").then(draw).catch((e) => {
-      page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load." }));
+      content.innerHTML = "";
+      content.appendChild(loadingNote(e.message || "Couldn't load."));
     });
   }
 
@@ -1645,7 +1107,7 @@ PAGE = r"""<!doctype html>
 
   function renderRoomRecoveryCard(app) {
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Room recovery" }),
       el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself." }),
       list,
@@ -1655,20 +1117,22 @@ PAGE = r"""<!doctype html>
         list.innerHTML = "";
         RECOVERY_ROWS.forEach((row) => {
           const info = data[row.kind] || { room_id: null, status: "not_created" };
-          const meta = el("div", { style: "min-width:0;" }, [el("div", { text: row.label, style: "font-weight:600;font-size:13px;" })]);
-          if (info.room_id) meta.appendChild(el("div", { class: "muted", text: info.room_id, style: "font-size:11px;font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" }));
+          const meta = el("div", { class: "meta" }, [
+            el("div", { class: "name", text: row.label }),
+            info.room_id ? el("div", { class: "mono muted", text: info.room_id }) : null,
+          ]);
           let actionBtn;
-          if (info.status === "open") actionBtn = linkButton("", "Open", matrixToUrl(info.room_id, null));
-          else if (info.status === "not_created") actionBtn = el("button", { disabled: "disabled", text: "Not Created", title: "Not created yet" });
+          if (info.status === "open") actionBtn = linkButton("Open", matrixToUrl(info.room_id, null));
+          else if (info.status === "not_created") { actionBtn = plainButton("Not Created"); actionBtn.disabled = true; }
           else {
-            actionBtn = plainButton("\u{1F504}", "Rejoin", (e) => {
+            actionBtn = plainButton("Rejoin", (e) => {
               e.target.disabled = true;
               api("/widget/api/rejoin_room", { method: "POST", body: { kind: row.kind } })
                 .then(() => { toast("Invited, check your rooms.", true); load(); })
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             });
           }
-          list.appendChild(el("div", { class: "list-item" }, [meta, actionBtn]));
+          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn)]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
@@ -1676,21 +1140,22 @@ PAGE = r"""<!doctype html>
   }
 
   function renderDmFiltersCard(app) {
-    const keywords = el("textarea", { class: "form-textarea", rows: "3", placeholder: "one word or phrase per line" });
-    const languages = el("input", { type: "text", placeholder: "allowed languages, e.g. en de (empty: any)" });
-    const noName = el("input", { type: "checkbox" });
-    const domains = el("textarea", { class: "form-textarea", rows: "2", placeholder: "one domain per line" });
+    const keywords = el("textarea", { rows: "3", placeholder: "one word or phrase per line" });
+    const languages = el("input", { type: "text", placeholder: "e.g. en de (empty: any)" });
+    const noNameRow = toggleRow("Filter senders whose profile has no name", "", false);
+    const noName = noNameRow.input;
+    const domains = el("textarea", { rows: "2", placeholder: "one domain per line" });
     const status = el("div", { class: "sub", text: "Loading…" });
     const lines = (node) => node.value.split("\n").map((s) => s.trim()).filter((s) => s.length);
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "DM request filters" }),
       el("div", { class: "sub", text: "Messages from accounts you don't follow, that would open a new DM room, are dropped quietly when they match. For all your identities; open conversations are never filtered." }),
       status,
-      el("div", { class: "sub", text: "Keywords", style: "margin:0 0 4px;" }), el("div", { class: "row" }, [keywords]),
-      el("div", { class: "row" }, [languages]),
-      el("div", { class: "row" }, [el("label", { class: "checkbox-label" }, [noName, el("span", { text: "filter senders whose profile has no name" })])]),
-      el("div", { class: "sub", text: "NIP-05 domains", style: "margin:0 0 4px;" }), el("div", { class: "row" }, [domains]),
-      el("div", { class: "row" }, [primaryButton("\u{1F4BE}", "Save filters", (e) => {
+      el("div", { class: "row" }, [field("Keywords", keywords)]),
+      el("div", { class: "row" }, [field("Allowed languages", languages)]),
+      noNameRow,
+      el("div", { class: "row" }, [field("NIP-05 domains", domains)]),
+      el("div", { class: "row" }, [primaryButton("Save filters", (e) => {
         doAction("/widget/api/dm_filters", {
           keywords: lines(keywords), domains: lines(domains), require_name: noName.checked,
           languages: languages.value.split(/[\s,]+/).filter((s) => s.length),
@@ -1707,9 +1172,9 @@ PAGE = r"""<!doctype html>
   }
 
   function renderSettingsTab(app) {
-    app.appendChild(el("div", { class: "row" }, [
-      toggleButton("\u{1F514}", "Notifications", settingsSubTab === "notifications", () => { settingsSubTab = "notifications"; render(); }),
-      toggleButton("\u{2699}\u{FE0F}", "General", settingsSubTab === "general", () => { settingsSubTab = "general"; render(); }),
+    app.appendChild(pillTabs([
+      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
+      { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
@@ -1718,7 +1183,7 @@ PAGE = r"""<!doctype html>
   // Settings > Notifications: which of the bot's notifications you get,
   // and whether they mention you. One toggle per preference, as "[set".
   function renderNotificationSettings(app) {
-    const card = el("div", { class: "card" }, [
+    const card = el("div", { class: "section" }, [
       el("h2", { text: "Notifications" }),
       el("div", { class: "sub", text: "What the bot tells you about in your notifications room. The same settings as \"" + (ctx.prefix || "[") + "set\"." }),
       el("div", { class: "muted", text: "Loading…" }),
@@ -1729,7 +1194,7 @@ PAGE = r"""<!doctype html>
 
   // Settings > General: preferences that aren't about notifications.
   function renderPreferencesCard(app) {
-    const card = el("div", { class: "card" }, [el("h2", { text: "Posting" })]);
+    const card = el("div", { class: "section" }, [el("h2", { text: "Posting" })]);
     app.appendChild(card);
     renderToggles(card, "/widget/api/general_settings", 1, "Couldn't load your settings.");
   }
@@ -1741,15 +1206,13 @@ PAGE = r"""<!doctype html>
       api(path).then((data) => {
         clear();
         for (const s of data.settings) {
-          card.appendChild(el("div", { class: "row" }, [
-            toggleButton(s.value ? "\u{2705}" : "\u{1F6AB}", s.label + ": " + (s.value ? "on" : "off"), s.value, (e) => {
-              e.target.disabled = true;
-              api(path, { method: "POST", body: { key: s.key, value: !s.value } })
-                .then(() => { toast("Done.", true); load(); })
-                .catch((err) => { toast(err.message, false); e.target.disabled = false; });
-            }),
-          ]));
-          card.appendChild(el("div", { class: "sub", text: s.description }));
+          card.appendChild(toggleRow(s.label, s.description, s.value, (on, input) => {
+            input.disabled = true;
+            api(path, { method: "POST", body: { key: s.key, value: on } })
+              .then(() => toast("Done.", true))
+              .catch((err) => { toast(err.message, false); input.checked = !on; })
+              .finally(() => { input.disabled = false; });
+          }));
         }
       }).catch((e) => {
         clear();
@@ -1761,10 +1224,10 @@ PAGE = r"""<!doctype html>
 
   function renderGeneralSettings(app) {
     if (!ctx.has_profile) {
-      app.appendChild(el("div", { class: "card" }, [
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "Get started" }),
         el("div", { class: "sub", text: "You don't have a Nostr identity yet." }),
-        el("div", { class: "row" }, [primaryButton("\u{2795}", "Create my identity", openCreateIdentity)]),
+        el("div", { class: "row" }, [primaryButton("Create my identity", openCreateIdentity)]),
       ]));
     }
     renderThisRoomSection(app);
@@ -1778,18 +1241,18 @@ PAGE = r"""<!doctype html>
     const r = ctx.room;
     const kind = r.kind;
     if (kind === "profile") {
-      const card = el("div", { class: "card" }, [el("h2", { text: "This room: " + (r.mine ? "your Profile Room" : "a Profile Room") })]);
+      const card = el("div", { class: "section" }, [el("h2", { text: "This room: " + (r.mine ? "your Profile Room" : "a Profile Room") })]);
       if (r.mine) {
         const newName = el("input", { type: "text", placeholder: "new name for " + r.id });
         card.appendChild(el("div", { class: "sub", text: "Its name, topic and avatar are the Nostr profile of " + r.id + "@" + ctx.domain + "." }));
-        card.appendChild(el("div", { class: "row" }, [newName, plainButton("", "Rename", withConfirm(
+        card.appendChild(el("div", { class: "row" }, [newName, plainButton("Rename", withConfirm(
           "Rename this identity? The bot asks you to confirm in the room; the old name keeps working for a while.",
           (btn) => doAction("/widget/api/rename", { id: String(r.number), new_name: newName.value.trim() }, btn)))]));
         card.appendChild(el("div", { class: "row" }, [
-          dangerButton("\u{2702}\u{FE0F}", "Unlink this room", withConfirm(
+          dangerButton("Unlink this room", withConfirm(
             "Detach this room from your identity? The bot asks you to confirm in the room.",
             (btn) => doAction("/widget/api/unlink", { id: String(r.number) }, btn))),
-          dangerButton("\u{1F5D1}\u{FE0F}", "Delete identity", withConfirm(
+          dangerButton("Delete identity", withConfirm(
             "Delete this Nostr identity? The bot asks you to confirm in the room.",
             (btn) => doAction("/widget/api/delete_profile", { id: String(r.number) }, btn))),
         ]));
@@ -1798,42 +1261,42 @@ PAGE = r"""<!doctype html>
     } else if (kind === "remote") {
       const following = r.following.length > 0;
       const blocked = r.blocked.length > 0;
-      const countInput = el("input", { type: "number", min: "1", max: "100", value: String(ctx.backfill_default || 20), style: "max-width:110px;flex:none;" });
-      app.appendChild(el("div", { class: "card" }, [
+      const countInput = el("input", { type: "number", min: "1", max: "100", value: String(ctx.backfill_default || 20) });
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "This room: " + (r.name || r.nip05 || "a Nostr account") }),
         el("div", { class: "sub", text: following ? "Followed by your " + r.following.join(", ") + "." : "Not followed by your identities." }),
         el("div", { class: "row" }, [
-          plainButton("\u{1F441}\u{FE0F}", "View full profile", () => openAccountProfile(r.pubkey)),
+          plainButton("View full profile", () => openAccountProfile(r.pubkey)),
           following
-            ? dangerButton("\u{2796}", "Unfollow", (e) => doAction("/widget/api/unfollow", { account: r.npub }, e.target))
-            : primaryButton("\u{2795}", "Follow", (e) => doAction("/widget/api/follow", { account: r.npub }, e.target)),
-          plainButton("\u{2709}\u{FE0F}", "DM", (e) => doAction("/widget/api/dm", { account: r.npub }, e.target)),
+            ? dangerButton("Unfollow", (e) => doAction("/widget/api/unfollow", { account: r.npub }, e.target))
+            : primaryButton("Follow", (e) => doAction("/widget/api/follow", { account: r.npub }, e.target)),
+          plainButton("DM", (e) => doAction("/widget/api/dm", { account: r.npub }, e.target)),
           blocked
-            ? plainButton("\u{1F513}", "Unblock", (e) => doAction("/widget/api/block", { account: r.npub, block: false }, e.target))
-            : dangerButton("\u{1F6AB}", "Block", withConfirm("Block this account?", (btn) => doAction("/widget/api/block", { account: r.npub, block: true }, btn))),
+            ? plainButton("Unblock", (e) => doAction("/widget/api/block", { account: r.npub, block: false }, e.target))
+            : dangerButton("Block", withConfirm("Block this account?", (btn) => doAction("/widget/api/block", { account: r.npub, block: true }, btn))),
         ]),
-        el("div", { class: "row" }, [countInput, plainButton("\u{2B07}\u{FE0F}", "Bring in older posts", (e) =>
+        el("div", { class: "row" }, [countInput, plainButton("Bring in older posts", (e) =>
           doAction("/widget/api/backfill", { count: countInput.value }, e.target))]),
       ]));
     } else if (kind === "dm") {
-      app.appendChild(el("div", { class: "card" }, [
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "This room: Direct message" }),
         el("div", { class: "row" }, [
-          plainButton("\u{1F441}\u{FE0F}", "View their profile", () => openAccountProfile(r.pubkey)),
-          dangerButton("\u{1F6AB}", "Block", withConfirm("Block this account?", (btn) => doAction("/widget/api/block", { account: r.npub, block: true }, btn))),
+          plainButton("View their profile", () => openAccountProfile(r.pubkey)),
+          dangerButton("Block", withConfirm("Block this account?", (btn) => doAction("/widget/api/block", { account: r.npub, block: true }, btn))),
         ]),
       ]));
     } else if (kind === "community" || kind === "group") {
-      app.appendChild(el("div", { class: "card" }, [
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "This room: " + (kind === "community" ? "a Concord community" : "a NIP-29 group") }),
         el("div", { class: "sub", text: r.name }),
         el("div", { class: "row" }, [
-          kind === "community" ? plainButton("", "Manage", () => { clearOverlays(); communityView = { id: r.community_id }; render(); }) : null,
-          dangerButton("\u{1F6AA}", "Leave", withConfirm("Leave " + r.name + "?", (btn) => leaveCommunity(r.type, r.community_id, btn).then(() => loadContext()))),
+          kind === "community" ? plainButton("Manage", () => { clearOverlays(); communityView = { id: r.community_id }; render(); }) : null,
+          dangerButton("Leave", withConfirm("Leave " + r.name + "?", (btn) => leaveCommunity(r.type, r.community_id, btn).then(() => loadContext()))),
         ]),
       ]));
     } else if (kind === "notifications" || kind === "space") {
-      app.appendChild(el("div", { class: "card" }, [
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "This room: " + (kind === "notifications" ? "Notifications" : "your Nostr space") }),
         el("div", { class: "sub", text: kind === "notifications" ? "Where the bridge tells you about mentions, replies, DM requests and more." : "Where your Nostr rooms are gathered." }),
       ]));
@@ -1843,11 +1306,9 @@ PAGE = r"""<!doctype html>
   // -- Admin ------------------------------------------------------------------------
 
   function renderAdminTab(app) {
-    app.appendChild(el("div", { class: "row" }, [
-      toggleButton("\u{1F511}", "Access", adminSubTab === "access", () => { adminSubTab = "access"; render(); }),
-      toggleButton("\u{1FAAA}", "Identities", adminSubTab === "identities", () => { adminSubTab = "identities"; render(); }),
-      toggleButton("\u{1F6AA}", "Rooms", adminSubTab === "rooms", () => { adminSubTab = "rooms"; render(); }),
-      toggleButton("\u{2699}\u{FE0F}", "Settings", adminSubTab === "settings", () => { adminSubTab = "settings"; render(); }),
+    const tab = (id, label, iconName) => ({ label: label, icon: iconName, active: adminSubTab === id, onclick: () => { adminSubTab = id; render(); } });
+    app.appendChild(pillTabs([
+      tab("access", "Access", "key"), tab("identities", "Identities", "user-profile"), tab("rooms", "Rooms", "room"), tab("settings", "Settings", "settings"),
     ]));
     if (adminSubTab === "identities") renderAdminIdentitiesSubTab(app);
     else if (adminSubTab === "rooms") renderAdminRoomsSubTab(app);
@@ -1857,15 +1318,13 @@ PAGE = r"""<!doctype html>
 
   function renderAdminAccessSubTab(app) {
     const RULE_TYPES = ["mxid", "homeserver", "room"];
-    const selectStyle = "font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;flex:none;";
-    const typeSelect = el("select", { style: selectStyle }, RULE_TYPES.map((t) => el("option", { value: t, text: t })));
-    const tierSelect = el("select", { style: selectStyle }, ["shadow", "full"].map((t) => el("option", { value: t, text: t })));
+    const typeSelect = dropdown(RULE_TYPES, "mxid", () => syncTierVisibility(), "Rule type");
+    const tierSelect = dropdown(["shadow", "full"], "shadow", null, "Tier");
     const valueInput = el("input", { type: "text", placeholder: "@user:example.org, example.org, !room:example.org, or #alias:example.org" });
-    function syncTierVisibility() { tierSelect.style.display = typeSelect.value === "room" ? "none" : ""; }
-    typeSelect.addEventListener("change", syncTierVisibility);
+    function syncTierVisibility() { tierSelect.classList.toggle("hidden", typeSelect.value === "room"); }
     syncTierVisibility();
     const statusLine = el("div", { class: "sub", text: "" });
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
 
     function loadGrants() {
       api("/widget/api/admin/grants").then((data) => {
@@ -1875,31 +1334,32 @@ PAGE = r"""<!doctype html>
         data.grants.forEach((g) => {
           const banned = g.tier === "banned";
           list.appendChild(el("div", { class: "list-item" }, [
-            el("div", {}, [
-              el("div", { style: "font-weight:600;word-break:break-all;", text: g.rule_type + ": " + g.value }),
-              el("div", { class: "muted", style: "font-size:12px;margin-top:2px;", text: "tier: " + g.tier + " · granted by " + g.granted_by }),
+            el("div", { class: "meta" }, [
+              el("div", { class: "name", text: g.rule_type + ": " + g.value }),
+              el("div", { class: "note", text: "tier: " + g.tier + " · granted by " + g.granted_by }),
             ]),
-            banned
-              ? plainButton("", "Unban", (e) => doAction("/widget/api/admin/allow", { rule_type: g.rule_type, value: g.value, tier: "shadow" }, e.target).then(loadGrants))
-              : dangerButton("\u{1F5D1}\u{FE0F}", "Revoke", (e) => doAction("/widget/api/admin/disallow", { rule_type: g.rule_type, value: g.value }, e.target).then(loadGrants)),
+            small(banned
+              ? plainButton("Unban", (e) => doAction("/widget/api/admin/allow", { rule_type: g.rule_type, value: g.value, tier: "shadow" }, e.currentTarget).then(loadGrants))
+              : dangerButton("Revoke", (e) => doAction("/widget/api/admin/disallow", { rule_type: g.rule_type, value: g.value }, e.currentTarget).then(loadGrants))),
           ]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
 
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Third-party access" }),
       el("div", { class: "sub", text: "Let a user, a homeserver, or a single already-bridged room's replies and reactions use this bridge. Mxid and homeserver grants are shadow (an identity made for them, mirroring their Matrix name and avatar) or full (their own profiles); a room is always shadow. A homeserver grant asks for a confirm reply in the room." }),
       statusLine,
+      el("div", { class: "row" }, [typeSelect, tierSelect]),
       el("div", { class: "row" }, [
-        typeSelect, valueInput, tierSelect,
-        primaryButton("\u{2705}", "Grant", (e) => {
+        valueInput,
+        primaryButton("Grant", (e) => {
           if (!valueInput.value.trim()) return;
           const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };
           if (typeSelect.value !== "room") body.tier = tierSelect.value;
           doAction("/widget/api/admin/allow", body, e.target).then(() => { valueInput.value = ""; loadGrants(); });
         }),
-        dangerButton("\u{1F6AB}", "Disallow", (e) => {
+        dangerButton("Disallow", (e) => {
           if (!valueInput.value.trim()) return;
           doAction("/widget/api/admin/disallow", { rule_type: typeSelect.value, value: valueInput.value.trim() }, e.target)
             .then(() => { valueInput.value = ""; loadGrants(); });
@@ -1909,37 +1369,34 @@ PAGE = r"""<!doctype html>
     ]));
     loadGrants();
 
-    const banKind = el("select", { style: selectStyle }, ["pubkey", "ip"].map((t) => el("option", { value: t, text: t === "pubkey" ? "account" : "IP" })));
+    const banKind = dropdown([{ value: "pubkey", label: "account" }, { value: "ip", label: "IP" }], "pubkey", null, "What to ban");
     const banKey = el("input", { type: "text", placeholder: "npub, hex key or IP address" });
-    const banDuration = el("select", { style: selectStyle }, ["1h", "6h", "1d", "7d", "30d", "forever"].map((d) => {
-      const attrs = { value: d, text: d };
-      if (d === "7d") attrs.selected = "selected";
-      return el("option", attrs);
-    }));
+    const banDuration = dropdown(["1h", "6h", "1d", "7d", "30d", "forever"], "7d", null, "How long");
     const banReason = el("input", { type: "text", placeholder: "reason (optional)" });
-    const banList = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const banList = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
     function loadBans() {
       api("/widget/api/admin/bans").then((data) => {
         banList.innerHTML = "";
         if (!data.bans.length) { banList.appendChild(el("div", { class: "muted", text: "No bans." })); return; }
         data.bans.forEach((b) => {
           banList.appendChild(el("div", { class: "list-item" }, [
-            el("div", { style: "min-width:0;" }, [
-              el("div", { style: "font-weight:600;word-break:break-all;", text: (b.kind === "pubkey" ? (b.npub || b.key) : b.kind + " " + b.key) }),
-              el("div", { class: "muted", style: "font-size:12px;margin-top:2px;", text: "until " + (b.until || "forever") + " · " + b.reason }),
+            el("div", { class: "meta" }, [
+              el("div", { class: "name", text: (b.kind === "pubkey" ? (b.npub || b.key) : b.kind + " " + b.key) }),
+              el("div", { class: "note", text: "until " + (b.until || "forever") + " · " + b.reason }),
             ]),
             (b.kind === "pubkey" || b.kind === "ip")
-              ? plainButton("", "Unban", (e) => doAction("/widget/api/admin/unban", { kind: b.kind, key: b.key }, e.target).then(loadBans))
+              ? small(plainButton("Unban", (e) => doAction("/widget/api/admin/unban", { kind: b.kind, key: b.key }, e.currentTarget).then(loadBans)))
               : null,
           ]));
         });
       }).catch(() => { banList.innerHTML = ""; banList.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Relay bans" }),
       el("div", { class: "sub", text: "Accounts and IPs the bridge's relay refuses, set by hand or automatically by the spam guard." }),
-      el("div", { class: "row" }, [banKind, banKey]),
-      el("div", { class: "row" }, [banDuration, banReason, dangerButton("\u{1F6AB}", "Ban", (e) => {
+      el("div", { class: "row" }, [banKind, banDuration]),
+      el("div", { class: "row" }, [banKey]),
+      el("div", { class: "row" }, [banReason, dangerButton("Ban", (e) => {
         if (!banKey.value.trim()) return;
         doAction("/widget/api/admin/ban", { kind: banKind.value, key: banKey.value.trim(), duration: banDuration.value, reason: banReason.value.trim() }, e.target)
           .then(() => { banKey.value = ""; banReason.value = ""; loadBans(); });
@@ -1951,11 +1408,10 @@ PAGE = r"""<!doctype html>
 
   function renderAdminIdentitiesSubTab(app) {
     let allItems = [];
-    const filterInput = el("input", { type: "text", placeholder: "Filter by name, owner, npub…" });
-    const kindSelect = el("select", { style: "font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;" },
-      ["all", "profile", "shadow"].map((k) => el("option", { value: k, text: k === "all" ? "All kinds" : k })));
+    const filterInput = el("input", { type: "search", placeholder: "Filter by name, owner, npub…" });
+    const kindSelect = dropdown(["all", "profile", "shadow"].map((k) => ({ value: k, label: k === "all" ? "All kinds" : k })), "all", () => renderList(), "Kind");
     const countLine = el("div", { class: "sub", text: "" });
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
 
     function renderList() {
       const q = filterInput.value.trim().toLowerCase();
@@ -1969,25 +1425,21 @@ PAGE = r"""<!doctype html>
       countLine.textContent = filtered.length + " of " + allItems.length + " identities.";
       if (!filtered.length) { list.appendChild(el("div", { class: "muted", text: "No matching identities." })); return; }
       filtered.forEach((it) => {
-        const badgeRow = [el("span", { class: "badge", text: it.kind })];
-        if (it.tier) badgeRow.push(el("span", { class: "badge" + (it.tier === "shadow" ? " plain" : ""), style: "margin-left:4px;", text: it.tier }));
-        if (it.key_origin === "bunker") badgeRow.push(el("span", { class: "badge plain", style: "margin-left:4px;", text: "remote signer" }));
-        if (it.is_third_party) badgeRow.push(el("span", { class: "badge plain", style: "margin-left:4px;", text: "third-party" }));
+        const badges = [badge(it.kind, true)];
+        if (it.tier) badges.push(badge(it.tier, it.tier !== "shadow"));
+        if (it.key_origin === "bunker") badges.push(badge("remote signer"));
+        if (it.is_third_party) badges.push(badge("third-party"));
         list.appendChild(el("div", { class: "list-item" }, [
-          el("div", { style: "flex:1;min-width:0;" }, [
-            el("div", { style: "display:flex;align-items:center;gap:4px;flex-wrap:wrap;" }, badgeRow.concat([
-              el("span", { style: "font-weight:600;word-break:break-all;", text: it.handle }),
-            ])),
-            el("div", { class: "muted", style: "font-size:12px;margin-top:2px;word-break:break-all;",
-              text: "owner: " + it.owner_matrix_id + (it.room_id ? " · room: " + it.room_id : " · no Profile Room") }),
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, badges.concat([el("span", { text: it.handle })])),
+            el("div", { class: "note", text: "owner: " + it.owner_matrix_id + (it.room_id ? " · room: " + it.room_id : " · no Profile Room") }),
             el("div", { class: "mono muted", text: it.npub }),
           ]),
         ]));
       });
     }
     filterInput.addEventListener("input", renderList);
-    kindSelect.addEventListener("change", renderList);
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Identities" }),
       el("div", { class: "sub", text: "Every Nostr identity this bridge holds: profiles, and shadow identities made automatically." }),
       el("div", { class: "row" }, [filterInput, kindSelect]),
@@ -2000,11 +1452,10 @@ PAGE = r"""<!doctype html>
 
   function renderAdminRoomsSubTab(app) {
     let allItems = [];
-    const filterInput = el("input", { type: "text", placeholder: "Filter by room id, maps to, owner…" });
-    const kindSelect = el("select", { style: "font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;" },
-      [el("option", { value: "all", text: "All kinds" })]);
+    const filterInput = el("input", { type: "search", placeholder: "Filter by room id, maps to, owner…" });
+    const kindSelect = dropdown([{ value: "all", label: "All kinds" }], "all", () => renderList(), "Kind");
     const countLine = el("div", { class: "sub", text: "" });
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
 
     function renderList() {
       const q = filterInput.value.trim().toLowerCase();
@@ -2019,21 +1470,17 @@ PAGE = r"""<!doctype html>
       if (!filtered.length) { list.appendChild(el("div", { class: "muted", text: "No matching rooms." })); return; }
       filtered.forEach((it) => {
         list.appendChild(el("div", { class: "list-item" }, [
-          el("div", { style: "flex:1;min-width:0;" }, [
-            el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;" }, [
-              el("span", { class: "badge", text: it.kind }),
-              el("span", { style: "font-weight:600;word-break:break-all;", text: it.room_id }),
-            ]),
-            el("div", { class: "muted", style: "font-size:12px;margin-top:2px;word-break:break-all;",
-              text: "maps to: " + it.maps_to + " · owner: " + (it.owner_matrix_id || "shared, no single owner") }),
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, [badge(it.kind, true), el("span", { text: it.room_id })]),
+            el("div", { class: "note", text: "maps to: " + it.maps_to + " · owner: " + (it.owner_matrix_id || "shared, no single owner") }),
           ]),
         ]));
       });
     }
     filterInput.addEventListener("input", renderList);
 
-    const backstageBody = el("div", { class: "muted", text: "Loading…" });
-    app.appendChild(el("div", { class: "card" }, [
+    const backstageBody = el("div", {}, [el("div", { class: "muted", text: "Loading…" })]);
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Backstage space" }),
       el("div", { class: "sub", text: "A single shared space every ghost joins once, so the rooms ghosts are added to (Remote User Rooms, groups, community channels, ...) can let them join by themselves instead of being invited every time." }),
       backstageBody,
@@ -2044,9 +1491,9 @@ PAGE = r"""<!doctype html>
         backstageBody.appendChild(el("div", { class: "muted", text: "Disabled (bridge.backstage_space_enabled is off)." + (data.room_id ? " Room ID from before it was disabled: " + data.room_id : "") }));
         return;
       }
-      backstageBody.appendChild(el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" }, [
-        el("span", { style: "font-weight:600;word-break:break-all;", text: data.room_id || "(not created yet)" }),
-        plainButton("", "Receive Invite",
+      backstageBody.appendChild(el("div", { class: "row" }, [
+        el("span", { class: "mono grow", text: data.room_id || "(not created yet)" }),
+        plainButton("Receive Invite",
           withConfirm("Receive an invite to the backstage space?", (btn) => {
             return api("/widget/api/admin/backstage_space/invite", { method: "POST", body: {} })
               .then(() => toast("Invited, check your invites.", true))
@@ -2056,7 +1503,7 @@ PAGE = r"""<!doctype html>
       ]));
     }).catch(() => { backstageBody.innerHTML = ""; backstageBody.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
 
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Mapped rooms" }),
       el("div", { class: "sub", text: "Every Matrix room this bridge keeps for something on Nostr." }),
       el("div", { class: "row" }, [filterInput, kindSelect]),
@@ -2066,8 +1513,7 @@ PAGE = r"""<!doctype html>
     api("/widget/api/admin/rooms").then((data) => {
       allItems = data.rooms;
       const kinds = Array.from(new Set(allItems.map((it) => it.kind))).sort();
-      kinds.forEach((k) => kindSelect.appendChild(el("option", { value: k, text: k })));
-      kindSelect.addEventListener("change", renderList);
+      kindSelect.setOptions([{ value: "all", label: "All kinds" }].concat(kinds));
       renderList();
     }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
   }
@@ -2076,34 +1522,24 @@ PAGE = r"""<!doctype html>
     // Every setting is listed, editable or not, so this page also documents
     // them. A secret's value never reaches the page.
     let allItems = [];
-    const selectStyle = "font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;";
-    const filterInput = el("input", { type: "text", placeholder: "Filter by key, label, description…" });
-    const sectionSelect = el("select", { style: selectStyle }, [el("option", { value: "all", text: "All sections" })]);
+    const filterInput = el("input", { type: "search", placeholder: "Filter by key, label, description…" });
+    const sectionSelect = dropdown([{ value: "all", label: "All sections" }], "all", () => renderList(), "Section");
     const countLine = el("div", { class: "sub", text: "" });
-    const banner = el("div", { class: "muted", style: "display:none;margin-top:4px;" });
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const banner = el("div", { class: "source-notice hidden" });
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
 
     function valueControl(item) {
       if (item.sensitive) {
-        return el("div", { class: "muted", style: "font-size:12px;", text: "\u{1F512} Set in config.yaml, not shown here." });
+        return el("div", { class: "row note" }, [icon("lock"), el("span", { text: "Set in config.yaml, not shown here." })]);
       }
-      if (item.type === "bool") {
-        return el("input", Object.assign({ type: "checkbox" }, item.value ? { checked: "checked" } : {}, item.editable ? {} : { disabled: "disabled" }));
-      }
+      if (item.type === "bool") return toggleRow("", "", item.value, null, !item.editable);
       if (item.type === "enum") {
-        return el("select", Object.assign({ style: selectStyle }, item.editable ? {} : { disabled: "disabled" }),
-          (item.enum_choices || []).map((choice) =>
-            el("option", Object.assign({ value: choice, text: choice }, choice === item.value ? { selected: "selected" } : {}))));
+        const choice = dropdown(item.enum_choices || [], item.value, null, item.label);
+        choice.disabled = !item.editable;
+        return choice;
       }
       if (item.type === "list_str") {
-        return el("textarea", Object.assign(
-          {
-            rows: "3",
-            style: "width:100%;font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;",
-          },
-          item.editable ? {} : { disabled: "disabled" },
-          { text: (item.value || []).join("\n") },
-        ));
+        return el("textarea", { rows: "3", disabled: item.editable ? null : "disabled", text: (item.value || []).join("\n") });
       }
       const inputType = (item.type === "int" || item.type === "float") ? "number" : "text";
       return el("input", Object.assign(
@@ -2114,7 +1550,7 @@ PAGE = r"""<!doctype html>
     }
 
     function coerceValue(item, control) {
-      if (item.type === "bool") return control.checked;
+      if (item.type === "bool") return control.input.checked;
       if (item.type === "int") {
         const n = parseInt(control.value, 10);
         if (Number.isNaN(n)) throw new Error("Enter a whole number.");
@@ -2147,41 +1583,30 @@ PAGE = r"""<!doctype html>
       }
       filtered.forEach((it) => {
         const control = valueControl(it);
-        const badges = [el("span", { class: "badge", text: it.section })];
-        if (it.sensitive) {
-          badges.push(el("span", { class: "badge", style: "background:var(--hover);color:var(--text);margin-left:4px;", text: "secret" }));
-        } else if (!it.editable) {
-          badges.push(el("span", { class: "badge", style: "background:var(--hover);color:var(--text);margin-left:4px;", text: "config.yaml only" }));
-        } else {
-          badges.push(el("span", {
-            class: "badge", style: "background:var(--hover);color:var(--text);margin-left:4px;",
-            text: it.source === "database" ? "database override" : "config.yaml",
-          }));
-        }
+        const badges = [badge(it.section, true), badge(
+          it.sensitive ? "secret" : !it.editable ? "config.yaml only" : it.source === "database" ? "database override" : "config.yaml")];
 
         const actions = [];
         if (it.editable) {
-          actions.push(primaryButton("\u{1F4BE}", "Save", (e) => {
+          actions.push(small(primaryButton("Save", (e) => {
             let value;
             try { value = coerceValue(it, control); } catch (err) { toast(err.message, false); return; }
-            doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key), { value: value }, e.target).then(loadSettings);
-          }));
+            doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key), { value: value }, e.currentTarget).then(loadSettings);
+          })));
           if (it.source === "database") {
-            actions.push(plainButton("\u{21A9}\u{FE0F}", "Reset to config.yaml value", (e) =>
-              doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key) + "/reset", {}, e.target).then(loadSettings)));
+            actions.push(small(plainButton("Reset to config.yaml value", (e) =>
+              doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key) + "/reset", {}, e.currentTarget).then(loadSettings))));
           }
         }
 
-        list.appendChild(el("div", { class: "list-item" }, [
-          el("div", { style: "flex:1;min-width:0;" }, [
-            el("div", { style: "display:flex;align-items:center;gap:4px;flex-wrap:wrap;" }, badges.concat([
-              el("span", { style: "font-weight:600;word-break:break-all;margin-left:4px;", text: it.label }),
-            ])),
-            el("div", { class: "muted", style: "font-size:11px;margin-top:2px;word-break:break-all;font-family:monospace;", text: it.key }),
-            el("div", { class: "muted", style: "font-size:12px;margin-top:2px;", text: it.description }),
-            el("div", { style: "margin-top:6px;max-width:320px;" }, [control]),
+        list.appendChild(el("div", { class: "list-item stack" }, [
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, [el("span", { text: it.label })].concat(badges)),
+            el("div", { class: "mono muted", text: it.key }),
+            el("div", { class: "note", text: it.description }),
+            el("div", { class: "value" }, [control]),
           ]),
-          el("div", { class: "row" }, actions),
+          el("div", { class: "actions" }, actions),
         ]));
       });
     }
@@ -2189,22 +1614,18 @@ PAGE = r"""<!doctype html>
     function loadSettings() {
       api("/widget/api/admin/settings").then((data) => {
         allItems = data.settings;
-        banner.style.display = data.overrides_enabled ? "none" : "";
+        banner.classList.toggle("hidden", !!data.overrides_enabled);
         banner.textContent = data.overrides_enabled ? "" :
           "Changing settings here is turned off for this bridge (bridge.allow_db_setting_overrides: false), so every setting below is config.yaml only.";
         const sections = Array.from(new Set(allItems.map((it) => it.section))).sort();
-        const chosen = sectionSelect.value;
-        sectionSelect.innerHTML = "";
-        sectionSelect.appendChild(el("option", { value: "all", text: "All sections" }));
-        sections.forEach((s) => sectionSelect.appendChild(el("option", Object.assign({ value: s, text: s }, s === chosen ? { selected: "selected" } : {}))));
+        sectionSelect.setOptions([{ value: "all", label: "All sections" }].concat(sections));
         renderList();
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
 
     filterInput.addEventListener("input", renderList);
-    sectionSelect.addEventListener("change", renderList);
 
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Settings" }),
       el("div", { class: "sub", text: "Every bridge setting, documented here whether or not it can be changed from this page. Changes apply straight away." }),
       banner,
@@ -2214,43 +1635,6 @@ PAGE = r"""<!doctype html>
     ]));
 
     loadSettings();
-  }
-
-  function primaryButton(icon, title, handler) {
-    return el("button", { class: "primary", onclick: handler, title: title, "aria-label": title, text: title });
-  }
-  function plainButton(icon, title, handler) {
-    return el("button", { onclick: handler, title: title, "aria-label": title, text: title });
-  }
-  function dangerButton(icon, title, handler) {
-    return el("button", { class: "danger", onclick: handler, title: title, "aria-label": title, text: title });
-  }
-  function toggleButton(icon, title, on, handler) {
-    return el("button", { class: on ? "toggle-on" : "", onclick: handler, title: title, "aria-label": title, text: title });
-  }
-
-  // Instead of confirm(), which Element's widget frame silently blocks: an
-  // inline "message [Yes] [Cancel]" row after the button.
-  function withConfirm(message, run) {
-    return (e) => {
-      const btn = e.target;
-      if (btn.dataset.confirmPending === "1") return;
-      btn.dataset.confirmPending = "1";
-      btn.disabled = true;
-      const row = el("div", { class: "confirm-row" }, [
-        el("span", { class: "muted", text: message }),
-        dangerButton("\u{2713}", "Yes", () => {
-          row.remove();
-          Promise.resolve(run(btn)).finally(() => { delete btn.dataset.confirmPending; });
-        }),
-        plainButton("\u{2715}", "Cancel", () => {
-          row.remove();
-          btn.disabled = false;
-          delete btn.dataset.confirmPending;
-        }),
-      ]);
-      btn.insertAdjacentElement("afterend", row);
-    };
   }
 
   async function loadContext() {
@@ -2265,26 +1649,23 @@ PAGE = r"""<!doctype html>
   function showConnectErrorState(message) {
     const app = document.getElementById("app");
     app.innerHTML = "";
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Couldn't connect" }),
       el("div", { class: "sub", text: message }),
-      el("div", { class: "row" }, [primaryButton("\u{1F504}", "Retry", () => start())]),
+      el("div", { class: "row" }, [primaryButton("Retry", () => start())]),
     ]));
   }
 
   function showConnectingState() {
     const app = document.getElementById("app");
     app.innerHTML = "";
-    const cancelBtn = plainButton("\u{2715}", "Cancel", () => {
+    const cancelBtn = plainButton("Cancel", () => {
       startGeneration++;
       showConnectErrorState("Cancelled.");
     });
-    cancelBtn.style.display = "none";
-    app.appendChild(el("div", { class: "spinner" }, [
-      el("div", { text: "Connecting…" }),
-      el("div", { style: "margin-top:12px" }, [cancelBtn]),
-    ]));
-    setTimeout(() => { cancelBtn.style.display = ""; }, 3000);
+    cancelBtn.classList.add("hidden");
+    app.appendChild(el("div", { class: "spinner" }, [el("div", { text: "Connecting…" }), cancelBtn]));
+    setTimeout(() => { cancelBtn.classList.remove("hidden"); }, 3000);
   }
 
   async function start() {
@@ -2313,22 +1694,14 @@ PAGE = r"""<!doctype html>
   // Checking in, so the session lasts while the widget is open.
   setInterval(() => { if (sessionId) api("/widget/api/ping").catch(() => {}); }, 5 * 60 * 1000);
 
-  (function initScrollTopButton() {
-    const btn = document.getElementById("scroll-top-btn");
-    if (!btn) return;
-    btn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
-    window.addEventListener("scroll", () => { btn.classList.toggle("visible", window.scrollY > 300); });
-  })();
-
-  (function initMobileMenuButton() {
-    const btn = document.getElementById("mobile-menu-btn");
-    if (!btn) return;
-    btn.addEventListener("click", () => { mobileMenuOpen = true; render(); });
-  })();
+  let collapsedBefore = false;
+  try { collapsedBefore = localStorage.getItem("nostr-bridge-sidebar-collapsed") === "1"; } catch (e) {}
+  initSidebar("nostr-bridge-sidebar-width", collapsedBefore);
+  initFloatingButtons(() => { mobileMenuOpen = true; render(); });
 
   start();
 })();
 </script>
 </body>
 </html>
-"""
+""")

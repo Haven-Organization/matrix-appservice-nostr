@@ -32,7 +32,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from bridge import ids, keys
 from bridge.admins import is_admin
@@ -40,6 +40,7 @@ from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
 from bridge.users import bot_mxid
 from bridge.widget_page import PAGE as _PAGE
+from bridge.widget_ui import font_response
 
 logger = logging.getLogger(__name__)
 
@@ -543,6 +544,11 @@ async def export_key(request: Request) -> JSONResponse:
 @router.get("/widget")
 async def page() -> HTMLResponse:
     return HTMLResponse(_PAGE, headers={"Cache-Control": "no-store, must-revalidate"})
+
+
+@router.get("/widget/font/{name}")
+async def widget_font(name: str) -> FileResponse:
+    return font_response(name)
 
 
 from bridge.widget_api import router as _more  # noqa: E402  (the rest of the widget's API)
