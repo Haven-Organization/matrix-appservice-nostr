@@ -621,6 +621,7 @@ async def _reaction(app: FastAPI, raw: dict[str, Any]) -> IngestResult:
     if local is not None and await repository.is_blocked_by_any(raw["pubkey"], [local.id]):
         return IngestResult(False, "blocked: not accepted")
     remote = await remotes.get_or_create_remote(app, raw["pubkey"])
+    await remotes.refresh_soon(app, remote)
     reaction, extra = key
     emoji_url = extra.pop("_emoji_url", None)
     if emoji_url and app.state.config.bridge.msc4027_custom_reactions:
@@ -676,6 +677,7 @@ async def _repost(app: FastAPI, raw: dict[str, Any]) -> IngestResult:
     remote = await remotes.get_or_create_remote(app, raw["pubkey"]) if (local or followed) else None
     if remote is None:
         return REJECTED
+    await remotes.refresh_soon(app, remote)
     reaction: tuple[str, str] | None = None
     if local is not None and target is not None and target.room_id and target.matrix_event_id:
         # One of ours: a 🔁 on the post and a notification for its author.
@@ -1042,6 +1044,7 @@ async def _reply_in_matrix(
     if parent_local is not None and await repository.is_blocked_by_any(raw["pubkey"], [parent_local.id]):
         return IngestResult(False, "blocked: not accepted")
     remote = await remotes.get_or_create_remote(app, raw["pubkey"])
+    await remotes.refresh_soon(app, remote)
     assert parent.room_id and parent.matrix_event_id
     await remotes.ensure_ghost_in_room(app, remote.ghost_user_id, parent.room_id)
     anchor = reaction.event_id if reaction else parent.matrix_event_id

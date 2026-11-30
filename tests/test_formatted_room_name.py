@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -220,3 +221,37 @@ def test_no_empty_topic_for_a_room_without_one(config, setup) -> None:
     assert topic() == {"topic": "Hello"}
     apply("", 30)
     assert topic() == {"topic": ""}
+
+
+def test_an_unfollowed_account_is_looked_up_at_most_every_six_hours(config, setup, monkeypatch) -> None:
+    homeserver, repository, remote, room = setup
+    app = _app(config, homeserver, repository, enabled=False)
+    app.state.remote_refreshes = set()
+    app.state.background_tasks = set()
+    looked_up = []
+
+    async def refresh(app, remote, **kwargs):
+        looked_up.append(remote.pubkey)
+
+    monkeypatch.setattr(remote_module, "refresh", refresh)
+
+    async def acts(account, times=1):
+        app.state.remote_refresh_slots = asyncio.Semaphore(4)
+        for _ in range(times):
+            await remote_module.refresh_soon(app, account)
+        await asyncio.gather(*app.state.background_tasks)
+
+    now = remote_module._now()
+    recent = dataclasses.replace(remote, checked_at=(now - timedelta(hours=5)).isoformat())
+    stale = dataclasses.replace(remote, checked_at=(now - timedelta(hours=7)).isoformat())
+    asyncio.run(acts(recent))
+    assert looked_up == []
+    asyncio.run(acts(stale, times=3))
+    assert looked_up == [PUBKEY] and not app.state.remote_refreshes
+
+    async def followers(pubkey):
+        return [1]
+
+    monkeypatch.setattr(repository, "list_followers_of_remote", followers)
+    asyncio.run(acts(stale))
+    assert looked_up == [PUBKEY]

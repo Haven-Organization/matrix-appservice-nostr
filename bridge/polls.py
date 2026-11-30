@@ -166,6 +166,7 @@ async def receive_vote(app: FastAPI, raw: dict[str, Any]) -> IngestResult:
         return REJECTED
     answers = [t[1] for t in raw.get("tags") or [] if len(t) >= 2 and t[0] == "response"]
     remote = await remotes.get_or_create_remote(app, raw["pubkey"])
+    await remotes.refresh_soon(app, remote)
     await remotes.ensure_ghost_in_room(app, remote.ghost_user_id, poll.room_id)
     content = {
         "m.relates_to": {"rel_type": "m.reference", "event_id": poll.matrix_event_id},

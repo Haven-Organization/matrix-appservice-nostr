@@ -230,6 +230,7 @@ async def _sender(app: FastAPI, pubkey: str, room_id: str) -> tuple[str, dict[st
     if local is not None:
         return bot_mxid(app.state.config), await as_them(app, local)
     ghost = await remotes.get_or_create_remote(app, pubkey)
+    await remotes.refresh_soon(app, ghost)
     await remotes.ensure_ghost_in_room(app, ghost.ghost_user_id, room_id)
     return ghost.ghost_user_id, {}
 

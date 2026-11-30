@@ -166,6 +166,7 @@ async def _deliver(app: FastAPI, raw: dict[str, Any], rumor: dict[str, Any], sen
     if await _filtered_request(app, local, sender, str(rumor.get("content") or "")):
         return True  # dropped quietly, answered as delivered: the filter can't be probed
     remote = await remotes.get_or_create_remote(app, sender)
+    await remotes.refresh_soon(app, remote)
     room_id = await ensure_dm_room(app, local, remote)
     content = await _rumor_content(app, rumor, as_user_id=remote.ghost_user_id)
     if content is None:

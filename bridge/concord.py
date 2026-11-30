@@ -1479,6 +1479,7 @@ async def _receive_chat(app: FastAPI, community: Community, channel_id: str, key
         sender, extra = bot_mxid(app.state.config), {"com.beeper.per_message_profile": await _per_message_profile(app, local)}
     else:
         ghost = await remotes.get_or_create_remote(app, author)
+        await remotes.refresh_soon(app, ghost)
         await remotes.ensure_ghost_in_room(app, ghost.ghost_user_id, room)
         sender, extra = ghost.ghost_user_id, {}
     ts = int(rumor.get("created_at", 0)) * 1000 + int((first.get("ms") or [0, "0"])[1] or 0) % 1000

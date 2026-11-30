@@ -288,6 +288,8 @@ def create_app(
         app.state.background_tasks = set()
         app.state.identity_locks = {}
         app.state.remote_locks = {}
+        app.state.remote_refreshes = set()
+        app.state.remote_refresh_slots = asyncio.Semaphore(4)
         app.state.ingest_inflight = {}
         app.state.seen = Seen()
         app.state.web_of_trust = set()

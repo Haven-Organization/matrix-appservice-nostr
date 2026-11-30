@@ -589,6 +589,7 @@ async def _receive_content(app: FastAPI, group: Group, raw: dict[str, Any]) -> b
         sender, extra = bot_mxid(app.state.config), {"com.beeper.per_message_profile": await _per_message_profile(app, local)}
     else:
         ghost = await remotes.get_or_create_remote(app, author)
+        await remotes.refresh_soon(app, ghost)
         await remotes.ensure_ghost_in_room(app, ghost.ghost_user_id, room)
         sender, extra = ghost.ghost_user_id, {}
     homeserver = app.state.homeserver

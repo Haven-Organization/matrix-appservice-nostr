@@ -155,7 +155,7 @@ New posts arrive through subscriptions on the relays the account says it writes 
 - **Quotes** get a footer, "🔁 reposted X's post", with a preview of the quoted post. Whether a quoted post that isn't in Matrix yet is brought in follows `bridge.quote_import_policy`.
 - **Polls** (NIP-88) become Matrix polls.
 - **Deletions** (kind 5) redact the Matrix event, if it was the author's own.
-- **Profile changes** (kind 0) update the ghost and the room.
+- **Profile changes** (kind 0) update the ghost and the room. An account nobody here follows has its profile looked up when it posts, replies or reacts in a room here, at most every 6 hours.
 
 **What's aimed at your IDs** comes in whether you follow its author or not, from the bridge's own relay and from the public relays it watches for anything tagging a local ID:
 

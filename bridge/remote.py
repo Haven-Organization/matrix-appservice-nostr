@@ -58,6 +58,7 @@ from bridge.nostr.nip05 import parse_identifier
 from bridge.nostr.relay_pool import normalize_relay_url
 from bridge.repository import EventRow, RemoteAccount
 from bridge.safe_fetch import FetchError, UnsafeAddress
+from bridge.tasks import run_in_background
 from bridge.users import bot_mxid
 
 logger = logging.getLogger(__name__)
@@ -289,6 +290,8 @@ async def refresh(app: FastAPI, remote: RemoteAccount, *, force: bool = False, h
             continue
         if event.kind not in newest or event.created_at > newest[event.kind]["created_at"]:
             newest[event.kind] = raw
+    # Read again: it may have been given its room during the query.
+    remote = await app.state.repository.get_remote_account(remote.pubkey) or remote
     remote = replace(remote, checked_at=_now().isoformat())
     for kind in (RELAY_LIST_KIND, DM_RELAY_LIST_KIND):
         if kind in newest:
@@ -297,6 +300,28 @@ async def refresh(app: FastAPI, remote: RemoteAccount, *, force: bool = False, h
     if 0 in newest:
         remote = await apply_profile(app, remote, newest[0])
     return remote
+
+
+async def refresh_soon(app: FastAPI, remote: RemoteAccount) -> None:
+    """For an account that just did something in a room here: if nobody
+    follows it (a followed one's profile changes arrive by subscription)
+    and its profile hasn't been looked up lately, do that in the
+    background."""
+    if remote.checked_at and datetime.fromisoformat(remote.checked_at) > _now() - _REFRESH_EVERY:
+        return
+    running: set[str] = app.state.remote_refreshes
+    if remote.pubkey in running or await app.state.repository.list_followers_of_remote(remote.pubkey):
+        return
+    running.add(remote.pubkey)
+
+    async def look_up() -> None:
+        try:
+            async with app.state.remote_refresh_slots:
+                await refresh(app, remote)
+        finally:
+            running.discard(remote.pubkey)
+
+    run_in_background(app, look_up(), name=f"refresh {remote.pubkey[:8]}")
 
 
 def _relay_urls(values: list[str]) -> tuple[str, ...]:
@@ -399,6 +424,12 @@ async def apply_profile(app: FastAPI, remote: RemoteAccount, raw: dict[str, Any]
         changes |= {"displayname": name, FORMATTED_DISPLAYNAME_FIELD: formatted}
     if changes:
         await _update_member_events(app, ghost, changes)
+    # Only these fields: its room may have been made, or its relays learned,
+    # while the profile was being applied.
+    stored = await app.state.repository.get_remote_account(remote.pubkey) or remote
+    remote = replace(
+        stored, nip05=remote.nip05, profile_at=remote.profile_at, avatar_url=remote.avatar_url, avatar_mxc=remote.avatar_mxc
+    )
     await app.state.repository.save_remote_account(remote)
     await apply_profile_fields(app, remote)
     if remote.room_id:
