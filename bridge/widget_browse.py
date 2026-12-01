@@ -19,6 +19,7 @@ already in Matrix.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -41,6 +42,8 @@ FEED_SECONDS = 60.0
 PROFILE_SECONDS = 600.0
 _TIMEOUT = 8.0
 _COUNT_TIMEOUT = 4.0
+# How long to wait for the slower half of the relays.
+_PATIENCE = 1.0
 _MAX_AUTHORS = 500
 _MAX_RELAYS = 10
 _MAX_ANCESTORS = 10
@@ -112,7 +115,7 @@ async def _query(app: FastAPI, relays: list[str], filters: list[dict[str, Any]],
     if not relays:
         return []
     try:
-        return await app.state.relay_pool.query(relays, filters, timeout=timeout, auth_pubkey=auth)
+        return await app.state.relay_pool.query(relays, filters, timeout=timeout, auth_pubkey=auth, patience=_PATIENCE)
     except Exception:
         logger.info("Browsing query failed", exc_info=True)
         return []
@@ -159,6 +162,8 @@ async def profiles(app: FastAPI, pubkeys: list[str], relays: list[str], auth: st
         for pubkey in missing:
             fields = parse_profile(newest.get(pubkey))
             _keep(store, pubkey, fields)
+            if not fields:  # maybe only on a relay that wasn't waited for: look again soon
+                store[pubkey] = (time.time() - PROFILE_SECONDS + FEED_SECONDS, fields)
             out[pubkey] = fields
     return out
 
@@ -320,8 +325,10 @@ async def cards(app: FastAPI, events: list[dict[str, Any]], relays: list[str], a
     pubkeys = []
     for post, booster in unique:
         pubkeys += [post["pubkey"], *_mentioned(post)] + ([booster["pubkey"]] if booster else [])
-    names = await profiles(app, pubkeys, relays, auth)
-    tallies = await _counts(app, [p["id"] for p, _ in unique], relays, auth) if counts and unique else {}
+    async def count() -> dict[str, dict[str, int]]:
+        return await _counts(app, [p["id"] for p, _ in unique], relays, auth) if counts and unique else {}
+
+    names, tallies = await asyncio.gather(profiles(app, pubkeys, relays, auth), count())
     parents = [pid for p, _ in unique if (pid := _reply_parent(p))]
     parent_authors: dict[str, str] = {}
     for p, _ in unique:
@@ -441,7 +448,7 @@ async def _resolve_event(app: FastAPI, reference: str, auth: str | None) -> dict
 
     reference = reference.strip()
     if re.fullmatch(r"[0-9a-f]{64}", reference):
-        return await fetch_event(app, reference)
+        return await fetch_event(app, reference, patience=_PATIENCE)
     match = EVENT_REF_RE.search(reference)
     if match is None:
         raise BrowseProblem("Give a link to a Nostr post, or its nevent, note or naddr.")
@@ -450,9 +457,10 @@ async def _resolve_event(app: FastAPI, reference: str, auth: str | None) -> dict
     except (nip19.Nip19Error, ValueError) as exc:
         raise BrowseProblem(f"That post reference isn't valid ({exc}).") from exc
     if isinstance(decoded, str):
-        return await fetch_event(app, decoded)
+        return await fetch_event(app, decoded, patience=_PATIENCE)
     if isinstance(decoded, nip19.EventPointer):
-        return await fetch_event(app, decoded.id, hints=list(decoded.relays), author=decoded.author)
+        return await fetch_event(app, decoded.id, hints=list(decoded.relays), author=decoded.author,
+                                 patience=_PATIENCE)
     if isinstance(decoded, nip19.Address):
         remote = await app.state.repository.get_remote_account(decoded.pubkey)
         from bridge.remote import write_relays_for
@@ -477,6 +485,8 @@ async def thread(app: FastAPI, reference: str, active=None) -> dict[str, Any]:
         raise BrowseProblem("I couldn't find that post on any relay I tried.")
     remote = await app.state.repository.get_remote_account(post["pubkey"])
     relays = _relays(write_relays_for(app, remote), configured_relays(app))[:_MAX_RELAYS]
+    asking = asyncio.ensure_future(
+        _query(app, relays, [{"kinds": [1, 1111], "#e": [post["id"]], "limit": 100}], auth))
     ancestors: list[dict[str, Any]] = []
     current = post
     while len(ancestors) < _MAX_ANCESTORS:
@@ -484,12 +494,12 @@ async def thread(app: FastAPI, reference: str, active=None) -> dict[str, Any]:
         if not parent_id:
             break
         hints = [t[2] for t in current.get("tags") or [] if len(t) >= 3 and t[0] == "e" and t[1] == parent_id and t[2]]
-        parent = await fetch_event(app, parent_id, hints=hints)
+        parent = await fetch_event(app, parent_id, hints=hints, patience=_PATIENCE)
         if parent is None:
             break
         ancestors.insert(0, parent)
         current = parent
-    found = _verified(await _query(app, relays, [{"kinds": [1, 1111], "#e": [post["id"]], "limit": 100}], auth))
+    found = _verified(await asking)
     replies = sorted((e for e in found if _reply_parent(e) == post["id"]), key=lambda e: e["created_at"])
     rendered = await cards(app, [*ancestors, post, *replies], relays, auth)
     by_id = {c["id"]: c for c in rendered}
@@ -522,6 +532,8 @@ async def _write_relays(app: FastAPI, pubkey: str, auth: str | None) -> list[str
                   if len(t) >= 2 and t[0] == "r" and (len(t) < 3 or t[2] == "write")]
     relays = _relays(relays)[:6]
     _keep(store, ("relays", pubkey), relays)
+    if not relays:
+        store["relays", pubkey] = (time.time() - PROFILE_SECONDS + FEED_SECONDS, relays)
     return relays
 
 

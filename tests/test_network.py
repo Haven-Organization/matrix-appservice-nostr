@@ -251,6 +251,69 @@ async def test_publish_and_subscribe() -> None:
         server.close()
 
 
+class SlowRelay:
+    """Answers a REQ with ``events``, then (after ``delay``) with EOSE."""
+
+    def __init__(self, events=(), delay: float = 0) -> None:
+        self.events, self.delay = events, delay
+
+    async def handler(self, ws) -> None:
+        async for raw in ws:
+            message = json.loads(raw)
+            if message[0] == "REQ":
+                for event in self.events:
+                    await ws.send(json.dumps(["EVENT", message[1], event]))
+                await asyncio.sleep(self.delay)
+                await ws.send(json.dumps(["EOSE", message[1]]))
+
+
+_DOWN = "ws://127.0.0.1:1"
+
+
+async def _timed_query(relays, filters, **kwargs):
+    started = [await _start(relay) for relay in relays]
+    pool = RelayPool(allow_private=True, connect_timeout=1)
+    began = time.monotonic()
+    try:
+        found = await pool.query([url for _server, url in started] + [_DOWN], filters, **kwargs)
+        return found, time.monotonic() - began
+    finally:
+        await pool.close()
+        for server, _url in started:
+            server.close()
+
+
+async def test_a_relay_that_is_down_does_not_hold_up_browsing() -> None:
+    note = _note(secp256k1.generate_secret_key(), "hi").to_dict()
+    found, took = await _timed_query([SlowRelay([note])], [{"kinds": [1]}], timeout=3, patience=0.2)
+    assert found == [note] and took < 1.5
+
+
+async def test_browsing_stops_once_the_post_is_found() -> None:
+    note = _note(secp256k1.generate_secret_key(), "hi").to_dict()
+    found, took = await _timed_query([SlowRelay([note], 30), SlowRelay([], 30)], [{"ids": [note["id"]]}], timeout=3, patience=2)
+    assert found == [note] and took < 1.5
+
+
+async def test_browsing_waits_a_little_for_the_slower_half() -> None:
+    note = _note(secp256k1.generate_secret_key(), "hi").to_dict()
+
+    class Late(SlowRelay):
+        async def handler(self, ws) -> None:
+            async for raw in ws:
+                await asyncio.sleep(0.3)
+                await ws.send(json.dumps(["EVENT", json.loads(raw)[1], note]))
+
+    found, took = await _timed_query([SlowRelay(), SlowRelay(), Late()], [{"kinds": [1]}], timeout=3, patience=1)
+    assert found == [note] and took < 2.5
+
+
+async def test_other_queries_still_wait_for_every_relay() -> None:
+    note = _note(secp256k1.generate_secret_key(), "hi").to_dict()
+    found, took = await _timed_query([SlowRelay([note])], [{"ids": [note["id"]]}], timeout=1.5)
+    assert found == [note] and took >= 1.4
+
+
 async def test_publish_to_unreachable_relay_reports_failure() -> None:
     pool = RelayPool(allow_private=True, connect_timeout=1)
     try:

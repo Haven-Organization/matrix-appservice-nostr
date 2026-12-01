@@ -473,27 +473,49 @@ class RelayPool:
         return subscription.id
 
     async def query(self, urls: list[str], filters: list[dict[str, Any]], *, timeout: float = 8.0,
-                    auth_pubkey: str | None = None) -> list[dict[str, Any]]:
+                    auth_pubkey: str | None = None, patience: float | None = None) -> list[dict[str, Any]]:
         """One-off fetch: ask every relay in ``urls`` and collect what they
         send until each says EOSE (or closes, or ``timeout``). Events are
         deduplicated by id; nothing is verified here. ``auth_pubkey``: who
-        to authenticate as (NIP-42) if a relay asks."""
+        to authenticate as (NIP-42) if a relay asks. ``patience``: for what
+        someone is waiting to see, how long to go on waiting once half the
+        relays are done (or no longer, once every event asked for by id is
+        here), so one that is down doesn't hold up the rest."""
         urls = list(dict.fromkeys(normalize_relay_url(url) for url in urls))
         if not urls:
             return []
         found: dict[str, dict[str, Any]] = {}
         finished: set[str] = set()
         all_done = asyncio.Event()
+        half_done = asyncio.Event()
+        wanted: set[str] | None = None
+        if patience is not None and all(set(f) == {"ids"} for f in filters):
+            wanted = {i for f in filters for i in f["ids"]}
 
         def on_event(relay: str, sub_id: str, event: dict[str, Any]) -> None:
             event_id = event.get("id")
             if isinstance(event_id, str):
                 found.setdefault(event_id, event)
+                if wanted is not None and wanted <= found.keys():
+                    half_done.set()
+                    all_done.set()
 
         def on_done(relay: str, sub_id: str, *_: Any) -> None:
             finished.add(relay)
+            if len(finished) * 2 >= len(urls):
+                half_done.set()
             if len(finished) >= len(urls):
                 all_done.set()
+
+        async def enough() -> None:
+            if patience is not None:
+                await half_done.wait()
+                try:
+                    await asyncio.wait_for(all_done.wait(), patience)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await all_done.wait()
 
         subs: list[tuple[str, str]] = []
         for url in urls:
@@ -504,7 +526,7 @@ class RelayPool:
             sub_id = self.subscribe(url, filters, on_event, on_eose=on_done, on_closed=on_done, auth_pubkey=auth_pubkey)
             subs.append((url, sub_id))
         try:
-            await asyncio.wait_for(all_done.wait(), timeout)
+            await asyncio.wait_for(enough(), timeout)
         except asyncio.TimeoutError:
             pass
         finally:

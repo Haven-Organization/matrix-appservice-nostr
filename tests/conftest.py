@@ -255,7 +255,7 @@ class FakeRelayPool:
     def connections(self) -> list:
         return []
 
-    async def query(self, urls, filters, *, timeout=8.0, auth_pubkey=None):
+    async def query(self, urls, filters, *, timeout=8.0, auth_pubkey=None, patience=None):
         from bridge.relay_server import matches
 
         found = {}

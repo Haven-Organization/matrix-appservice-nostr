@@ -840,8 +840,10 @@ async def _original_of_repost(app: FastAPI, raw: dict[str, Any], target_id: str)
     return await fetch_event(app, target_id, hints=[t[2] for t in _tags(raw, "e") if len(t) >= 3 and t[2]])
 
 
-async def fetch_event(app: FastAPI, event_id: str, *, hints: list[str] = (), author: str | None = None) -> dict[str, Any] | None:
-    """Look an event up on relays (hints, its author's relays, fallbacks)."""
+async def fetch_event(app: FastAPI, event_id: str, *, hints: list[str] = (), author: str | None = None,
+                      patience: float | None = None) -> dict[str, Any] | None:
+    """Look an event up on relays (hints, its author's relays, fallbacks).
+    ``patience``: see ``RelayPool.query``."""
     row = await app.state.repository.get_event(event_id)
     if row is not None:
         from bridge.event_sources import rebuild
@@ -854,7 +856,7 @@ async def fetch_event(app: FastAPI, event_id: str, *, hints: list[str] = (), aut
         remote = await app.state.repository.get_remote_account(author)
         relays += remotes.write_relays_for(app, remote)
     relays += list(app.state.config.nostr.fallback_relays)
-    for found in await app.state.relay_pool.query(relays, [{"ids": [event_id]}], timeout=6.0):
+    for found in await app.state.relay_pool.query(relays, [{"ids": [event_id]}], timeout=6.0, patience=patience):
         if found.get("id") == event_id:
             try:
                 nostr_event.verify(found)
