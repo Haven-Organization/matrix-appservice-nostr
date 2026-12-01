@@ -1,5 +1,5 @@
-"""The widget's page (``GET /widget``): one HTML document with its CSS and
-script inline, served by ``bridge.widget``.
+"""The widget's page (``GET /widget``): one HTML document, whose CSS and
+script are served as files of their own by ``bridge.widget``.
 
 Its shell, components, styles and helpers are ``bridge.widget_ui``, the
 same files as in the sibling bridges, so the three widgets look and behave
@@ -7,9 +7,9 @@ alike; only the accent color (purple here) and the sections that depend on
 the network differ.
 """
 
-from bridge.widget_ui import build_page
+from bridge.widget_ui import Page, build_page
 
-PAGE = build_page(r"""<!doctype html>
+PAGE = Page(build_page(r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -1783,4 +1783,4 @@ PAGE = build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-""")
+"""))

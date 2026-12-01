@@ -32,7 +32,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from bridge import ids, keys
 from bridge.admins import is_admin
@@ -545,7 +545,13 @@ async def export_key(request: Request) -> JSONResponse:
 
 @router.get("/widget")
 async def page() -> HTMLResponse:
-    return HTMLResponse(_PAGE, headers={"Cache-Control": "no-store, must-revalidate"})
+    return _PAGE.response()
+
+
+@router.get("/widget/page/{name}")
+async def widget_file(request: Request, name: str) -> Response:
+    """The page's styles and script."""
+    return _PAGE.file_response(request, name)
 
 
 @router.get("/widget/font/{name}")

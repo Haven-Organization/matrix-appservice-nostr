@@ -11,6 +11,7 @@ from bridge import concord, groups
 from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 from bridge.nostr import nip19
 from bridge.users import bot_mxid
+from bridge.widget_page import PAGE as _PAGE
 from tests.test_concord import FakeCommunity
 from tests.test_federation import Stranger
 from tests.test_groups import FakeGroup, RELAY as GROUP_RELAY
@@ -46,10 +47,13 @@ def test_the_page_and_its_shell(client) -> None:
     response = client.get("/widget")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store, must-revalidate"
+    page = response.text
+    for name in (_PAGE.css, _PAGE.js):
+        page += client.get(f"/widget/page/{name}").text
     for part in ('id="shell"', 'id="sidebar"', 'id="content"', 'id="toast"', 'id="scroll-top-btn"',
                  'id="mobile-menu-btn"', "--accent: #662482", "nostr-bridge-sidebar-collapsed"):
-        assert part in response.text
-    assert "—" not in response.text  # house style: no em dashes
+        assert part in page
+    assert "—" not in page  # house style: no em dashes
 
 
 def test_context_works_from_any_room_the_user_is_in(client, homeserver) -> None:
