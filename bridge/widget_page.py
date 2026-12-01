@@ -28,7 +28,7 @@ PAGE = build_page(r"""<!doctype html>
 <body>
   <div id="shell">
     <nav id="sidebar"><div id="sidebar-nav"></div></nav>
-    <main id="content"><div id="app"><div class="spinner">Connecting&hellip;</div></div></main>
+    <main id="content"><div id="app"></div></main>
   </div>
   <div id="toast" class="toast" role="status"></div>
   <button id="scroll-top-btn" class="round-btn scroll-top-btn" type="button" title="Scroll to top" aria-label="Scroll to top"></button>
@@ -178,8 +178,13 @@ PAGE = build_page(r"""<!doctype html>
     return path + (path.indexOf("?") === -1 ? "?" : "&") + "room_id=" + encodeURIComponent(roomId);
   }
 
+  // Requests made before sign-in finishes wait for it, so the page can be
+  // drawn meanwhile. Set by start().
+  let signIn = null;
+
   async function api(path, opts, _isRetry) {
     opts = opts || {};
+    if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     let body;
@@ -237,6 +242,13 @@ PAGE = build_page(r"""<!doctype html>
   }
 
   let ctx = null;
+  // Until ctx arrives, the parts of the last visit's that the page is drawn with.
+  const HINTS_STORAGE_KEY = "nostr-bridge-hints";
+  const hints = recall(HINTS_STORAGE_KEY);
+  function known() { return ctx || hints; }
+  function rememberHints() {
+    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, relays: ctx.relays });
+  }
   const NAV_ITEMS = [
     { id: "home", label: "Home", icon: "public" },
     { id: "communities", label: "Communities", icon: "group" },
@@ -347,11 +359,10 @@ PAGE = build_page(r"""<!doctype html>
     document.getElementById("shell").classList.toggle("mobile-menu-open", mobileMenuOpen);
     const bar = document.getElementById("sidebar-nav");
     bar.innerHTML = "";
-    if (!ctx) return;
     bar.appendChild(navItem("close", "Close", false, () => { mobileMenuOpen = false; render(); }, "menu-close"));
     const anyOverlayShowing = !!(profileView || threadView || createIdentityView || communityView);
     NAV_ITEMS.forEach((t) => {
-      if (t.id === "admin" && !ctx.is_admin) return;
+      if (t.id === "admin" && !known().is_admin) return;
       bar.appendChild(navItem(t.icon, t.label, !anyOverlayShowing && t.id === currentTab,
         () => { currentTab = t.id; clearOverlays(); mobileMenuOpen = false; render(); }));
     });
@@ -362,18 +373,19 @@ PAGE = build_page(r"""<!doctype html>
     renderSidebar();
     const app = document.getElementById("app");
     app.innerHTML = "";
-    if (!ctx) return;
+    if (connectError) { renderConnectError(app); return; }
     const goingToHome = !profileView && !threadView && !createIdentityView && !communityView && currentTab === "home";
     if (!goingToHome && window.__homeScrollHandler) {
       window.removeEventListener("scroll", window.__homeScrollHandler);
       window.__homeScrollHandler = null;
     }
+    if (goingToHome && homeReady()) { renderHomeTimeline(app); return; }
+    if (!ctx) { app.appendChild(connectingNode()); return; }
     if (createIdentityView) { renderCreateIdentityPage(app); return; }
     if (profileView) { renderProfilePage(app, profileView); return; }
     if (threadView) { renderThreadPage(app, threadView); return; }
     if (communityView) { renderCommunityPage(app, communityView); return; }
-    if (currentTab === "home") renderHomeTimeline(app);
-    else if (currentTab === "communities") renderCommunitiesTab(app);
+    if (currentTab === "communities") renderCommunitiesTab(app);
     else if (currentTab === "profile") renderOwnProfileTab(app);
     else if (currentTab === "settings") renderSettingsTab(app);
     else if (currentTab === "admin") renderAdminTab(app);
@@ -436,6 +448,7 @@ PAGE = build_page(r"""<!doctype html>
 
   let homeState = null;
   let refreshHome = null; // redraws the Home feed on screen
+  let refreshHomeMenu = null; // and its menu, once ctx is there
 
   // The relay picker: the bridge's relays and the ones the user added,
   // kept in this browser only.
@@ -473,7 +486,7 @@ PAGE = build_page(r"""<!doctype html>
       seen.add(url);
       options.push({ value: "relay:" + url, label: url.replace(/^wss:\/\//, ""), separated: options.length === 2 });
     }
-    (ctx.relays || []).forEach((r) => addRelay(r));
+    (known().relays || []).forEach((r) => addRelay(r));
     loadUserRelays().forEach((r) => addRelay(r));
     if (selected && selected.indexOf("relay:") === 0) addRelay(selected.slice(6));
     options.push({ value: "__add__", label: "Add relay…", separated: true, action: () => openAddRelayModal((url) => onAdded("relay:" + url)) });
@@ -498,9 +511,12 @@ PAGE = build_page(r"""<!doctype html>
     setTimeout(() => input.focus(), 0);
   }
 
+  // Without a remembered choice, what Home opens on depends on ctx.
+  function homeReady() { return !!(homeState || loadBrowseChoice() || typeof known().has_profile === "boolean"); }
+
   function renderHomeTimeline(app) {
     if (!homeState) {
-      const initial = loadBrowseChoice() || (activeId() ? "following" : "global");
+      const initial = loadBrowseChoice() || (known().has_profile ? "following" : "global");
       homeState = { source: initial, until: null, posts: [], loading: false, done: false, notice: "", scrollY: 0 };
     }
     const state = homeState;
@@ -515,6 +531,7 @@ PAGE = build_page(r"""<!doctype html>
       render();
     }
     const sourceSelect = dropdown(browseOptions(state.source, switchTo), state.source, switchTo, "What to browse");
+    refreshHomeMenu = () => sourceSelect.setOptions(browseOptions(state.source, switchTo));
 
     function accountRow(a) {
       return el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.pubkey) }, [
@@ -581,7 +598,8 @@ PAGE = build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
+      if (state.loading && !sessionId) nodes.push(connectingNode());
+      else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
     }
@@ -1680,56 +1698,75 @@ PAGE = build_page(r"""<!doctype html>
   }
 
   async function loadContext() {
+    const first = !ctx;
     ctx = await api("/widget/api/context");
-    render();
+    rememberHints();
+    // Home is drawn already: leave its feed and search box alone.
+    if (first && homeState && currentTab === "home" && !(profileView || threadView || createIdentityView || communityView)) { renderSidebar(); refreshHomeMenu(); }
+    else render();
   }
 
   // Bumped on every start() and on Cancel, so a late answer to an
   // abandoned attempt never replaces a newer one.
   let startGeneration = 0;
+  let connectError = "";
+  let connecting = null;
 
-  function showConnectErrorState(message) {
-    const app = document.getElementById("app");
-    app.innerHTML = "";
+  function failConnecting(message) {
+    startGeneration++;
+    connectError = message;
+    if (signIn) signIn.fail(new Error(message));
+    render();
+  }
+
+  function renderConnectError(app) {
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Couldn't connect" }),
-      el("div", { class: "sub", text: message }),
+      el("div", { class: "sub", text: connectError }),
       el("div", { class: "row" }, [primaryButton("Retry", () => start())]),
     ]));
   }
 
-  function showConnectingState() {
-    const app = document.getElementById("app");
-    app.innerHTML = "";
-    const cancelBtn = plainButton("Cancel", () => {
-      startGeneration++;
-      showConnectErrorState("Cancelled.");
-    });
-    cancelBtn.classList.add("hidden");
-    app.appendChild(el("div", { class: "spinner" }, [el("div", { text: "Connecting…" }), cancelBtn]));
-    setTimeout(() => { cancelBtn.classList.remove("hidden"); }, 3000);
+  // "Connecting…", in place of whatever needs the sign-in.
+  function connectingNode() {
+    if (!connecting) {
+      const cancelBtn = plainButton("Cancel", () => failConnecting("Cancelled."));
+      cancelBtn.classList.add("hidden");
+      connecting = el("div", { class: "spinner" }, [el("div", { text: "Connecting…" }), cancelBtn]);
+      setTimeout(() => { cancelBtn.classList.remove("hidden"); }, 3000);
+    }
+    return connecting;
   }
 
   async function start() {
     const myGeneration = ++startGeneration;
+    sessionId = null;
+    homeState = null;
+    connecting = null;
+    connectError = "";
     if (window.parent === window) {
-      showConnectErrorState("Open this from its room in your Matrix client: it signs in through the client, so it can't work in a window of its own.");
+      failConnecting("Open this from its room in your Matrix client: it signs in through the client, so it can't work in a window of its own.");
       return;
     }
-    showConnectingState();
+    signIn = {};
+    signIn.done = new Promise((resolve, reject) => { signIn.ok = resolve; signIn.fail = reject; });
+    signIn.done.catch(() => {});
+    render();
     try {
       const creds = await getOpenIdToken();
-      if (myGeneration !== startGeneration) return;
+      if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
       const session = await api("/widget/api/session", {
         method: "POST",
         body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
       });
       if (myGeneration !== startGeneration) return;
       sessionId = session.session_id;
+      signIn.ok();
+      if (refreshHome) refreshHome();
       await loadContext();
     } catch (e) {
       if (myGeneration !== startGeneration) return;
-      showConnectErrorState(e.message);
+      failConnecting(e.message);
     }
   }
 
