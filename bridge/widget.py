@@ -31,7 +31,7 @@ import secrets
 import time
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from bridge import ids, keys
@@ -45,7 +45,41 @@ from bridge.widget_ui import font_response
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# Reading is for anyone who may open the widget.
+_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/")
+# What a third party may do at shadow tier, as with the commands
+# (``commands._third_party_refused``); anything not named here takes a full grant.
+_SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
+    "follow", "unfollow", "block", "import", "import_follows", "switch", "rejoin_room", "general_settings",
+    "notification_settings", "communities/join", "communities/leave",
+))
+
+
+async def require_grant(request: Request) -> None:
+    """Every action here is one a command does, so it is for whom the
+    command is: a user of this homeserver, or a third party with a grant
+    for it. Checked for all of them in one place, as the handlers they
+    share don't check."""
+    from bridge import shadow_ids
+
+    path = request.url.path
+    if request.method in ("GET", "HEAD", "OPTIONS") or path.startswith(_OPEN_TO_ALL):
+        return
+    user = user_of_session(request.headers.get("authorization", "").removeprefix("Bearer ").strip())
+    if user is None:
+        return  # refused by the route itself
+    config = request.app.state.config
+    # Taking an ID down is always up to its owner.
+    if not shadow_ids.is_third_party(config, user) or path == "/widget/api/delete_profile":
+        return
+    tier = await shadow_ids.resolve_third_party_tier(request.app, user) if config.bridge.third_party_access else None
+    if tier is None:
+        raise HTTPException(403, f"This is only for users of {config.homeserver.server_name}.")
+    if tier != "full" and path not in _SHADOW_TIER:
+        raise HTTPException(403, "Your access to this bridge doesn't include that.")
+
+
+router = APIRouter(dependencies=[Depends(require_grant)])
 
 # A widget session lasts while it's used: each use (and an open widget's
 # ping every few minutes) pushes its end back, up to a day after the last.

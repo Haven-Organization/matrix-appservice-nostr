@@ -203,3 +203,26 @@ def test_the_shadow_id_notice_can_be_switched_off(client, homeserver, relay_pool
     _react(client, homeserver, remote.room_id, mirrored["event_id"], "@bob:example.org")
     assert _ids(client, "@bob:example.org")  # still made
     assert not [b for b in _bodies(homeserver, remote.room_id) if "I've created the Nostr identity" in b]
+
+
+def test_widget_actions_need_the_grant_their_command_needs(client, homeserver) -> None:
+    from bridge.widget import _new_session
+
+    headers = {"Authorization": "Bearer " + _new_session(ALICE)}
+
+    async def grant(tier):
+        await client.app.state.repository.add_third_party_allow("mxid", ALICE, tier, granted_by=ADMIN, now="2026-01-01T00:00:00Z")
+
+    def allowed(path):
+        answer = client.post(f"/widget/api/{path}", json={"room_id": "!dm:example.org"}, headers=headers)
+        return answer.status_code != 403 or "bridge doesn't include" not in answer.text and "only for users" not in answer.text
+
+    for path in ("follow", "create", "communities/create", "key/import"):
+        assert not allowed(path), path
+    assert allowed("delete_profile")
+    client.portal.call(grant, "shadow")
+    assert allowed("follow") and not allowed("create") and not allowed("dm")
+    client.portal.call(grant, "full")
+    assert allowed("create") and allowed("dm")
+    # Without a session it is for the route to refuse.
+    assert client.post("/widget/api/follow", json={"room_id": "!dm:example.org"}).status_code == 401
