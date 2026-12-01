@@ -435,6 +435,7 @@ PAGE = build_page(r"""<!doctype html>
   }
 
   let homeState = null;
+  let refreshHome = null; // redraws the Home feed on screen
 
   // The relay picker: the bridge's relays and the ones the user added,
   // kept in this browser only.
@@ -508,8 +509,8 @@ PAGE = build_page(r"""<!doctype html>
     const searchInput = search.input;
     const searchResults = el("div");
     function switchTo(value) {
-      state.source = value;
-      state.posts = []; state.until = null; state.done = false; state.notice = ""; state.scrollY = 0;
+      // A new state, so a page of the old feed still loading goes nowhere.
+      homeState = { source: value, until: null, posts: [], loading: false, done: false, failed: null, notice: "", scrollY: 0 };
       saveBrowseChoice(value);
       render();
     }
@@ -565,22 +566,31 @@ PAGE = build_page(r"""<!doctype html>
     const sentinel = el("div");
     app.appendChild(sentinel);
 
-    function renderFeedList() {
-      feed.innerHTML = "";
+    const cards = new Map();
+    function feedNodes() {
+      const nodes = [];
       if (state.notice && !state.posts.length && !state.loading) {
-        feed.appendChild(el("div", { class: "placeholder" }, [el("div", { text: state.notice })]));
-        return;
+        nodes.push(el("div", { class: "placeholder" }, [el("div", { text: state.notice })]));
+        return nodes;
       }
-      if (!state.posts.length && !state.loading) {
-        feed.appendChild(el("div", { class: "placeholder", text: "Nothing to show yet." }));
-        return;
+      if (!state.posts.length && !state.loading && !state.failed) {
+        nodes.push(el("div", { class: "placeholder", text: "Nothing to show yet." }));
+        return nodes;
       }
-      state.posts.forEach((p) => feed.appendChild(renderPostCard(p, renderFeedList)));
-      if (state.loading) { for (let i = 0; i < 3; i++) feed.appendChild(skeletonCard()); }
+      state.posts.forEach((p) => {
+        if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
+        nodes.push(cards.get(p));
+      });
+      if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
+      else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
+      return nodes;
     }
+    function renderFeedList() { syncChildren(feed, feedNodes()); }
+    refreshHome = renderFeedList;
+    function retryLoad() { state.failed = null; loadMore(); }
 
     async function loadMore() {
-      if (state.loading || state.done) return;
+      if (state.loading || state.done || state.failed) return;
       state.loading = true;
       renderFeedList();
       try {
@@ -588,7 +598,7 @@ PAGE = build_page(r"""<!doctype html>
         if (state.source.indexOf("relay:") === 0) path += "relay&relay=" + encodeURIComponent(state.source.slice(6));
         else path += encodeURIComponent(state.source);
         if (state.until) path += "&until=" + state.until;
-        const data = await api(path);
+        const data = await loadPage(() => api(path));
         if (data.needs_id) state.notice = "Create a Nostr identity to see the accounts you follow.";
         else if (data.no_follows) state.notice = "Your Active identity doesn't follow anyone yet. Search for people above.";
         state.until = data.next_until || null;
@@ -596,11 +606,10 @@ PAGE = build_page(r"""<!doctype html>
         const seen = new Set(state.posts.map((p) => p.id));
         state.posts = state.posts.concat(data.posts.filter((p) => !seen.has(p.id)));
       } catch (e) {
-        state.done = true;
-        toast(e.message, false);
+        state.failed = e.message || "Couldn't load posts.";
       } finally {
         state.loading = false;
-        renderFeedList();
+        if (state === homeState) refreshHome();
       }
     }
 
@@ -627,11 +636,12 @@ PAGE = build_page(r"""<!doctype html>
     const feed = el("div", { class: "feed" }, [el("div", { class: "placeholder", text: "Loading…" })]);
     const sentinel = el("div");
     page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
-    let until = null, loading = false, done = false, first = true;
-    function loadMorePosts() {
-      if (loading || done) return;
+    let until = null, loading = false, done = false, failure = null, first = true;
+    function loadMorePosts(retry) {
+      if (loading || done || (failure && !retry)) return;
       loading = true;
-      api("/widget/api/browse/account/posts?pubkey=" + encodeURIComponent(pubkey) + (until ? "&until=" + until : ""))
+      if (failure) { failure.remove(); failure = null; }
+      loadPage(() => api("/widget/api/browse/account/posts?pubkey=" + encodeURIComponent(pubkey) + (until ? "&until=" + until : "")))
         .then((data) => {
           if (first) { feed.innerHTML = ""; first = false; }
           if (!data.posts.length && !feed.children.length) feed.appendChild(el("div", { class: "placeholder", text: "No posts found." }));
@@ -639,7 +649,11 @@ PAGE = build_page(r"""<!doctype html>
           until = data.next_until || null;
           done = !until;
         })
-        .catch(() => { done = true; if (first) { feed.innerHTML = ""; feed.appendChild(el("div", { class: "placeholder", text: "Couldn't load posts." })); } })
+        .catch((e) => {
+          if (first) { feed.innerHTML = ""; first = false; }
+          failure = loadFailed(e.message, () => loadMorePosts(true));
+          feed.appendChild(failure);
+        })
         .finally(() => { loading = false; });
     }
     loadMorePosts();
