@@ -39,6 +39,7 @@ from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
 from bridge.users import bot_mxid
+from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
 from bridge.widget_ui import font_response
 
@@ -143,6 +144,7 @@ def _session_user(request: Request) -> str:
     user = user_of_session(auth[7:].strip())
     if user is None:
         raise HTTPException(401, "Session expired; reload the widget.")
+    limit(request, user)
     return user
 
 

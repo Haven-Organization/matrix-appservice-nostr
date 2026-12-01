@@ -118,6 +118,9 @@ class BridgeSection:
     # ghosts can self-join directly instead of needing an invite every
     # time, see bridge.backstage_space. Off by default.
     backstage_space_enabled: bool = False
+    # How many feed pages, searches, threads and the like one user's widget
+    # may ask for each minute. 0: no limit.
+    widget_requests_per_minute: int = 120
     # MSC4501 (same settings and defaults as the sibling bridges).
     set_msc4501_relates_to: bool = True
     use_msc4501_content_inline: bool = True
@@ -512,6 +515,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         world_readable_remote_rooms=bool(bridge_raw.get("world_readable_remote_rooms", False)),
         accept_federated_knocks=bool(bridge_raw.get("accept_federated_knocks", False)),
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
+        widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
         set_msc4501_relates_to=bool(bridge_raw.get("set_msc4501_relates_to", True)),
         use_msc4501_content_inline=bool(bridge_raw.get("use_msc4501_content_inline", True)),
         use_msc4501_post_event_type=bool(bridge_raw.get("use_msc4501_post_event_type", False)),
