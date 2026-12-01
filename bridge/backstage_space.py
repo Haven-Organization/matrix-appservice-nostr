@@ -10,10 +10,9 @@ gets its ``m.room.join_rules`` pointed at this space (``restricted``/
 of the space can self-join with one ``join`` event instead of costing an
 ``invite`` + ``join`` pair every time.
 
-Unlike the ActivityPub port, no room-creation call sites need touching at
-all: because every ghost-room-access ever goes through the one choke point
-above, the lazy on-demand upgrade in ``ensure_ghost_access`` below gives
-full coverage on its own, for both brand new and long-existing rooms alike.
+A Remote User Room is created with that join rule and its own ghost joins
+it through the space (``bridge.remote.ensure_room``). Every other room is
+upgraded the first time a ghost needs in, by ``ensure_ghost_access``.
 DM rooms, the per-user Notifications room, and the Games room are never
 reached via that choke point at all (they're either a ghost's own
 ghost-created room or have no ghosts in them), so they're excluded from
@@ -42,6 +41,7 @@ logger = logging.getLogger(__name__)
 BACKSTAGE_SPACE_NAME = "Bridge Ghosts"
 _STATE_KEY = "backstage_space"
 _RESTRICTABLE_JOIN_RULES = ("restricted", "knock_restricted")
+_UPGRADES = {"invite": "restricted", "knock": "knock_restricted"}
 
 
 async def ensure_backstage_space(app: FastAPI) -> str | None:
@@ -78,8 +78,8 @@ async def open_backstage_space_publicly(app: FastAPI, space_room_id: str) -> str
     ``public``, returning whatever it was before (to restore via
     ``close_backstage_space``). Used ONLY by the one-off backfill script's
     ``--public-join`` option, so every ghost can self-join the space with a
-    single ``join`` event in one pass instead of costing an invite+join (or
-    needing the Admin API) one ghost at a time."""
+    single ``join`` event in one pass instead of costing an invite+join
+    one ghost at a time."""
     homeserver: HomeserverClient = app.state.homeserver
     bot = bot_mxid(app.state.config)
     current = await homeserver.get_room_state(space_room_id, "m.room.join_rules", as_user_id=bot)
@@ -97,32 +97,52 @@ async def close_backstage_space(app: FastAPI, space_room_id: str, join_rule: str
     )
 
 
-async def join_ghost_to_backstage_space(app: FastAPI, ghost_mxid: str) -> None:
-    """Make ``ghost_mxid`` a member of the backstage space. No-op if the
-    feature is off. Uses the Admin API force-join (no invite round-trip at
-    all) when ``bridge.use_synapse_admin_api`` is on; otherwise falls back
-    to an ordinary bot-invite + ghost-join, same 2-event cost as today's
-    per-room invite, just paid once per ghost instead of once per room.
-    Idempotent, joining an already-joined room is a harmless no-op, so
-    this is safe to call on every ghost provisioning, not just the first."""
+async def join_ghost_to_backstage_space(app: FastAPI, ghost_mxid: str) -> bool:
+    """Make ``ghost_mxid`` a member of the backstage space: the bot, which
+    made the space, invites and the ghost joins. Paid once per ghost
+    instead of once per room. Returns whether the ghost is a member
+    afterwards; False also when the feature is off. Safe to repeat.
+
+    Never Synapse's admin force-join: for a room that isn't public that
+    sends an invite as the admin token's owner, who would have to be in the
+    space."""
     config = app.state.config
     if not config.bridge.backstage_space_enabled:
-        return
+        return False
     space_room_id = await ensure_backstage_space(app)
     if space_room_id is None:
-        return
+        return False
 
     homeserver: HomeserverClient = app.state.homeserver
     bot = bot_mxid(config)
     try:
-        admin_token = config.homeserver.synapse_admin_token
-        if config.bridge.use_synapse_admin_api and admin_token:
-            await homeserver.admin_join_room(space_room_id, ghost_mxid, admin_token=admin_token)
-        else:
+        member = await homeserver.get_room_state(space_room_id, "m.room.member", ghost_mxid, as_user_id=bot)
+    except HomeserverError:
+        member = None
+    membership = (member or {}).get("membership")
+    if membership == "join":
+        return True
+    try:
+        if membership != "invite":
             await homeserver.invite_user(space_room_id, ghost_mxid, as_user_id=bot)
-            await homeserver.join_room(space_room_id, as_user_id=ghost_mxid)
+        await homeserver.join_room(space_room_id, as_user_id=ghost_mxid)
     except HomeserverError:
         logger.warning("Could not join ghost %s to backstage space", ghost_mxid, exc_info=True)
+        return False
+    return True
+
+
+async def creation_join_rule(app: FastAPI, join_rule: str) -> tuple[str, list[dict[str, Any]] | None]:
+    """The join rule (and ``allow`` list) to create a room with, given the
+    configured one: ``invite``/``knock`` become ``restricted``/
+    ``knock_restricted`` on the backstage space when the feature is on and
+    the space exists. Anything else (``public``) is returned unchanged."""
+    if not app.state.config.bridge.backstage_space_enabled or join_rule not in _UPGRADES:
+        return join_rule, None
+    space_room_id = await ensure_backstage_space(app)
+    if space_room_id is None:
+        return join_rule, None
+    return _UPGRADES[join_rule], [{"type": "m.room_membership", "room_id": space_room_id}]
 
 
 async def maybe_fast_join_ghost(app: FastAPI, *, room_id: str, ghost_mxid: str) -> bool:
@@ -189,7 +209,7 @@ async def maybe_upgrade_join_rule(app: FastAPI, room_id: str) -> bool:
         # Keep any allow list left over from a restricted form, so other
         # bridges' backstage spaces aren't dropped.
         allow = [c for c in (current or {}).get("allow") or [] if c != condition] + [condition]
-        new_rule = "restricted" if current_rule == "invite" else "knock_restricted"
+        new_rule = _UPGRADES[current_rule]
     else:
         return False  # public/public_chat/unrecognized, never tighten or guess
 

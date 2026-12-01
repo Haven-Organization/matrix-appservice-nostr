@@ -190,6 +190,7 @@ class HomeserverClient:
         is_direct: bool = False,
         preset: str = "private_chat",
         join_rule: str | None = None,
+        join_rule_allow: list[dict[str, Any]] | None = None,
         history_visibility: str | None = None,
         initial_state: list[dict[str, Any]] | None = None,
     ) -> str:
@@ -210,7 +211,10 @@ class HomeserverClient:
         if avatar_mxc:
             state.append({"type": "m.room.avatar", "state_key": "", "content": {"url": avatar_mxc}})
         if join_rule:
-            state.append({"type": "m.room.join_rules", "state_key": "", "content": {"join_rule": join_rule}})
+            rules: dict[str, Any] = {"join_rule": join_rule}
+            if join_rule_allow:
+                rules["allow"] = join_rule_allow
+            state.append({"type": "m.room.join_rules", "state_key": "", "content": rules})
         if history_visibility:
             state.append(
                 {"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": history_visibility}}
@@ -309,22 +313,6 @@ class HomeserverClient:
             if exc.status_code == 404:
                 return None
             raise
-
-    async def admin_join_room(self, room_id: str, user_id: str, *, admin_token: str) -> None:
-        """Force ``user_id`` to join ``room_id`` via Synapse's Admin API,
-        bypassing that room's own ``join_rules`` entirely for this one
-        membership change, Synapse-only, same caveat as
-        ``bridge.admins``'s one Admin API call. Used by
-        ``bridge.backstage_space`` to get a ghost into the bridge's own
-        backstage space without an invite round-trip, when
-        ``bridge.use_synapse_admin_api`` is on."""
-        response = await self.http.post(
-            f"/_synapse/admin/v1/join/{quote(room_id, safe='')}",
-            headers={"Authorization": f"Bearer {admin_token}"},
-            json={"user_id": user_id},
-        )
-        if response.status_code >= 400:
-            raise _error_from(response)
 
     async def resolve_room_alias(self, alias: str) -> str:
         """The room a published alias (``#name:example.org``) points to."""

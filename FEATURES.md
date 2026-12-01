@@ -335,7 +335,7 @@ NIP-29 groups are open chat groups hosted by a relay, which keeps the group's ru
 
 ## Backstage space
 
-With `bridge.backstage_space_enabled` on (off by default), the bridge keeps one hidden space that every ghost joins once. Rooms that ghosts get added to (Remote User Rooms, NIP-29 group rooms, Concord channels, Git repo rooms) get a `restricted`/`knock_restricted` join rule pointing at that space, added alongside any rule a community already has. A ghost then joins with one membership event instead of an invite plus a join, which adds up on a busy homeserver. Rooms are converted the first time a ghost needs in; a room whose join rule the bridge isn't allowed to change keeps using invites. DM and notification rooms are never changed.
+With `bridge.backstage_space_enabled` on (off by default), the bridge keeps one hidden space that every ghost joins once. Rooms that ghosts get added to (Remote User Rooms, NIP-29 group rooms, Concord channels, Git repo rooms) get a `restricted`/`knock_restricted` join rule pointing at that space, added alongside any rule a community already has. A ghost then joins with one membership event instead of an invite plus a join, which adds up on a busy homeserver. Remote User Rooms are created that way, and other rooms are converted the first time a ghost needs in; a room whose join rule the bridge isn't allowed to change keeps using invites. DM and notification rooms are never changed.
 
 ## Not supported
 

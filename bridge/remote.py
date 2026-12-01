@@ -32,7 +32,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from bridge.backstage_space import ensure_ghost_access
+from bridge.backstage_space import creation_join_rule, ensure_ghost_access, join_ghost_to_backstage_space, maybe_fast_join_ghost
 from bridge.bridge_info import send_bridge_info
 from bridge.event_sources import EMBED_FIELD, embedded_source
 from bridge.homeserver_client import HomeserverError
@@ -592,21 +592,28 @@ async def ensure_room(app: FastAPI, remote: RemoteAccount) -> RemoteAccount:
             current = await homeserver.get_profile(ghost)
         except HomeserverError:
             current = {}
+        join_rule, allow = await creation_join_rule(app, config.bridge.ghost_room_join_rule)
+        self_join = allow is not None and await join_ghost_to_backstage_space(app, ghost)
         room_id = await homeserver.create_room(
             as_user_id=bot_mxid(config),
             name=current.get("displayname") or short_npub(remote.pubkey),
-            invite=[ghost],
+            invite=None if self_join else [ghost],
             avatar_mxc=remote.avatar_mxc,
             room_type=SOCIAL_PROFILE_ROOM_TYPE,
             # The ghost whose room this is sits at the bot's level, as in the
             # sibling bridges; followers stay at the default.
             power_level_users={ghost: 100},
             power_level_events={SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
-            join_rule=config.bridge.ghost_room_join_rule,
+            join_rule=join_rule,
+            join_rule_allow=allow,
             history_visibility="world_readable" if config.bridge.world_readable_remote_rooms else None,
             initial_state=[{"type": SOCIAL_PROFILE_USER_ID_STATE_TYPE, "state_key": "", "content": {"user_id": ghost}}],
         )
-        await homeserver.join_room(room_id, as_user_id=ghost)
+        if not self_join:
+            await homeserver.join_room(room_id, as_user_id=ghost)
+        elif not await maybe_fast_join_ghost(app, room_id=room_id, ghost_mxid=ghost):
+            await homeserver.invite_user(room_id, ghost, as_user_id=bot_mxid(config))
+            await homeserver.join_room(room_id, as_user_id=ghost)
         from bridge.room_widget import add_widget_once
 
         await add_widget_once(app, room_id)
