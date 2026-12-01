@@ -144,8 +144,26 @@ async def import_post(app: FastAPI, raw: dict[str, Any]):
     return row
 
 
+async def may_import(app: FastAPI, user: str) -> bool:
+    """Who may import posts, by command or the widget's button: those with
+    a full ID (a Profile Room of its own; see ``shadow_ids.effective_tier``)."""
+    from bridge.shadow_ids import effective_tier
+
+    for nostr_id in await app.state.repository.list_ids_for_user(user):
+        if await effective_tier(app, nostr_id) == "full":
+            return True
+    return False
+
+
+def import_needs_profile(app: FastAPI) -> str:
+    return f'Importing posts needs a profile: run "{app.state.config.appservice.command_prefix}create profile" first.'
+
+
 async def handle_import(app: FastAPI, room_id: str, sender: str, argument: str) -> None:
     p = app.state.config.appservice.command_prefix
+    if not await may_import(app, sender):
+        await notice(app, room_id, import_needs_profile(app))
+        return
     if not argument.strip():
         await notice(app, room_id, f'Usage: "{p}import <link to a Nostr post, or its nevent/note/naddr>". '
                                    f'(To bring a key you already have: "{p}import key".)')

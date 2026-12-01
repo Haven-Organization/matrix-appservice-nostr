@@ -133,11 +133,15 @@ async def browse_search(request: Request, room_id: str, q: str = "") -> JSONResp
 async def import_post(request: Request) -> JSONResponse:
     """Bring one post into Matrix, as "[import" does, and say where it is,
     so the post's card can link to it straight away."""
-    from bridge.importing import ImportProblem, fetch_post, import_post as bring_in, parse_post_reference
+    from bridge.importing import (
+        ImportProblem, fetch_post, import_needs_profile, import_post as bring_in, may_import, parse_post_reference,
+    )
     from bridge.messages import invite_to_room
 
     body = await _body(request)
     user = await _member(request, body["room_id"])
+    if not await may_import(request.app, user):
+        raise HTTPException(403, import_needs_profile(request.app))
     reference = body.get("reference")
     if not isinstance(reference, str) or not reference.strip():
         raise HTTPException(400, "Which post?")

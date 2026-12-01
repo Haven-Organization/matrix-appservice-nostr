@@ -108,3 +108,25 @@ def test_import_finds_posts_on_their_authors_relays(client, homeserver, relay_po
     command(client, f"[import {nip19.naddr_encode(nip19.Address('c', alice.pubkey, 34236))}")
     assert run(client, client.app.state.repository.get_event, video["id"]) is not None
     assert any("wss://alice.only" in urls for urls in asked)
+
+
+def test_import_needs_a_profile_room(client, homeserver, relay_pool) -> None:
+    alice = Stranger()
+    post = alice.event(1, "worth a look")
+    relay_pool.network.append(post)
+    asked = f"[import {nip19.note_encode(post['id'])}"
+    command(client, asked)
+    assert "needs a profile" in last(homeserver)["body"]
+    assert run(client, client.app.state.repository.get_event, post["id"]) is None
+    create_id(client)
+    command(client, asked)
+    assert last(homeserver)["body"].startswith("Imported: ")
+
+
+def test_a_shadow_id_is_not_enough(client, homeserver, relay_pool) -> None:
+    from bridge.importing import may_import
+    from bridge.shadow_ids import ensure_shadow_id
+
+    made = run(client, ensure_shadow_id, client.app, "@bob:example.org", "!dm:example.org")
+    assert made.created and run(client, may_import, client.app, "@bob:example.org") is False
+

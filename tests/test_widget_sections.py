@@ -94,6 +94,11 @@ def test_global_feed_shows_verified_posts_and_marks_imports(client, homeserver, 
     assert card["counts"]["replies"] == 1 and card["already_imported"] is False
     assert next(p for p in data["posts"] if p["id"] == reply["id"])["in_reply_to"] == note["id"]
 
+    assert call("/widget/api/context").json()["can_import"] is False
+    refused = call("/widget/api/import", {"reference": card["nevent"]})
+    assert refused.status_code == 403 and "create profile" in refused.json()["detail"]
+    send(client, message("[create profile"))
+    assert call("/widget/api/context").json()["can_import"] is True
     imported = call("/widget/api/import", {"reference": card["nevent"]}).json()
     assert imported["ok"] and imported["room_id"] and imported["event_id"] and imported["already"] is False
     assert (imported["room_id"], "@q:example.org") in homeserver.invites

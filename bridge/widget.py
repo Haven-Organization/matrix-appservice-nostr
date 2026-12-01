@@ -287,6 +287,7 @@ async def _room_kind(app, user: str, room_id: str, owned) -> dict[str, Any]:
 
 @router.get("/widget/api/context")
 async def context(request: Request, room_id: str) -> JSONResponse:
+    from bridge.importing import may_import
     from bridge.shadow_ids import effective_tier
 
     user = await _member(request, room_id)
@@ -318,7 +319,7 @@ async def context(request: Request, room_id: str) -> JSONResponse:
     return JSONResponse({
         "user": user, "domain": config.bridge.domain, "prefix": config.appservice.command_prefix,
         "ids": id_list, "room": await _room_kind(app, user, room_id, owned), "admin": admin, "is_admin": admin,
-        "has_profile": bool(owned), "max_ids": config.bridge.max_ids_per_user,
+        "has_profile": bool(owned), "can_import": await may_import(app, user), "max_ids": config.bridge.max_ids_per_user,
         "web_viewer_url": config.nostr.web_viewer_url,
         "relays": _browse().configured_relays(app),
         "backfill_default": config.nostr.backfill_on_follow or 20,

@@ -192,7 +192,7 @@ Brings one Nostr post into Matrix without following its author, like matrix-apps
 - Anything else goes into its author's room, which is made if needed.
 - A post that's already here isn't brought in twice.
 
-You're invited to the room, and the bot replies with a link to the post. `[import key` is still about keys.
+You're invited to the room, and the bot replies with a link to the post. It needs a Profile Room of your own (a shadow ID isn't enough), as does the widget's Import button. `[import key` is still about keys.
 
 ## Advanced/Maintenance
 

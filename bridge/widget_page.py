@@ -247,7 +247,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   const hints = recall(HINTS_STORAGE_KEY);
   function known() { return ctx || hints; }
   function rememberHints() {
-    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, relays: ctx.relays });
+    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, can_import: ctx.can_import, relays: ctx.relays });
   }
   const NAV_ITEMS = [
     { id: "home", label: "Home", icon: "public" },
@@ -419,7 +419,15 @@ PAGE = Page(build_page(r"""<!doctype html>
     return holder.node;
   }
 
+  // Cards drawn before the context came, which says who may import.
+  let drawnEarly = [];
+  function contextKnown() {
+    const early = drawnEarly;
+    drawnEarly = [];
+    if (ctx.can_import !== hints.can_import) early.forEach((redraw) => redraw());
+  }
   function renderPostCard(post, onChange, opts) {
+    if (!ctx) drawnEarly.push(onChange);
     const relations = [];
     if (post.in_reply_to) {
       const hint = post.reply_hint_display_name;
@@ -442,7 +450,9 @@ PAGE = Page(build_page(r"""<!doctype html>
       ],
       actions: [post.already_imported
         ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
-        : postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))],
+        : known().can_import
+          ? postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))
+          : postActionLink("Open on the web", post.url)],
     });
   }
 
@@ -1722,6 +1732,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   async function loadContext() {
     const first = !ctx;
     ctx = await api("/widget/api/context");
+    contextKnown();
     rememberHints();
     // Home is drawn already: leave its feed and search box alone.
     if (first && homeState && currentTab === "home" && !(profileView || threadView || createIdentityView || communityView)) { renderSidebar(); refreshHomeMenu(); }
