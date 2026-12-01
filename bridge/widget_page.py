@@ -455,16 +455,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   const BROWSE_RELAYS_STORAGE_KEY = "nostr-bridge-browse-relays";
   const BROWSE_CHOICE_STORAGE_KEY = "nostr-bridge-browse-source";
 
-  function loadUserRelays() {
-    try {
-      const raw = localStorage.getItem(BROWSE_RELAYS_STORAGE_KEY);
-      const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? arr.filter((d) => typeof d === "string" && d) : [];
-    } catch (e) { return []; }
-  }
-  function saveUserRelays(list) {
-    try { localStorage.setItem(BROWSE_RELAYS_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
-  }
+  const relayList = sourceList(BROWSE_RELAYS_STORAGE_KEY, "nostr-bridge-relay-state", () => known().relays || []);
   function normalizeRelay(raw) {
     let url = (raw || "").trim();
     if (!url) return "";
@@ -478,19 +469,33 @@ PAGE = Page(build_page(r"""<!doctype html>
     try { localStorage.setItem(BROWSE_CHOICE_STORAGE_KEY, value); } catch (e) {}
   }
 
-  function browseOptions(selected, onAdded) {
-    const seen = new Set();
+  // Ticked relays are in Global.
+  let relaysChanged = false;
+  function browseOptions(selected, onAdded, onRemoved) {
     const options = [{ value: "following", label: "Following" }, { value: "global", label: "Global" }];
-    function addRelay(url) {
-      if (!url || seen.has(url)) return;
-      seen.add(url);
-      options.push({ value: "relay:" + url, label: url.replace(/^wss:\/\//, ""), separated: options.length === 2 });
-    }
-    (known().relays || []).forEach((r) => addRelay(r));
-    loadUserRelays().forEach((r) => addRelay(r));
-    if (selected && selected.indexOf("relay:") === 0) addRelay(selected.slice(6));
+    const listed = relayList.all();
+    const shown = (url) => url.replace(/^wss:\/\//, "");
+    listed.forEach((url, i) => options.push({
+      value: "relay:" + url, label: shown(url), separated: i === 0, checked: relayList.isOn(url),
+      oncheck: (on) => { relayList.set(url, on); relaysChanged = true; },
+      ondelete: () => { relayList.remove(url); onRemoved(url); },
+    }));
+    const chosen = selected && selected.indexOf("relay:") === 0 ? selected.slice(6) : "";
+    if (chosen && !listed.includes(chosen)) options.push({ value: selected, label: shown(chosen) });
     options.push({ value: "__add__", label: "Add relay…", separated: true, action: () => openAddRelayModal((url) => onAdded("relay:" + url)) });
+    options.push({ value: "__reset__", label: "Reset to default…", action: () => openResetRelaysModal(() => onAdded("global")) });
     return options;
+  }
+
+  function openResetRelaysModal(onReset) {
+    const own = relayList.own();
+    const body = modalBody("Reset to default?");
+    body.appendChild(el("div", { class: "sub", text: "Your list goes back to this bridge's own: those you deleted come back, all are switched on, and those you added are removed" + (own.length ? " (" + own.join(", ") + ")." : ".") }));
+    body.appendChild(modalActions([
+      plainButton("Cancel", closeModal),
+      dangerButton("Reset", () => { relayList.reset(); closeModal(); onReset(); }),
+    ]));
+    openModal(body);
   }
 
   function openAddRelayModal(onAdded) {
@@ -500,8 +505,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     function submit() {
       const url = normalizeRelay(input.value);
       if (!url) return;
-      const list = loadUserRelays();
-      if (list.indexOf(url) === -1) { list.push(url); saveUserRelays(list); }
+      relayList.add(url);
       closeModal();
       onAdded(url);
     }
@@ -530,8 +534,19 @@ PAGE = Page(build_page(r"""<!doctype html>
       saveBrowseChoice(value);
       render();
     }
-    const sourceSelect = dropdown(browseOptions(state.source, switchTo), state.source, switchTo, "What to browse");
-    refreshHomeMenu = () => sourceSelect.setOptions(browseOptions(state.source, switchTo));
+    // Deleting the one on screen leaves it; deleting another redraws the menu.
+    function removed(url) {
+      if (state.source === "relay:" + url) { switchTo("global"); return; }
+      relaysChanged = true;
+      refreshHomeMenu();
+    }
+    const sourceSelect = dropdown(browseOptions(state.source, switchTo, removed), state.source, switchTo, "What to browse");
+    sourceSelect.addEventListener("close", () => {
+      if (!relaysChanged) return;
+      relaysChanged = false;
+      if (state.source === "global") switchTo("global");
+    });
+    refreshHomeMenu = () => sourceSelect.setOptions(browseOptions(state.source, switchTo, removed));
 
     function accountRow(a) {
       return el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.pubkey) }, [
@@ -563,15 +578,12 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
 
     const browseRow = [sourceSelect];
-    if (state.source.indexOf("relay:") === 0 && loadUserRelays().indexOf(state.source.slice(6)) !== -1) {
-      browseRow.push(dangerButton("Remove", () => {
-        saveUserRelays(loadUserRelays().filter((r) => r !== state.source.slice(6)));
-        switchTo("global");
-      }));
+    if (state.source.indexOf("relay:") === 0 && relayList.all().includes(state.source.slice(6))) {
+      browseRow.push(dangerButton("Remove", () => { relayList.remove(state.source.slice(6)); switchTo("global"); }));
     }
     const description = state.source === "following"
       ? "Posts from the accounts your Active identity follows."
-      : state.source === "global" ? "Recent posts on this bridge's relays."
+      : state.source === "global" ? "Recent posts on the relays ticked in the list."
       : "Recent posts on " + state.source.slice(6) + ".";
     app.appendChild(el("div", { class: "row" }, [search, primaryButton("Go", runSearch)]));
     app.appendChild(searchResults);
@@ -615,6 +627,16 @@ PAGE = Page(build_page(r"""<!doctype html>
         let path = "/widget/api/browse/feed?source=";
         if (state.source.indexOf("relay:") === 0) path += "relay&relay=" + encodeURIComponent(state.source.slice(6));
         else path += encodeURIComponent(state.source);
+        if (state.source === "global" && known().relays) {
+          const ticked = relayList.enabled(), own = known().relays;
+          if (!ticked.length) {
+            state.notice = "No relays are switched on. Tick some in the list above, or add one with Add relay.";
+            state.done = true;
+            return;
+          }
+          // The bridge's own list is one everybody shares.
+          if (ticked.length !== own.length || ticked.some((r) => !own.includes(r))) path += "&relays=" + encodeURIComponent(ticked.join(","));
+        }
         if (state.until) path += "&until=" + state.until;
         const data = await loadPage(() => api(path));
         if (data.needs_id) state.notice = "Create a Nostr identity to see the accounts you follow.";

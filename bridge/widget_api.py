@@ -77,7 +77,7 @@ def _pubkey(value: str) -> str:
 
 @router.get("/widget/api/browse/feed")
 async def browse_feed(request: Request, room_id: str, source: str = "global", relay: str = "",
-                      until: str | None = None) -> JSONResponse:
+                      relays: str = "", until: str | None = None) -> JSONResponse:
     from bridge import widget_browse
 
     user = await _member(request, room_id)
@@ -85,7 +85,8 @@ async def browse_feed(request: Request, room_id: str, source: str = "global", re
         raise HTTPException(400, "source must be following, global or relay.")
     active = await ids.active_id(request.app, user)
     try:
-        data = await widget_browse.feed(request.app, source=source, relay=relay, until=_until(until), active=active)
+        data = await widget_browse.feed(request.app, source=source, relay=relay, until=_until(until), active=active,
+                                        relays=[r for r in relays.split(",") if r.strip()])
     except widget_browse.BrowseProblem as exc:
         raise HTTPException(400, str(exc)) from exc
     return _json(data)

@@ -401,10 +401,10 @@ async def _following_relays(app: FastAPI, authors: list[str]) -> list[str]:
 
 
 async def feed(app: FastAPI, *, source: str, relay: str = "", until: int | None = None,
-               active=None) -> dict[str, Any]:
+               active=None, relays: list[str] | None = None) -> dict[str, Any]:
     """One page of a feed: ``source`` "following" (``active``'s follows),
-    "global" (the configured relays) or "relay" (``relay``). ``until``: the
-    cursor from the previous page."""
+    "global" (``relays``, or the configured ones) or "relay" (``relay``).
+    ``until``: the cursor from the previous page."""
     auth = active.pubkey if active is not None else None
     base: dict[str, Any] = {"kinds": FEED_KINDS, "limit": PAGE}
     if until:
@@ -421,7 +421,8 @@ async def feed(app: FastAPI, *, source: str, relay: str = "", until: int | None 
         relays = [check_relay(relay)]
         filters = [base]
     else:
-        relays = configured_relays(app)[:_MAX_RELAYS]
+        chosen = list(dict.fromkeys(check_relay(r) for r in (relays or ())[:_MAX_RELAYS]))
+        relays = chosen or configured_relays(app)[:_MAX_RELAYS]
         filters = [base]
     key = (source, tuple(relays), until or 0, auth if source == "following" else None)
     store = _cache(app)["feeds"]

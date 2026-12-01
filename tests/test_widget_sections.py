@@ -384,3 +384,22 @@ def test_room_and_community_actions_run_their_commands(client, homeserver, relay
     before = len(homeserver.sent_to(q.profile_room_id))
     assert in_profile("/widget/api/unlink", {"id": "1"}).json()["ok"]
     assert len(homeserver.sent_to(q.profile_room_id)) > before  # it answers (asks) in the room
+
+
+def test_global_reads_the_relays_asked_for(client, homeserver, monkeypatch) -> None:
+    from bridge import widget_browse
+
+    asked = []
+
+    async def query(app, relays, filters, auth, timeout=0):
+        asked.append(list(relays))
+        return []
+
+    monkeypatch.setattr(widget_browse, "_query", query)
+    call = widget(client, homeserver, room="!anywhere:example.org")
+    assert call("/widget/api/browse/feed?source=global").status_code == 200
+    default = asked[0]
+    assert default and call("/widget/api/browse/feed?source=global&relays=wss://b.example,wss://a.example/,wss://b.example").status_code == 200
+    assert asked[1] == ["wss://b.example", "wss://a.example"]
+    assert call("/widget/api/browse/feed?source=global&relays=https://not.a.relay").status_code == 400
+
