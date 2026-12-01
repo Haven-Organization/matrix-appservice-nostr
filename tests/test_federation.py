@@ -1024,3 +1024,32 @@ def test_feeds_ask_for_what_local_ids_sign_elsewhere(client) -> None:
     desired = run(client, client.app.state.feeds._desired)
     inbox = next(filters for (relay, name), filters in desired.items() if name == "inbox")
     assert any(f.get("authors") == [q.pubkey] and 1 in f["kinds"] and 3 in f["kinds"] for f in inbox)
+
+
+def test_a_client_leaving_while_it_is_sent_to_is_not_an_error(client, caplog) -> None:
+    from starlette.websockets import WebSocket, WebSocketState
+
+    from bridge import relay_server
+
+    async def scenario():
+        arriving = [{"type": "websocket.connect"}, {"type": "websocket.receive", "text": "not json"}]
+        sent = []
+
+        async def receive():
+            return arriving.pop(0)
+
+        async def send(message):
+            sent.append(message["type"])
+            if len(sent) == 3:  # accepted, AUTH, and gone before the NOTICE
+                raise OSError("gone")
+
+        scope = {"type": "websocket", "app": client.app, "headers": [], "client": ("192.0.2.1", 1), "path": "/", "query_string": b""}
+        websocket = WebSocket(scope, receive, send)
+        await relay_server.relay(websocket)
+        assert websocket.application_state == WebSocketState.DISCONNECTED
+        assert not [c for c in client.app.state.relay_hub.connections if c.websocket is websocket]
+
+    caplog.clear()
+    client.portal.call(scenario)
+    assert "Relay connection failed" not in caplog.text
+

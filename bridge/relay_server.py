@@ -246,7 +246,9 @@ async def relay(websocket: WebSocket) -> None:
     hub.connections.add(connection)
     await connection.send(["AUTH", connection.challenge])
     try:
-        while True:
+        # A client that leaves while something is being sent to it ends the
+        # connection there, not at the next read.
+        while websocket.application_state == WebSocketState.CONNECTED:
             text = await websocket.receive_text()
             if len(text.encode("utf-8", errors="ignore")) > MAX_MESSAGE_BYTES:
                 await connection.send(["NOTICE", "error: message too large"])
