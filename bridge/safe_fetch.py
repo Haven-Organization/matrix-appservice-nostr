@@ -7,8 +7,9 @@ at its own network: the homeserver's admin API, a database, a cloud
 metadata endpoint. So every such connection goes through here, which:
 
 - allows only http(s) (or ws(s), for relays),
-- resolves the hostname and refuses it unless every address is public
-  (not private, loopback, link-local, multicast, reserved, ...),
+- resolves the hostname and uses only its public addresses (not private,
+  loopback, link-local, multicast, reserved, ...), refusing it if it has
+  none; some real sites publish a stray private one too,
 - then connects to the address it checked, not the hostname, so DNS can't
   answer differently the second time (DNS rebinding); TLS still verifies
   the certificate against the real hostname,
@@ -32,6 +33,7 @@ import httpx
 
 USER_AGENT = "matrix-appservice-nostr (+https://github.com/Haven-Organization/matrix-appservice-nostr)"
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 
 
@@ -50,9 +52,12 @@ class FetchError(Exception):
 
 def _is_public(address: str) -> bool:
     ip = ipaddress.ip_address(address)
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return ip.is_global and not ip.is_multicast
+    if isinstance(ip, ipaddress.IPv6Address):  # judged by the IPv4 address it carries, if any
+        if ip in _NAT64:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        else:
+            ip = ip.ipv4_mapped or ip.sixtofour or ip
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
 @dataclass(frozen=True)
@@ -96,7 +101,9 @@ async def resolve_target(url: str, *, allow_private: bool, schemes: tuple[str, .
         addresses = list(dict.fromkeys(info[4][0] for info in infos))
         if not addresses:
             raise ResolveFailed(f"Could not resolve {hostname}")
-    if not allow_private and not all(_is_public(address) for address in addresses):
+    if not allow_private:
+        addresses = [address for address in addresses if _is_public(address)]
+    if not addresses:
         raise UnsafeAddress(f"{hostname} does not resolve to a public address")
     return Target(scheme=scheme, hostname=hostname, port=port, address=addresses[0])
 

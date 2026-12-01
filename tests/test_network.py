@@ -48,6 +48,25 @@ async def test_public_literal_allowed() -> None:
     assert (target.address, target.port, target.hostname) == ("1.1.1.1", 443, "1.1.1.1")
 
 
+@pytest.mark.parametrize("address", ["2002:c0a8:0101::1", "64:ff9b::c0a8:101", "240.0.0.1", "::127.0.0.1", "ff02::1"])
+async def test_disguised_addresses_refused(address: str) -> None:
+    with pytest.raises(UnsafeAddress):
+        await resolve_target(f"http://{'[' + address + ']' if ':' in address else address}/", allow_private=False)
+
+
+async def test_only_the_public_addresses_of_a_name_are_used(monkeypatch) -> None:
+    answers = ["127.0.0.1", "fe80::1", "8.8.8.8"]
+
+    async def getaddrinfo(*args, **kwargs):
+        return [(0, 0, 0, "", (address, 443)) for address in answers]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
+    assert (await resolve_target("https://mixed.example/", allow_private=False)).address == "8.8.8.8"
+    answers.pop()
+    with pytest.raises(UnsafeAddress):
+        await resolve_target("https://mixed.example/", allow_private=False)
+
+
 async def test_relay_scheme_check() -> None:
     with pytest.raises(UnsafeAddress):
         await resolve_target("https://relay.example/", allow_private=True, schemes=("ws", "wss"))
