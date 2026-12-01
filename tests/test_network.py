@@ -114,6 +114,34 @@ async def test_fetch_follows_checked_redirects() -> None:
         server.close()
 
 
+async def test_fetch_never_reuses_a_connection() -> None:
+    """One made for another hostname would carry that one's certificate."""
+    connections = []
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        connections.append(writer)
+        try:
+            while True:
+                await reader.readuntil(b"\r\n\r\n")
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    fetcher = SafeFetcher(allow_private=True)
+    try:
+        for _ in range(3):
+            assert (await fetcher.get(f"http://127.0.0.1:{port}/", max_bytes=100)).text == "hi"
+        assert len(connections) == 3
+        await asyncio.gather(*(fetcher.get(f"http://127.0.0.1:{port}/", max_bytes=100) for _ in range(5)))
+        assert len(connections) == 8
+    finally:
+        await fetcher.aclose()
+        server.close()
+
+
 async def test_fetch_refuses_private_by_default() -> None:
     server, port = await _http_server({"/": (200, {}, b"secret")})
     fetcher = SafeFetcher(allow_private=False)

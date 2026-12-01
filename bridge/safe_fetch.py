@@ -13,6 +13,7 @@ metadata endpoint. So every such connection goes through here, which:
 - then connects to the address it checked, not the hostname, so DNS can't
   answer differently the second time (DNS rebinding); TLS still verifies
   the certificate against the real hostname,
+- never reuses a connection, which may have been made for another hostname,
 - follows redirects by hand, checking each hop the same way,
 - caps time and response size,
 - never sends credentials of any kind.
@@ -140,7 +141,12 @@ class SafeFetcher:
         self.allow_private = allow_private
         self._timeout = timeout
         # follow_redirects stays off: every hop is checked by hand.
-        self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False)
+        # No connection is kept for a later request: the client only knows
+        # the address, so it would reuse one for another hostname there,
+        # whose certificate was never checked.
+        self._client = httpx.AsyncClient(
+            timeout=timeout, follow_redirects=False, trust_env=False, limits=httpx.Limits(max_keepalive_connections=0)
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()
