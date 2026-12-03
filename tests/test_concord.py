@@ -894,3 +894,92 @@ def test_git_repositories_get_rooms_in_a_git_space(client, homeserver, relay_poo
     git_filters = [f for (relay, name), fs in desired.items() if name.startswith("git:") for f in fs]
     assert any(f.get("#a") == [address] for f in git_filters)
     assert any(open_issue["id"] in f.get("#E", []) for f in git_filters)
+def test_a_rotation_that_leaves_a_member_out_takes_them_out(client, homeserver, relay_pool) -> None:
+    from types import SimpleNamespace
+
+    from tests.test_federation import post
+
+    q, community, alice, state, room, earlier_id = joined(client, homeserver, relay_pool)
+    # A second user here, in the community by talking in its room.
+    send(client, message("[create profile", sender="@ann:example.org", room="!anndm:example.org"))
+    [ann] = ids_of(client, "@ann:example.org")
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "hi"}, sender="@ann:example.org")
+    assert ann.id in run(client, concord.load, client.app, community.id).members
+    # The owner rotates the keys for alice and ann only.
+    wraps = community.refound([alice.pubkey, ann.pubkey], chunks=2)
+    relay_pool.network.extend(wraps)
+    community.edition("0", community.id, {"name": "PosterChan", "description": "A test", "relays": [RELAY]})
+    community.edition("2", community.general, {"name": "general", "private": False})
+    run(client, concord.receive, client.app, wraps[0])
+    state = run(client, concord.load, client.app, community.id)
+    # The new key is used, through ann; q is out, and told so in the room.
+    assert state.epoch == 1 and not state.removed and ann.id in state.members
+    assert q.id not in state.members and q.pubkey in state.shut_out
+    assert any("was left out when the community's keys were changed" in c.get("body", "") for c in homeserver.sent_to(room))
+    # What q says stays in Matrix (no quiet rejoin); ann's still goes out.
+    before = len(relay_pool.published)
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "still here?"})
+    assert len(relay_pool.published) == before
+    assert q.id not in run(client, concord.load, client.app, community.id).members
+    assert [c["body"] for c in homeserver.sent_to(room) if c.get("body", "").startswith("You're no longer in")] == [
+        "You're no longer in PosterChan (a new invite brings you back), so what you send here stays in Matrix."]
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "from ann"}, sender="@ann:example.org")
+    [wrap] = [e for e, _ in relay_pool.published[before:] if e.pubkey == community.channel().pk]
+    assert concord.open_wrap(wrap.to_dict(), community.channel())["content"] == "from ann"
+    # Invited again and joined in another app: back in.
+    secret = run(client, client.app.state.signer.secret_key, q.pubkey)
+    run(client, concord.receive, client.app, community.sign_in(SimpleNamespace(secret=secret)))
+    assert q.pubkey not in run(client, concord.load, client.app, community.id).shut_out
+
+
+def test_a_rotation_with_a_chunk_missing_takes_nobody_out(client, homeserver, relay_pool) -> None:
+    q, community, alice, state, room, earlier_id = joined(client, homeserver, relay_pool)
+    from tests.test_federation import post
+
+    send(client, message("[create profile", sender="@ann:example.org", room="!anndm:example.org"))
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "hi"}, sender="@ann:example.org")
+    [ann] = ids_of(client, "@ann:example.org")
+    wraps = community.refound([alice.pubkey, ann.pubkey], chunks=2)
+    relay_pool.network.append(wraps[0])  # the second chunk never arrives
+    run(client, concord.receive, client.app, wraps[0])
+    state = run(client, concord.load, client.app, community.id)
+    assert state.epoch == 1 and q.id in state.members and not state.shut_out
+
+
+def test_a_kicked_member_doesnt_rejoin_by_talking(client, homeserver, relay_pool) -> None:
+    q, community, alice, state, room, earlier_id = joined(client, homeserver, relay_pool)
+    from tests.test_federation import post
+
+    kick, _ = concord.make_wrap(community.guestbook(), community.owner.secret, concord.KICK_KIND, "", [["p", q.pubkey]])
+    run(client, concord.receive, client.app, kick.to_dict())
+    state = run(client, concord.load, client.app, community.id)
+    assert q.id not in state.members and q.pubkey in state.shut_out
+    before = len(relay_pool.published)
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "hello?"})
+    assert len(relay_pool.published) == before
+
+
+def test_a_membership_another_app_unlisted_is_listed_again(client, homeserver, relay_pool) -> None:
+    from bridge import concord_owner
+
+    q, community, alice, state, room, earlier_id = joined(client, homeserver, relay_pool)
+    member = run(client, client.app.state.repository.get_id, q.id)
+
+    def to_the_relays():  # the fake relays keep only what's put on them
+        relay_pool.network[:] = [e for e in relay_pool.network if e.get("kind") != concord_owner.COMMUNITY_LIST_KIND]
+        relay_pool.network.extend(e.to_dict() for e, _ in relay_pool.published if e.kind == concord_owner.COMMUNITY_LIST_KIND)
+
+    to_the_relays()
+    assert run(client, concord_owner.in_community_list, client.app, member, community.id)
+    # Another app (left there, then rejoined with an invite) leaves a tombstone.
+    run(client, concord_owner.unlist_membership, client.app, state, member)
+    run(client, client.app.state.repository.set_state, concord_owner._LISTED.format(q.id, community.id), "1")
+    to_the_relays()
+    assert not run(client, concord_owner.in_community_list, client.app, member, community.id)
+    state = run(client, concord.load, client.app, community.id)
+    state.present = sorted({*state.present, q.pubkey})
+    run(client, concord.save, client.app, state)
+    assert run(client, concord_owner.relist_memberships, client.app) == 1
+    to_the_relays()
+    assert run(client, concord_owner.in_community_list, client.app, member, community.id)
+    assert run(client, concord_owner.relist_memberships, client.app) == 0

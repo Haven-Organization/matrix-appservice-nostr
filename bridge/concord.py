@@ -235,6 +235,10 @@ class Community:
     # Rotations seen but not yet complete (CORD-06): "rotator:epoch:commit" -> chunk numbers.
     pending: dict[str, list[int]] = field(default_factory=dict)
     removed: bool = False
+    # Our members' pubkeys taken out by the community (a kick, or a rotation
+    # that left them out): they stay out until they join again with an
+    # invite, never just by talking in a channel's room. Pubkey -> when (ms).
+    shut_out: dict[str, int] = field(default_factory=dict)
     # Room -> the Matrix users invited to it once already: nobody is invited
     # again (someone who declined, or left, stays out) until they "[join" again.
     invited: dict[str, list[str]] = field(default_factory=dict)
@@ -822,6 +826,7 @@ async def _join(app: FastAPI, room_id: str, sender: str, member, bundle: dict[st
     new_member = member.id not in community.members
     if new_member:
         community.members.append(member.id)
+    community.shut_out.pop(member.pubkey, None)
     users = sorted({m.matrix_user_id for i in community.members if (m := await app.state.repository.get_id(i))})
     try:
         await _ensure_rooms(app, community, users, again=sender)
@@ -948,12 +953,21 @@ async def check_direct_invites(app: FastAPI) -> int:
 async def direct_invite_loop(app: FastAPI) -> None:
     import asyncio
 
+    rounds = 0
     while True:
         await asyncio.sleep(120)
         try:
             await check_direct_invites(app)
         except Exception:
             logger.exception("Checking Direct Invites failed")
+        rounds += 1
+        if rounds % 30 == 0:  # hourly
+            from bridge.concord_owner import relist_memberships
+
+            try:
+                await relist_memberships(app)
+            except Exception:
+                logger.exception("Checking Community Lists failed")
 
 
 async def _direct_invite(app: FastAPI, sender: str, name: str):
@@ -1000,7 +1014,7 @@ async def _join_quietly(app: FastAPI, community: Community, sender: str, room_id
         await notice(app, room_id, f"{member.name}@{app.state.config.bridge.domain} signs through a remote signer, "
                                    "which Concord communities can't work with yet.")
         return None
-    if member.pubkey in community.banned:
+    if member.pubkey in community.banned or member.pubkey in community.shut_out:
         return member  # the caller keeps their messages here
     if member.id not in community.members:
         community.members.append(member.id)
@@ -1246,7 +1260,14 @@ async def apply_guestbook(app: FastAPI, community: Community, rumors: list[dict[
         await _leave_rooms(app, community, pubkey)
     kicked = [pk for pk, (_at, verb, _id) in latest.items() if verb == "kick"] if live else []
     for pubkey in kicked:
+        member = await app.state.repository.get_id_by_pubkey(pubkey)
+        if member is not None and member.id in community.members:
+            community.shut_out.setdefault(pubkey, latest[pubkey][0])
         await _drop_member(app, community, pubkey, "was removed from the community by its staff")
+    # A Join after that (in another app, with an invite) lets them back in.
+    for pubkey, (at, verb, _id) in latest.items():
+        if verb == "join" and at > community.shut_out.get(pubkey, at):
+            del community.shut_out[pubkey]
     return present != before or bool(kicked)
 
 
@@ -1330,6 +1351,7 @@ async def apply_rekey(app: FastAPI, community: Community, scope: str, rumor: dic
         return False
     wrapped_by_locator = {b.get("locator"): b.get("wrapped") for b in blobs if isinstance(b, dict)}
     scope_bytes = bytes.fromhex(scope)
+    address = rekey_addresses(community).get(scope)  # before the keys change
     adopted = False
     for id_ref in list(community.members):
         member = await app.state.repository.get_id(id_ref)
@@ -1360,6 +1382,8 @@ async def apply_rekey(app: FastAPI, community: Community, scope: str, rumor: dic
     if adopted:
         community.pending.pop(rotation, None)
         logger.info("Moved %s (%s) to epoch %d", community.id, "base" if base else scope[:8], new_epoch)
+        if base:
+            await _drop_left_out(app, community, address, rumor, scope_bytes, new_epoch)
         return True
     seen = sorted(set(community.pending.get(rotation, [])) | {chunk})
     community.pending[rotation] = seen
@@ -1380,6 +1404,52 @@ async def apply_rekey(app: FastAPI, community: Community, scope: str, rumor: dic
         if room:
             await notice(app, room, "This channel's key was changed without us, so nothing new will arrive here.")
     return True
+
+
+def _locator(rotator: str, pubkey: str, scope: bytes, epoch: int) -> str:
+    return hkdf(bytes.fromhex(rotator) + bytes.fromhex(pubkey), "concord/recipient-pseudonym", scope, epoch).hex()
+
+
+async def _drop_left_out(app: FastAPI, community: Community, address: GroupKey | None, rumor: dict[str, Any],
+                         scope: bytes, new_epoch: int) -> None:
+    """After a base rotation we adopted through one of our members: those of
+    ours it gave no key to are out of the community (CORD-06), as Armada
+    tells them, though the bridge could go on using the key another member
+    got. Decided only with every chunk of the rotation in hand: a missing
+    chunk may hold their key."""
+    if address is None:
+        return
+    tags = {t[0]: t[1:] for t in rumor.get("tags") or [] if t}
+    rotator, chunks = rumor.get("pubkey", ""), int(tags["chunk"][1])
+    same = (tags["newepoch"][0], tags["prevcommit"][0])
+    wraps = await app.state.relay_pool.query(community.relays, [{"kinds": [WRAP_KIND], "authors": [address.pk]}], timeout=10.0)
+    found = {int(tags["chunk"][0]): rumor}
+    for wrap in wraps:
+        other = open_wrap(wrap, address)
+        if other is None or other.get("pubkey") != rotator or other.get("kind") != REKEY_KIND:
+            continue
+        t = {x[0]: x[1:] for x in other.get("tags") or [] if x}
+        try:
+            if (t["newepoch"][0], t["prevcommit"][0]) == same:
+                found[int(t["chunk"][0])] = other
+        except (KeyError, IndexError, ValueError):
+            continue
+    if any(i not in found for i in range(chunks)):
+        logger.info("Not every chunk of a rotation in %s is on its relays; nobody of ours is taken out", community.id)
+        return
+    locators = set()
+    for chunk in found.values():
+        try:
+            locators |= {b.get("locator") for b in json.loads(chunk.get("content") or "[]") if isinstance(b, dict)}
+        except ValueError:
+            return
+    for id_ref in list(community.members):
+        member = await app.state.repository.get_id(id_ref)
+        if member is None or _locator(rotator, member.pubkey, scope, new_epoch) in locators:
+            continue
+        community.shut_out.setdefault(member.pubkey, int(time.time() * 1000))
+        await _drop_member(app, community, member.pubkey,
+                           "was left out when the community's keys were changed, so it needs a new invite")
 
 
 async def _after_rotation(app: FastAPI, community: Community) -> None:
@@ -1683,13 +1753,16 @@ async def maybe_publish(request: Request, event: dict[str, Any]) -> bool:
         return True  # a third party whose access was taken away: stays in Matrix
     if member is None:
         member = await _join_quietly(app, community, sender, room_id)
-    if member is not None and member.pubkey in community.banned:
-        # Banned: nothing of theirs goes to the community (their ID was
-        # dropped from it, and must not join it again by talking here).
+    if member is not None and (member.pubkey in community.banned or member.pubkey in community.shut_out):
+        # Banned, kicked or left out of a key change: nothing of theirs goes
+        # to the community (their ID was dropped from it, and must not join
+        # it again by talking here).
         told = app.state.__dict__.setdefault("concord_ban_told", set())
         if (sender, community.id) not in told:
             told.add((sender, community.id))
-            await notice(app, room_id, f"You're banned from {community.name}, so what you send here stays in Matrix.")
+            why = ("You're banned from {}" if member.pubkey in community.banned
+                   else "You're no longer in {} (a new invite brings you back)").format(community.name)
+            await notice(app, room_id, f"{why}, so what you send here stays in Matrix.")
         return True
     if member is None:
         from bridge.shadow_ids import may_use_bridge

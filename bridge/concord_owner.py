@@ -498,6 +498,34 @@ async def list_all_memberships(app: FastAPI) -> int:
     return added
 
 
+async def relist_memberships(app: FastAPI) -> int:
+    """Memberships the bridge listed that another Concord app took off the
+    member's Community List (a tombstone, or an entry dropped) while the
+    community's guestbook still has them in it, as after leaving in Armada
+    and accepting a new invite there, which doesn't list it again: listed
+    again, so poster.place and the rest show it. Returns how many."""
+    relisted = 0
+    for community in await concord.all_communities(app):
+        if community.removed:
+            continue
+        for member_id in list(community.members):
+            if not await app.state.repository.get_state(_LISTED.format(member_id, community.id)):
+                continue
+            member = await app.state.repository.get_id(member_id)
+            if member is None or member.pubkey not in community.present:
+                continue
+            try:
+                if await in_community_list(app, member, community.id):
+                    continue
+            except ConcordProblem:
+                continue  # a copy that won't open: never written over
+            secret = await app.state.signer.secret_key(member.pubkey)
+            if secret is not None and not await _record_membership(app, community, secret):
+                logger.info("Listed %s again for %s", community.id, member.name)
+                relisted += 1
+    return relisted
+
+
 async def _record_membership(app: FastAPI, community: Community, secret: bytes) -> str:
     try:
         await _add_to_community_list(app, community, secret)
