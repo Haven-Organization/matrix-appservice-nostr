@@ -989,7 +989,8 @@ async def _join_quietly(app: FastAPI, community: Community, sender: str, room_id
     third party with a grant, a room grant included), they join as the ID
     that acts for them here, a shadow one made if they have none. The
     bridge already holds the community's keys, so joining is just the
-    guestbook entry. ``None`` if they may not (or the ID can't take part)."""
+    guestbook entry. ``None`` if they may not (or the ID can't take part);
+    a banned ID is returned without joining."""
     from bridge.shadow_ids import ensure_shadow_id_and_tell, still_allowed
 
     member = await ensure_shadow_id_and_tell(app, sender, room_id)
@@ -999,6 +1000,8 @@ async def _join_quietly(app: FastAPI, community: Community, sender: str, room_id
         await notice(app, room_id, f"{member.name}@{app.state.config.bridge.domain} signs through a remote signer, "
                                    "which Concord communities can't work with yet.")
         return None
+    if member.pubkey in community.banned:
+        return member  # the caller keeps their messages here
     if member.id not in community.members:
         community.members.append(member.id)
         await save(app, community)
@@ -1680,6 +1683,14 @@ async def maybe_publish(request: Request, event: dict[str, Any]) -> bool:
         return True  # a third party whose access was taken away: stays in Matrix
     if member is None:
         member = await _join_quietly(app, community, sender, room_id)
+    if member is not None and member.pubkey in community.banned:
+        # Banned: nothing of theirs goes to the community (their ID was
+        # dropped from it, and must not join it again by talking here).
+        told = app.state.__dict__.setdefault("concord_ban_told", set())
+        if (sender, community.id) not in told:
+            told.add((sender, community.id))
+            await notice(app, room_id, f"You're banned from {community.name}, so what you send here stays in Matrix.")
+        return True
     if member is None:
         from bridge.shadow_ids import may_use_bridge
 
