@@ -439,14 +439,14 @@ PAGE = Page(build_page(r"""<!doctype html>
     const relations = [];
     if (post.in_reply_to) {
       const hint = post.reply_hint_display_name;
-      relations.push(relationLine("↩", "reply to", hint || "", "", hint ? "'s post" : " a post", () => openThreadView(post.in_reply_to)));
+      relations.push(relationLine("↩", "reply to", hint || "", post.reply_hint_display_name_html, hint ? "'s post" : " a post", () => openThreadView(post.in_reply_to)));
     }
     const counts = post.counts || { replies: 0, reposts: 0, reactions: 0 };
     const b = post.boosted_by;
     return postCard({
-      avatar: post.author.avatar_url, name: post.author.display_name, handle: post.author.handle,
+      avatar: post.author.avatar_url, name: post.author.display_name, nameHtml: post.author.display_name_html, handle: post.author.handle,
       onAuthor: () => openAccountProfile(post.author.pubkey),
-      repostedBy: b ? { avatar: b.avatar_url, name: b.display_name || b.handle, handle: b.handle, onclick: () => openAccountProfile(b.pubkey) } : null,
+      repostedBy: b ? { avatar: b.avatar_url, name: b.display_name || b.handle, nameHtml: b.display_name_html, handle: b.handle, onclick: () => openAccountProfile(b.pubkey) } : null,
       time: post.created_at, url: post.url, openTitle: "Open on the web",
       relations: relations, html: post.content_html, focused: !!(opts && opts.focused),
       onOpen: () => openThreadView(post.nevent || post.id),
@@ -712,7 +712,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       return el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.pubkey) }, [
         avatarEl(a.avatar_url, a.display_name),
         el("div", { class: "meta" }, [
-          el("div", { class: "name", text: a.display_name }),
+          nameNode("div", "name", a.display_name, a.display_name_html),
           el("div", { class: "handle", text: a.handle }),
         ]),
       ]);
@@ -920,7 +920,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       }
       extra.push(el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on the web" }));
       content.appendChild(profileHeader({
-        banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, handle: p.handle, id: p.npub, bio: p.bio_html, top: top, extra: extra,
+        banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, nameHtml: p.display_name_html, handle: p.handle, id: p.npub, bio: p.bio_html, top: top, extra: extra,
       }));
       renderProfilePostFeed(content, p.pubkey);
     }

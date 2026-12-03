@@ -485,3 +485,19 @@ def test_what_is_known_of_posts_and_accounts(client, homeserver) -> None:
     assert call("/widget/api/known/account?pubkey=zz").status_code == 400
 
 
+def test_custom_emoji_in_names_show_as_images():
+    import json as _json
+
+    from bridge.widget_browse import _name_html, author, profile_fields
+
+    raw = {"content": _json.dumps({"name": "Bob :wave: <b>", "about": "hi :cat:"}),
+           "tags": [["emoji", "wave", "https://e.example/w.png"], ["emoji", "cat", "https://e.example/c.png"],
+                    ["emoji", "unused", "https://e.example/u.png"], ["emoji", "bad", "http://e.example/b.png"]]}
+    fields = profile_fields(raw)
+    assert fields["emoji"] == {"wave": "https://e.example/w.png", "cat": "https://e.example/c.png"}
+    card = author("a" * 64, fields)
+    assert card["display_name"] == "Bob :wave: <b>"
+    assert card["display_name_html"] == ('Bob <img class="emoji" src="https://e.example/w.png" alt=":wave:" title=":wave:"> &lt;b&gt;')
+    assert author("a" * 64, profile_fields({"content": _json.dumps({"name": "Plain"})}))["display_name_html"] is None
+    assert _name_html("a :nope: b:", {"wave": "https://e.example/w.png"}) is None
+    assert profile_fields(None) == {}

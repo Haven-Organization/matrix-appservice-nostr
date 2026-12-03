@@ -138,11 +138,22 @@ def _verified(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # -- profiles -----------------------------------------------------------------------------------
 
 
-async def profiles(app: FastAPI, pubkeys: list[str], relays: list[str], auth: str | None = None) -> dict[str, dict[str, str]]:
-    """Kind 0 fields (``bridge.remote.parse_profile``) of ``pubkeys``, from
-    the cache or the discovery relays and ``relays``."""
+def profile_fields(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """``bridge.remote.parse_profile``'s fields, plus ``emoji``: the
+    profile's NIP-30 custom emoji its name or about uses."""
     from bridge.remote import parse_profile
 
+    fields: dict[str, Any] = parse_profile(raw)
+    text = (fields.get("name") or "") + " " + (fields.get("about") or "")
+    emoji = {code: url for code, url in _emoji(raw or {}).items() if f":{code}:" in text}
+    if emoji:
+        fields["emoji"] = emoji
+    return fields
+
+
+async def profiles(app: FastAPI, pubkeys: list[str], relays: list[str], auth: str | None = None) -> dict[str, dict[str, Any]]:
+    """Kind 0 fields (``profile_fields``) of ``pubkeys``, from the cache or
+    the discovery relays and ``relays``."""
     store = _cache(app)["profiles"]
     out: dict[str, dict[str, str]] = {}
     missing = []
@@ -161,7 +172,7 @@ async def profiles(app: FastAPI, pubkeys: list[str], relays: list[str], auth: st
             if raw.get("kind") == 0 and raw["created_at"] > newest.get(raw["pubkey"], {}).get("created_at", -1):
                 newest[raw["pubkey"]] = raw
         for pubkey in missing:
-            fields = parse_profile(newest.get(pubkey))
+            fields = profile_fields(newest.get(pubkey))
             _keep(store, pubkey, fields)
             if not fields:  # maybe only on a relay that wasn't waited for: look again soon
                 store[pubkey] = (time.time() - PROFILE_SECONDS + FEED_SECONDS, fields)
@@ -174,10 +185,25 @@ def _short(pubkey: str) -> str:
     return f"{npub[:12]}…{npub[-6:]}"
 
 
-def author(pubkey: str, fields: dict[str, str]) -> dict[str, Any]:
+def _name_html(name: str, emoji: dict[str, str]) -> str | None:
+    """``name`` as HTML with its custom emoji as images, or None if it has none."""
+    if not emoji or not any(f":{code}:" in name for code in emoji):
+        return None
+
+    def image(match: re.Match) -> str:
+        url = emoji.get(match.group(1))
+        token = html.escape(match.group(0), quote=True)
+        return f'<img class="emoji" src="{html.escape(url, quote=True)}" alt="{token}" title="{token}">' if url else token
+
+    return "".join(image(m) if m.group(1) else html.escape(m.group(0))
+                   for m in re.finditer(r":([a-zA-Z0-9_-]+):|[^:]+|:", name))
+
+
+def author(pubkey: str, fields: dict[str, Any]) -> dict[str, Any]:
+    name = fields.get("name") or fields.get("nip05") or _short(pubkey)
     return {
         "pubkey": pubkey, "npub": nip19.npub_encode(pubkey),
-        "display_name": fields.get("name") or fields.get("nip05") or _short(pubkey),
+        "display_name": name, "display_name_html": _name_html(name, fields.get("emoji") or {}),
         "handle": fields.get("nip05") or _short(pubkey),
         "avatar_url": fields.get("picture") if (fields.get("picture") or "").startswith("https://") else None,
     }
@@ -345,6 +371,7 @@ async def cards(app: FastAPI, events: list[dict[str, Any]], relays: list[str], a
         imported = row is not None and bool(row.room_id and row.matrix_event_id)
         nevent = nip19.nevent_encode(nip19.EventPointer(post["id"], tuple(relays[:2]), post["pubkey"], post.get("kind")))
         hint_author = next((t[1] for t in post.get("tags") or [] if len(t) >= 2 and t[0] == "p"), None)
+        hint = (names.get(parent_authors.get(parent) or hint_author or "") or {}) if parent else {}
         card = {
             "id": post["id"], "uri": post["id"], "nevent": nevent, "kind": post.get("kind"),
             "url": viewer + nevent, "instance": "the web",
@@ -354,8 +381,8 @@ async def cards(app: FastAPI, events: list[dict[str, Any]], relays: list[str], a
             "media": media,
             "counts": tallies.get(post["id"], {"replies": 0, "reposts": 0, "reactions": 0}),
             "in_reply_to": parent,
-            "reply_hint_display_name": ((names.get(parent_authors.get(parent) or hint_author or "") or {}).get("name")
-                                        if parent else None),
+            "reply_hint_display_name": hint.get("name"),
+            "reply_hint_display_name_html": _name_html(hint.get("name") or "", hint.get("emoji") or {}),
             "boosted_by": author(booster["pubkey"], names.get(booster["pubkey"]) or {}) if booster else None,
             "already_imported": imported,
             "matrix_room_id": row.room_id if imported else None,
@@ -564,7 +591,8 @@ async def account(app: FastAPI, pubkey: str, active=None) -> dict[str, Any]:
     return {
         **card,
         "banner_url": fields.get("banner") if (fields.get("banner") or "").startswith("https://") else None,
-        "bio_html": content_html(app, {"content": about, "tags": [], "kind": 0}, {}, set()) if about else "",
+        "bio_html": content_html(app, {"content": about, "kind": 0, "tags": [["emoji", code, url] for code, url in (fields.get("emoji") or {}).items()]},
+                                 {}, set()) if about else "",
         "website": fields.get("website") or "", "lud16": fields.get("lud16") or "",
         "url": app.state.config.nostr.web_viewer_url + nip19.npub_encode(pubkey),
         **await known_account(app, pubkey, active),
@@ -619,13 +647,11 @@ async def search(app: FastAPI, query: str, active=None) -> dict[str, Any]:
     relays = _relays(app.state.config.nostr.search_relays)
     found = _verified(await _query(app, relays, [{"kinds": [0], "search": query, "limit": 20},
                                                  {"kinds": [1], "search": query, "limit": 20}], auth))
-    from bridge.remote import parse_profile
-
     accounts = []
     for raw in sorted((e for e in found if e.get("kind") == 0), key=lambda e: -e["created_at"]):
         if any(a["pubkey"] == raw["pubkey"] for a in accounts):
             continue
-        fields = parse_profile(raw)
+        fields = profile_fields(raw)
         _keep(_cache(app)["profiles"], raw["pubkey"], fields)
         accounts.append(author(raw["pubkey"], fields))
     notes = sorted((e for e in found if e.get("kind") == 1), key=lambda e: -e["created_at"])

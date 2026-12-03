@@ -320,6 +320,12 @@
       });
       if (out.name) out.name = Array.from(out.name).slice(0, 100).join("");
       if (out.about) out.about = Array.from(out.about).slice(0, 2000).join("");
+      // The profile's NIP-30 custom emoji that its name or about uses.
+      const text = (out.name || "") + " " + (out.about || ""), emoji = {};
+      list(event && event.tags).forEach((t) => {
+        if (Array.isArray(t) && t.length >= 3 && t[0] === "emoji" && https(t[2]) && text.includes(":" + t[1] + ":")) emoji[t[1]] = t[2];
+      });
+      if (Object.keys(emoji).length) out.emoji = emoji;
       return out;
     }
     const profileCache = new Map(); // pubkey -> [until, fields]
@@ -351,9 +357,19 @@
       return [].concat(...[...by.values()].map((all) => all.sort((a, b) => b.created_at - a.created_at).slice(0, 3)));
     }
     function short(pubkey) { const npub = npubOf(pubkey); return npub.slice(0, 12) + "…" + npub.slice(-6); }
+    // A name as HTML with its custom emoji as images, or null if it has none.
+    function nameHtml(name, emoji) {
+      if (!emoji || !Object.keys(emoji).some((code) => name.includes(":" + code + ":"))) return null;
+      return name.replace(/:([a-zA-Z0-9_-]+):|[^:]+|:/g, (token, code) => {
+        const e = escapeHtml(token);
+        return code && Object.prototype.hasOwnProperty.call(emoji, code)
+          ? '<img class="emoji" src="' + escapeHtml(emoji[code]) + '" alt="' + e + '" title="' + e + '">' : e;
+      });
+    }
     function author(pubkey, fields) {
+      const name = fields.name || fields.nip05 || short(pubkey);
       return {
-        pubkey: pubkey, npub: npubOf(pubkey), display_name: fields.name || fields.nip05 || short(pubkey),
+        pubkey: pubkey, npub: npubOf(pubkey), display_name: name, display_name_html: nameHtml(name, fields.emoji),
         handle: fields.nip05 || short(pubkey), avatar_url: https(fields.picture),
       };
     }
@@ -517,12 +533,13 @@
         const media = mediaOf(post), parent = replyParent(post);
         const nevent = neventOf(post, relays.slice(0, 2));
         const hint = (tagsOf(post, "p")[0] || [])[1];
+        const hinted = parent ? names[authors[parent] || hint || ""] || {} : {};
         return {
           id: post.id, uri: post.id, nevent: nevent, kind: post.kind, url: config.viewer + nevent, instance: "the web",
           created_at: iso(post.created_at), author: author(post.pubkey, names[post.pubkey] || {}),
           content_html: contentHtml(post, names, new Set(media.map((m) => m.url)), config.viewer), media: media,
           counts: tallies[post.id] || { replies: 0, reposts: 0, reactions: 0 }, in_reply_to: parent,
-          reply_hint_display_name: parent ? (names[authors[parent] || hint || ""] || {}).name || null : null,
+          reply_hint_display_name: hinted.name || null, reply_hint_display_name_html: nameHtml(hinted.name || "", hinted.emoji),
           boosted_by: by ? author(by.pubkey, names[by.pubkey] || {}) : null,
           already_imported: false, matrix_room_id: null, matrix_event_id: null,
         };
@@ -592,7 +609,8 @@
       const fields = (await profiles([pubkey], relays, config))[pubkey] || {};
       return Object.assign(author(pubkey, fields), {
         banner_url: https(fields.banner),
-        bio_html: fields.about ? contentHtml({ content: fields.about, tags: [], kind: 0 }, {}, new Set(), config.viewer) : "",
+        bio_html: fields.about ? contentHtml({ content: fields.about, tags: Object.entries(fields.emoji || {}).map(([code, url]) => ["emoji", code, url]), kind: 0 },
+          {}, new Set(), config.viewer) : "",
         website: fields.website || "", lud16: fields.lud16 || "", url: config.viewer + npubOf(pubkey),
         is_following: false, is_blocked: false, is_local: false, room_id: null, relays: relays, found: Object.keys(fields).length > 0,
       });
