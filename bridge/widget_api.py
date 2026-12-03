@@ -525,6 +525,24 @@ async def _replace_space(request: Request, user: str) -> JSONResponse:
     return JSONResponse({"ok": True, "room_id": new_space})
 
 
+async def _replace_notifications(request: Request, user: str) -> JSONResponse:
+    from bridge.notifications import replace_notifications_room
+
+    try:
+        new_room = await replace_notifications_room(request.app, user)
+    except LookupError as exc:
+        raise HTTPException(404, "There is no notifications room to replace yet.") from exc
+    except HomeserverError as exc:
+        raise HTTPException(502, "The homeserver refused that; try again.") from exc
+    return JSONResponse({"ok": True, "room_id": new_room})
+
+
+@router.post("/widget/api/replace_notifications")
+async def replace_notifications(request: Request) -> JSONResponse:
+    """Replace the user's own notifications room. The page asks first."""
+    return await _replace_notifications(request, _session_user(request))
+
+
 @router.post("/widget/api/replace_space")
 async def replace_space(request: Request) -> JSONResponse:
     """Replace the user's own space. The page asks first: a space has no
@@ -717,6 +735,17 @@ async def admin_identities(request: Request) -> JSONResponse:
             "is_third_party": nostr_id.matrix_user_id.rsplit(":", 1)[-1] != app.state.config.homeserver.server_name,
         })
     return _json({"identities": out})
+
+
+@router.post("/widget/api/admin/replace_notifications")
+async def admin_replace_notifications(request: Request) -> JSONResponse:
+    """Replace someone's notifications room, for an admin."""
+    await _admin(request)
+    body = await _body(request)
+    user = body.get("user")
+    if not isinstance(user, str) or not user.startswith("@"):
+        raise HTTPException(400, "Whose notifications room?")
+    return await _replace_notifications(request, user)
 
 
 @router.post("/widget/api/admin/replace_space")

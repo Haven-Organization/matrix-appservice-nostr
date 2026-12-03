@@ -49,3 +49,16 @@ def test_replacing_a_space_moves_its_rooms(config, repository, relay_pool):
         assert hs.rooms[old]["state"][("m.room.tombstone", "")]["content"]["replacement_room"] == new
 
 
+def test_replacing_the_notifications_room(config, repository, relay_pool):
+    hs = FakeHomeserver()
+    with make_client(config, repository, hs, relay_pool) as client:
+        call = client.portal.call
+        old = call(notifications.ensure_notifications_room, client.app, USER)
+        space = call(spaces.ensure_user_space, client.app, USER)
+        new = call(notifications.replace_notifications_room, client.app, USER)
+        assert new != old
+        assert call(repository.get_user_rooms, USER).notifications_room_id == new
+        assert hs.rooms[old]["state"][("m.room.tombstone", "")]["content"]["replacement_room"] == new
+        assert hs.rooms[space]["state"][("m.space.child", old)]["content"] == {}
+        assert hs.rooms[space]["state"][("m.space.child", new)]["content"].get("via")
+        assert len(_widgets(hs, new)) == 1

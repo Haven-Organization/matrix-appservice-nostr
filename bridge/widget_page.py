@@ -1417,7 +1417,8 @@ PAGE = Page(build_page(r"""<!doctype html>
           }
           const own = row.kind === "profile" && info.status === "open" ? ctx.ids.find((i) => i.profile_room === info.room_id) : null;
           const menu = own ? moreMenu(identityItems(own, info.room_id, () => loadContext().then(load)), row.label + " actions")
-            : row.kind === "space" && info.room_id ? moreMenu([replaceSpace("/widget/api/replace_space", {}, load)], row.label + " actions") : null;
+            : row.kind === "space" && info.room_id ? moreMenu([replaceSpace("/widget/api/replace_space", {}, load)], row.label + " actions")
+            : row.kind === "notifications" && info.room_id ? moreMenu([replaceNotifications("/widget/api/replace_notifications", {}, load)], row.label + " actions") : null;
           list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn), menu]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
@@ -1541,6 +1542,19 @@ PAGE = Page(build_page(r"""<!doctype html>
       btn.disabled = true;
       return api(path, { method: "POST", body: body })
         .then(() => { toast("Done. Accept the invite to the new space.", true); if (after) after(); })
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } };
+  }
+  function replaceNotifications(path, body, after) {
+    return { label: "Replace room", danger: true, confirm: { title: "Replace your notifications room?", button: "Replace room", danger: true, points: [
+      "A new notifications room is made, and the bot's notifications go there from then on.",
+      "This one is closed off (tombstoned), told where the new one is, and taken out of your space. Its history stays.",
+      "You're invited to the new room: accept the invite to see it.",
+    ] }, run: (btn) => {
+      btn.disabled = true;
+      return api(path, { method: "POST", body: body })
+        .then(() => { toast("Done. Accept the invite to the new room.", true); if (after) after(); })
         .catch((e) => toast(e.message, false))
         .finally(() => { btn.disabled = false; });
     } };
@@ -1732,6 +1746,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (own) items = identityItems(own, id, loadContext);
     else if (it.kind === "Remote User") items = [{ label: "Bring in older posts…", run: (btn) => backfill(id, btn) }];
     else if (it.kind === "Space" && it.owner_matrix_id) items = [replaceSpace("/widget/api/admin/replace_space", { user: it.owner_matrix_id })];
+    else if (it.kind === "Notifications" && it.owner_matrix_id) items = [replaceNotifications("/widget/api/admin/replace_notifications", { user: it.owner_matrix_id })];
     return moreMenu([{ label: "Invite me", run: (btn) => {
       btn.disabled = true;
       api("/widget/api/admin/room_invite", { method: "POST", body: { room: id } })

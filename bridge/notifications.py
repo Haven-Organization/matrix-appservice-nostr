@@ -32,23 +32,29 @@ _EXPLANATION = (
 async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | None:
     """Get-or-create the user's notifications room. Returns its room ID, or
     ``None`` if it couldn't be created."""
-    repository = app.state.repository
-    existing = (await repository.get_user_rooms(matrix_user_id)).notifications_room_id
+    existing = (await app.state.repository.get_user_rooms(matrix_user_id)).notifications_room_id
     if existing is not None:
         return existing
-    config = app.state.config
     try:
-        room_id = await app.state.homeserver.create_room(
-            as_user_id=bot_mxid(config),
-            name=config.bridge.notifications_room_name,
-            invite=[matrix_user_id],
-            is_direct=True,
-            preset="trusted_private_chat",
-            avatar_mxc=config.bridge.notifications_room_avatar_mxc or config.appservice.bot_avatar_mxc,
-        )
+        return await _create_notifications_room(app, matrix_user_id)
     except HomeserverError:
         logger.warning("Could not create a notifications room for %s", matrix_user_id, exc_info=True)
         return None
+
+
+async def _create_notifications_room(app: FastAPI, matrix_user_id: str) -> str:
+    """Make the user a notifications room and record it as theirs. Raises
+    ``HomeserverError`` if it can't be made."""
+    repository = app.state.repository
+    config = app.state.config
+    room_id = await app.state.homeserver.create_room(
+        as_user_id=bot_mxid(config),
+        name=config.bridge.notifications_room_name,
+        invite=[matrix_user_id],
+        is_direct=True,
+        preset="trusted_private_chat",
+        avatar_mxc=config.bridge.notifications_room_avatar_mxc or config.appservice.bot_avatar_mxc,
+    )
     await repository.set_user_notifications_room(matrix_user_id, room_id)
     from bridge.room_widget import add_widget_once
 
@@ -66,6 +72,40 @@ async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | 
     )
     logger.info("Created notifications room %s for %s", room_id, matrix_user_id)
     return room_id
+
+
+async def replace_notifications_room(app: FastAPI, matrix_user_id: str) -> str:
+    """Give the user a fresh notifications room in place of the one they
+    have: notifications go to the new one from now on, and the old one is
+    taken out of their space, tombstoned to point at it, and told so.
+    Returns the new room's ID; raises ``HomeserverError`` if it can't be
+    made, and ``LookupError`` if they have no notifications room yet."""
+    homeserver = app.state.homeserver
+    bot = bot_mxid(app.state.config)
+    old_room = (await app.state.repository.get_user_rooms(matrix_user_id)).notifications_room_id
+    if old_room is None:
+        raise LookupError("no notifications room yet")
+    new_room = await _create_notifications_room(app, matrix_user_id)
+    link = f"https://matrix.to/#/{new_room}"
+    try:
+        await notice(app, old_room, f"This room has been replaced by {link}. Notifications go there from now on.",
+                     html_message=f'<p>This room has been replaced by <a href="{link}">the new notifications room</a>. Notifications go there from now on.</p>')
+    except HomeserverError:
+        logger.info("Could not tell %s it was replaced", old_room, exc_info=True)
+    try:
+        await homeserver.send_state_event(
+            old_room, "m.room.tombstone", {"body": "This room has been replaced.", "replacement_room": new_room}, as_user_id=bot
+        )
+    except HomeserverError:
+        logger.info("Could not tombstone %s", old_room, exc_info=True)
+    space = (await app.state.repository.get_user_rooms(matrix_user_id)).space_room_id
+    if space:
+        try:
+            await homeserver.send_state_event(space, "m.space.child", {}, as_user_id=bot, state_key=old_room)
+        except HomeserverError:
+            logger.info("Could not take %s out of the space", old_room, exc_info=True)
+    logger.info("Replaced notifications room %s with %s for %s", old_room, new_room, matrix_user_id)
+    return new_room
 
 
 async def notify(
