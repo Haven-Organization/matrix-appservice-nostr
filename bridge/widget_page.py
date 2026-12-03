@@ -520,17 +520,15 @@ PAGE = Page(build_page(r"""<!doctype html>
   function directConfig() {
     return { viewer: known().web_viewer_url || "https://njump.me/", discovery: allowedOf(known().discovery_relays), search: allowedOf(known().search_relays) };
   }
-  // For reading one post or account. Those this server serves aren't asked
-  // about it: they are when they browse a relay.
+  // For reading one post or account; none means through the bridge.
   async function readingRelays() {
     await relaysKnown();
     const own = allowedOf(relayList.enabled());
     if (own.length) return own;
     await signedIn();
-    if (!outsider) return [];
     const wanted = direct.relays(relayList.enabled());
-    const usable = (await askFor(wanted.concat(known().discovery_relays))).filter((r) => wanted.includes(r));
-    if (!usable.length) throw new Error(NOT_ALLOWED);
+    const usable = wanted.length ? (await askFor(wanted.concat(known().discovery_relays))).filter((r) => wanted.includes(r)) : [];
+    if (!usable.length && outsider) throw new Error(NOT_ALLOWED);
     return usable;
   }
   const NOT_ALLOWED = "This server doesn't load posts for users of other homeservers. Allow loading from relays in Settings.";
@@ -607,11 +605,12 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
   async function loadSearch(q) {
     const viaBridge = () => api("/widget/api/browse/search?q=" + encodeURIComponent(q));
-    const relays = await readingRelays();
     await signedIn();
-    if (outsider) await askFor(known().search_relays);
     // Looking up a handle contacts its domain, which isn't asked about.
-    else if (!relays.length || !directConfig().search.length || /@|:\/\//.test(q)) return viaBridge();
+    if (!outsider && /@|:\/\//.test(q)) return viaBridge();
+    const relays = await readingRelays();
+    if (outsider) await askFor(known().search_relays);
+    else if (!relays.length || !directConfig().search.length) return viaBridge();
     try {
       const data = await direct.search(q, relays, directConfig());
       lookUpInMatrix(data.posts);
@@ -735,7 +734,10 @@ PAGE = Page(build_page(r"""<!doctype html>
           data.posts.forEach((p) => postsBox.appendChild(renderLiveCard(p)));
           searchResults.appendChild(postsBox);
         }
-      } catch (err) { searchResults.innerHTML = ""; toast(err.message, false); }
+      } catch (err) {
+        searchResults.innerHTML = "";
+        if (err.undecided) searchResults.appendChild(loadFailed(err, runSearch)); else toast(err.message, false);
+      }
     }
 
     const browseRow = [sourceSelect];
@@ -779,6 +781,8 @@ PAGE = Page(build_page(r"""<!doctype html>
     function renderFeedList() { syncChildren(feed, feedNodes()); }
     refreshHome = renderFeedList;
     function retryLoad() { state.failed = null; loadMore(); }
+    // Answered meanwhile, in Settings.
+    if (state.failed && state.failed.undecided && state.failed.answered()) state.failed = null;
 
     async function loadMore() {
       if (state.loading || state.done || state.failed) return;
@@ -810,7 +814,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         const seen = new Set(state.posts.map((p) => p.id));
         state.posts = state.posts.concat(data.posts.filter((p) => !seen.has(p.id)));
       } catch (e) {
-        state.failed = e.message || "Couldn't load posts.";
+        state.failed = e;
       } finally {
         state.loading = false;
         if (state === homeState) refreshHome();
@@ -855,7 +859,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         })
         .catch((e) => {
           if (first) { feed.innerHTML = ""; first = false; }
-          failure = loadFailed(e.message, () => loadMorePosts(true));
+          failure = loadFailed(e, () => loadMorePosts(true));
           feed.appendChild(failure);
         })
         .finally(() => { loading = false; });
@@ -925,7 +929,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
     refresh().catch((e) => {
       content.innerHTML = "";
-      content.appendChild(loadingNote(e.message || "Couldn't load that profile."));
+      content.appendChild(pageFailed(e, "Couldn't load that profile.", render));
     });
   }
 
@@ -946,7 +950,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         (data.replies || []).map((reply) => ({ post: renderLiveCard(reply) }))));
     }).catch((e) => {
       content.innerHTML = "";
-      content.appendChild(loadingNote(e.message || "Couldn't load that thread."));
+      content.appendChild(pageFailed(e, "Couldn't load that thread.", render));
     });
   }
 
