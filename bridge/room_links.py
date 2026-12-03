@@ -85,6 +85,17 @@ def _level_for_state(state: dict[tuple[str, str], dict[str, Any]], event_type: s
     return int(value) if isinstance(value, int) else 50
 
 
+async def may_change_settings(app: FastAPI, room_id: str, user: str) -> bool:
+    """Whether ``user`` may change a room's settings, and what Space it's in.
+    Not where its state can't be read."""
+    try:
+        state = await _state(app, room_id)
+    except HomeserverError:
+        return False
+    mine = _power_of(state, user)
+    return all(mine >= _level_for_state(state, t) for t in ("m.room.name", "m.space.parent"))
+
+
 def _other_bridges(state: dict[tuple[str, str], dict[str, Any]]) -> list[str]:
     """Other bridges marking this room as theirs (``m.bridge`` state not
     ours), by their protocol's name: a room shared with sibling bridges."""

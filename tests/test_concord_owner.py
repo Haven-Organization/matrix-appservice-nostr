@@ -116,6 +116,26 @@ def test_an_existing_room_becomes_a_channel(client, homeserver, relay_pool) -> N
     assert said["content"] == "hello channel" and ["channel", channel_id] in said["tags"]
 
 
+def test_a_channel_is_made_by_who_may_change_the_room(client, homeserver, relay_pool) -> None:
+    q, community = _made(client, homeserver, relay_pool)
+    room = "!lounge:example.org"
+    homeserver._room(room)["members"].update({"@q:example.org", "@bot:example.org"})
+
+    def attempt(levels, create=None):
+        homeserver._store(room, "m.room.power_levels", levels, "@x:example.org", "")
+        homeserver._store(room, "m.room.create", create or {"room_version": "10"}, "@x:example.org", "")
+        send(client, message("[concord channel memes", room=room))
+        loaded = run(client, concord.load, client.app, community.id)
+        return any(i.get("room") == room for i in loaded.channels.values())
+
+    refused = "change this room's settings"
+    assert not attempt({"users": {"@x:example.org": 100}})
+    assert refused in homeserver.sent_to(room)[-1]["body"]
+    assert not attempt({"users": {"@q:example.org": 50}, "events": {"m.room.name": 100}})
+    # Version 12: a creator outranks what the levels say.
+    assert attempt({"users": {}}, {"room_version": "12", "additional_creators": ["@q:example.org"]})
+
+
 def test_a_room_already_bridged_isnt_taken(client, homeserver, relay_pool) -> None:
     q, community = _made(client, homeserver, relay_pool)
     general_room = next(i["room"] for i in community.channels.values())

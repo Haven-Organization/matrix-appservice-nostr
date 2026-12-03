@@ -603,6 +603,7 @@ async def add_channel(app: FastAPI, room_id: str, sender: str, argument: str, *,
     """``community_id`` (the widget): that community, and all of
     ``argument`` is the name."""
     from bridge.commands import bridged_as
+    from bridge.room_links import may_change_settings
 
     p = app.state.config.appservice.command_prefix
     managing = await managed(app, sender)
@@ -626,6 +627,10 @@ async def add_channel(app: FastAPI, room_id: str, sender: str, argument: str, *,
     already = await bridged_as(app, room_id)
     if already is not None:
         await notice(app, room_id, f"This room is already {already}, so it can't be a channel too.")
+        return
+    # What everyone says in it goes out from then on.
+    if not await may_change_settings(app, room_id, sender):
+        await notice(app, room_id, "You need to be able to change this room's settings to make it a channel.")
         return
     homeserver, bot = app.state.homeserver, bot_mxid(app.state.config)
     try:

@@ -162,7 +162,7 @@ Making and running Concord communities (the encrypted, Discord-style communities
 - The room keeps its name, avatar, join rules and power levels, and is added to the community's Space. Its topic becomes the channel's topic.
 - Messages from then on go to the channel; earlier ones stay in Matrix. Anyone on this homeserver who talks there joins the community with their Nostr identity (a shadow one is made for anyone without one). People from other homeservers need [`[allow room`](#allow-mxidhomeserverroom-value-fullshadow) there too.
 - Nobody is invited to it: like every channel, it's listed in the community's Space, and members join it from there if they want.
-- The room can't be end-to-end encrypted, or already bridged as something else.
+- You have to be able to change the room's settings. It can't be end-to-end encrypted, or already bridged as something else.
 
 **`[concord move <channel> [in <community>]`**, run in a room you moderate (or anywhere, by a bridge admin), makes that room a channel's Matrix side in place of the room it has, in any community you're in (not only ones you manage: nothing changes in the community itself). The new room goes into the community's Space and the old one comes out of it, keeping its history; nothing said there reaches the community any more. The new room can be on another homeserver once the bot is in it, as long as it isn't end-to-end encrypted; people from other homeservers need [`[allow room`](#allow-mxidhomeserverroom-value-fullshadow) there before their messages go out.
 
