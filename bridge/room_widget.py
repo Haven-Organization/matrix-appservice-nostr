@@ -1,7 +1,8 @@
 """Adds the bridge's widget (``bridge.widget``) to rooms, as the sibling
-bridges do: on ``[widget``, and whenever the bridge creates a room. Each
-room gets it once; a startup pass gives it to rooms made before the widget
-existed, without putting it back where people removed it.
+bridges do: on ``[widget``, and whenever the bridge makes a local user's
+Profile Room or notifications room. No other room gets it by itself. Each
+of those gets it once; a startup pass gives it to ones made before the
+widget existed, without putting it back where people removed it.
 
 Sent under both ``m.widget`` and the legacy ``im.vector.modular.widgets``:
 clients vary in which they read.
@@ -62,15 +63,16 @@ async def add_widget_once(app: FastAPI, room_id: str) -> None:
 
 
 async def add_missing_widgets(app: FastAPI) -> None:
-    """At startup: every room the bridge made that never had the widget."""
+    """At startup: each local Profile Room and notifications room that
+    never had the widget."""
     repository = app.state.repository
     rooms: list[str] = []
     for nostr_id in await repository.list_all_ids():
         if nostr_id.profile_room_id:
             rooms.append(nostr_id.profile_room_id)
         user_rooms = await repository.get_user_rooms(nostr_id.matrix_user_id)
-        rooms += [r for r in (user_rooms.space_room_id, user_rooms.notifications_room_id) if r]
-    rooms += [r.room_id for r in await repository.list_remote_accounts() if r.room_id]
+        if user_rooms.notifications_room_id:
+            rooms.append(user_rooms.notifications_room_id)
     added = 0
     for room_id in dict.fromkeys(rooms):
         if await repository.get_state(_mark_key(room_id)) is None and await add_bridge_widget(app, room_id):

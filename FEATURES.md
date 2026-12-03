@@ -229,7 +229,7 @@ Replacing an existing ID's key keeps its name and Profile Room, but **not its fo
 
 ## The widget
 
-The bridge has a room widget, a small web page that widget-capable clients (Element, ...) show beside a room. It's added to every room the bridge creates, and `[widget` adds it to any other room.
+The bridge has a room widget, a small web page that widget-capable clients (Element, ...) show beside a room. The bridge adds it by itself only to your Profile Room and notifications room, and `[widget` adds it to any other room.
 
 It looks and works like the sibling bridges' widgets, which are styled after Haven Desktop's Social app and Element's controls: a sidebar of sections (dragged narrower down to icons only; a full-page menu on narrow screens), your identity at the bottom of it (click to switch identities or make a new one), and purple as its color. The page proves who you are with a Matrix OpenID token from your client, checked with your homeserver. Sessions last while the widget is used, up to a day after its last use, and survive a bridge restart.
 

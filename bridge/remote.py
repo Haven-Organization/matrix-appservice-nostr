@@ -634,9 +634,6 @@ async def ensure_room(app: FastAPI, remote: RemoteAccount) -> RemoteAccount:
         elif not await maybe_fast_join_ghost(app, room_id=room_id, ghost_mxid=ghost):
             await homeserver.invite_user(room_id, ghost, as_user_id=bot_mxid(config))
             await homeserver.join_room(room_id, as_user_id=ghost)
-        from bridge.room_widget import add_widget_once
-
-        await add_widget_once(app, room_id)
         remote = replace(fresh or remote, room_id=room_id)
         await app.state.repository.save_remote_account(remote)
     logger.info("Created Remote User Room %s for %s", room_id, remote.pubkey)

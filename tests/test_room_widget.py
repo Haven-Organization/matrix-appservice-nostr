@@ -1,0 +1,31 @@
+"""The bridge adds its widget by itself only to a local user's own rooms."""
+
+from __future__ import annotations
+
+from bridge import notifications, spaces
+from bridge import remote as remotes
+from bridge.room_widget import add_missing_widgets
+
+from .conftest import FakeHomeserver, make_client
+
+PUBKEY = "ab" * 32
+USER = "@alice:example.org"
+
+
+def _widgets(hs, room_id):
+    return [key for (kind, key) in hs.rooms[room_id]["state"] if kind == "m.widget"]
+
+
+def test_only_the_users_own_rooms_get_the_widget(config, repository, relay_pool):
+    hs = FakeHomeserver()
+    with make_client(config, repository, hs, relay_pool) as client:
+        call = client.portal.call
+        remote = call(remotes.ensure_room, client.app, call(remotes.get_or_create_remote, client.app, PUBKEY))
+        space = call(spaces.ensure_user_space, client.app, USER)
+        room = call(notifications.ensure_notifications_room, client.app, USER)
+        call(add_missing_widgets, client.app)
+        assert _widgets(hs, remote.room_id) == []
+        assert _widgets(hs, space) == []
+        assert len(_widgets(hs, room)) == 1
+
+
