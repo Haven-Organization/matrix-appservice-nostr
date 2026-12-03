@@ -220,7 +220,7 @@ def test_room_recovery_and_dm_filters(client, homeserver) -> None:
     send(client, message("[create profile"))
     [q] = ids_of(client)
     rooms = call("/widget/api/recovery_rooms").json()
-    assert rooms["profile"] == {"room_id": q.profile_room_id, "status": "rejoin"}
+    assert rooms["profile"] == {"room_id": q.profile_room_id, "status": "rejoin", "identity": "q@example.org"}
     homeserver.invites.clear()
     assert call("/widget/api/rejoin_room", {"kind": "profile"}).json()["ok"]
     assert homeserver.invites == [(q.profile_room_id, "@q:example.org")]

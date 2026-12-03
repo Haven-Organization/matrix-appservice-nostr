@@ -494,6 +494,9 @@ async def recovery_rooms(request: Request) -> JSONResponse:
         except HomeserverError:
             members = []
         out[kind] = {"room_id": room, "status": "open" if user in members else "rejoin"}
+    active = await ids.active_id(app, user)
+    if active is not None and active.profile_room_id:
+        out["profile"]["identity"] = f"{active.name}@{app.state.config.bridge.domain}"
     return _json(out)
 
 
