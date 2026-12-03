@@ -319,6 +319,53 @@ async def _room_kind(app, user: str, room_id: str, owned) -> dict[str, Any]:
     return {"kind": "other"}
 
 
+async def _default_profile(app, user: str, owned) -> dict[str, Any]:
+    """What a bare "create profile" would give the user, and whether they
+    may: ``access`` is "eligible", "shadow" (a third party whose grant
+    doesn't include a profile), "not_enabled" (this server leaves them
+    out) or "none"."""
+    from bridge import shadow_ids
+
+    config = app.state.config
+    access = "eligible" if ids.user_allowed(config, user) else "not_enabled"
+    if shadow_ids.is_third_party(config, user):
+        tier = await shadow_ids.resolve_third_party_tier(app, user) if config.bridge.third_party_access else None
+        access = {"full": access, "shadow": "shadow"}.get(tier or "", "none")
+    local, _, server = user.removeprefix("@").partition(":")
+    name = shadow_ids.default_id_name(config, user)
+    if len(owned) == 1 and not owned[0].profile_room_id:
+        name = owned[0].name  # the shadow ID it would upgrade
+    try:
+        shown = (await app.state.homeserver.get_profile(user)).get("displayname")
+    except HomeserverError:
+        shown = None
+    return {
+        "access": access, "handle": f"{local}@{server}" if access == "none" else f"{name}@{config.bridge.domain}",
+        "display_name": shown or local, "custom": access == "eligible",
+    }
+
+
+_AVATAR_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
+
+
+@router.get("/widget/api/my_avatar")
+async def my_avatar(request: Request) -> Response:
+    """The user's Matrix avatar, for the page to show what their profile
+    would look like."""
+    user = _session_user(request)
+    homeserver = request.app.state.homeserver
+    try:
+        mxc = str((await homeserver.get_profile(user)).get("avatar_url") or "")
+        download = await homeserver.download_media(mxc)
+    except HomeserverError:
+        download = None
+    if download is None or download.content_type.split(";", 1)[0].strip().lower() not in _AVATAR_TYPES:
+        raise HTTPException(404, "No avatar")
+    return Response(download.content, media_type=download.content_type, headers={
+        "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
+    })
+
+
 @router.get("/widget/api/context")
 async def context(request: Request, room_id: str) -> JSONResponse:
     from bridge.importing import may_import
@@ -353,7 +400,8 @@ async def context(request: Request, room_id: str) -> JSONResponse:
     return JSONResponse({
         "user": user, "domain": config.bridge.domain, "prefix": config.appservice.command_prefix,
         "ids": id_list, "room": await _room_kind(app, user, room_id, owned), "admin": admin, "is_admin": admin,
-        "has_profile": bool(owned), "can_import": await may_import(app, user), "max_ids": config.bridge.max_ids_per_user,
+        "has_profile": bool(owned), "can_import": await may_import(app, user),
+        "profile": await _default_profile(app, user, owned), "max_ids": config.bridge.max_ids_per_user,
         "web_viewer_url": config.nostr.web_viewer_url,
         "relays": _browse().configured_relays(app),
         "backfill_default": config.nostr.backfill_on_follow or 20,

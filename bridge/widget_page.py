@@ -283,7 +283,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   function renderIdentityCard(bar) {
     if (!ctx) return;
     if (!ctx.has_profile) {
-      bar.appendChild(identityCard(icon("plus"), "Create profile", "", openCreateIdentity));
+      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", openProfileTab));
       return;
     }
     const active = activeId();
@@ -363,6 +363,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const anyOverlayShowing = !!(profileView || threadView || createIdentityView || communityView);
     NAV_ITEMS.forEach((t) => {
       if (t.id === "admin" && !known().is_admin) return;
+      if (t.id === "settings" && known().has_profile === false) return; // nothing in it for someone browsing
       bar.appendChild(navItem(t.icon, t.label, !anyOverlayShowing && t.id === currentTab,
         () => { currentTab = t.id; clearOverlays(); mobileMenuOpen = false; render(); }));
     });
@@ -798,16 +799,38 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   // -- Profile section --------------------------------------------------------
 
+  // -- without a profile -----------------------------------------------------------
+
+  const REPOSITORY = "https://github.com/Haven-Organization/matrix-appservice-nostr";
+  function openProfileTab() { currentTab = "profile"; clearOverlays(); mobileMenuOpen = false; render(); }
+  let myAvatar = null;
+  function loadMyAvatar() {
+    if (!myAvatar) {
+      myAvatar = fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+        .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
+    }
+    return myAvatar;
+  }
+  function renderNoProfile(app, options) {
+    const p = ctx.profile;
+    app.appendChild(profileAd(Object.assign({
+      network: "Nostr", name: p.display_name, handle: p.handle, avatar: loadMyAvatar(), access: p.access, problem: p.problem, custom: p.custom,
+      domain: ctx.domain, server: (ctx.matrix_user_id || ctx.user || "").replace(/^[^:]*:/, ""), repository: REPOSITORY,
+    }, options)));
+  }
+  function renderSectionAd(app, p) {
+    app.appendChild(sectionAd(Object.assign({
+      action: primaryButton(ctx.profile.access === "eligible" ? "Create your profile first" : "How to get a profile", openProfileTab),
+    }, p)));
+  }
+
   function renderOwnProfileTab(app) {
-    if (!ctx.has_profile) {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "Get started" }),
-        el("div", { class: "sub", text: "You don't have a Nostr identity yet." }),
-        el("div", { class: "row" }, [
-          primaryButton("Create my identity", openCreateIdentity),
-        ]),
-      ]));
-      renderKeysCards(app);
+    if (!ctx.can_import && !(ctx.ids || []).some((i) => i.profile_room)) {
+      renderNoProfile(app, {
+        onDefault: (e) => doAction("/widget/api/create", { name: "" }, e.currentTarget).then(() => { if (!ctx.can_import) toast("The bot's answer is in this room.", false); }),
+        onCustom: openCreateIdentity,
+      });
+      if (ctx.profile.access === "eligible") renderKeysCards(app);
       return;
     }
     const page = bleedPage(null);
@@ -1044,6 +1067,10 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderCommunitiesTab(app) {
+    if (!ctx.has_profile) {
+      renderSectionAd(app, { icon: "group", title: "Communities", text: "Create or join communities and groups on Nostr.", points: ["Concord communities, with channels and roles", "NIP-29 groups, each on its own relay", "Every channel is a Matrix room"] });
+      return;
+    }
     const linkInput = el("input", { type: "text", placeholder: "Concord invite link, or a NIP-29 group (naddr1… or relay.example'group)" });
     const nameInput = el("input", { type: "text", placeholder: "name of a new community" });
     app.appendChild(el("div", { class: "section" }, [
@@ -1315,13 +1342,6 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderGeneralSettings(app) {
-    if (!ctx.has_profile) {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "Get started" }),
-        el("div", { class: "sub", text: "You don't have a Nostr identity yet." }),
-        el("div", { class: "row" }, [primaryButton("Create my identity", openCreateIdentity)]),
-      ]));
-    }
     renderThisRoomSection(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
