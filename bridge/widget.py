@@ -48,7 +48,7 @@ from bridge.widget_ui import font_response
 logger = logging.getLogger(__name__)
 
 # Reading is for anyone who may open the widget.
-_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/")
+_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/")
 # What a third party may do at shadow tier, as with the commands
 # (``commands._third_party_refused``); anything not named here takes a full grant.
 _SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
@@ -467,6 +467,8 @@ async def context(request: Request, room_id: str) -> JSONResponse:
         "profile": await _default_profile(app, user, owned), "max_ids": config.bridge.max_ids_per_user,
         "web_viewer_url": config.nostr.web_viewer_url,
         "relays": _browse().configured_relays(app),
+        # What the page reads besides, when it loads from relays itself.
+        "discovery_relays": list(config.nostr.discovery_relays), "search_relays": list(config.nostr.search_relays),
         "backfill_default": config.nostr.backfill_on_follow or 20,
     }, headers={"Cache-Control": "no-store"})
 

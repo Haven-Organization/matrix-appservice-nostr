@@ -446,3 +446,17 @@ def test_a_later_answer_goes_to_the_notifications_room(client, homeserver) -> No
 
 
 
+# -- what the page asks about posts and accounts it loaded itself ------------------------------------
+
+
+def test_what_is_known_of_posts_and_accounts(client, homeserver) -> None:
+    call = widget(client, homeserver)
+    answer = call("/widget/api/known/posts", {"uris": ["ab" * 32, "ab" * 32]})
+    assert answer.status_code == 200 and answer.json() == {"known": {}}
+    assert call("/widget/api/known/posts", {"uris": ["x"] * 201}).status_code == 400
+    assert call("/widget/api/known/posts", {"uris": [5]}).status_code == 400
+    account = call("/widget/api/known/account?pubkey=" + "ab" * 32).json()
+    assert account == {"is_following": False, "is_blocked": False, "is_local": False, "room_id": None}
+    assert call("/widget/api/known/account?pubkey=zz").status_code == 400
+
+

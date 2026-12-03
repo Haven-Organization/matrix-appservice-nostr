@@ -7,6 +7,8 @@ alike; only the accent color (purple here) and the sections that depend on
 the network differ.
 """
 
+from pathlib import Path
+
 from bridge.widget_ui import Page, build_page
 
 PAGE = Page(build_page(r"""<!doctype html>
@@ -45,6 +47,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   else if (theme.indexOf("light") !== -1) document.documentElement.setAttribute("data-theme", "light");
 
 /*UI_JS*/
+
+/*DIRECT_JS*/
 
   // -- Matrix Widget API (postMessage) ---------------------------------------
   // Every bridge action goes through the bridge's own API, signed in with the verified OpenID identity. The one
@@ -189,7 +193,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   async function api(path, opts, _isRetry) {
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
-    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load Nostr for users of other homeservers, and the widget can't do it by itself yet.");
+    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load that for users of other homeservers.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     let body;
@@ -254,7 +258,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   const hints = recall(HINTS_STORAGE_KEY);
   function known() { return ctx || hints; }
   function rememberHints() {
-    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, can_import: ctx.can_import, relays: ctx.relays });
+    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, can_import: ctx.can_import, relays: ctx.relays, discovery_relays: ctx.discovery_relays, search_relays: ctx.search_relays, web_viewer_url: ctx.web_viewer_url });
   }
   const NAV_ITEMS = [
     { id: "home", label: "Home", icon: "public" },
@@ -370,7 +374,6 @@ PAGE = Page(build_page(r"""<!doctype html>
     const anyOverlayShowing = !!(profileView || threadView || createIdentityView || communityView);
     NAV_ITEMS.forEach((t) => {
       if (t.id === "admin" && !known().is_admin) return;
-      if (t.id === "settings" && known().has_profile === false) return; // nothing in it for someone browsing
       bar.appendChild(navItem(t.icon, t.label, !anyOverlayShowing && t.id === currentTab,
         () => { currentTab = t.id; clearOverlays(); mobileMenuOpen = false; render(); }));
     });
@@ -430,12 +433,18 @@ PAGE = Page(build_page(r"""<!doctype html>
   // Cards drawn before the context came, which says who may import.
   let drawnEarly = [];
   function contextKnown() {
+    contextLoaded();
     const early = drawnEarly;
     drawnEarly = [];
     if (ctx.can_import !== hints.can_import) early.forEach((redraw) => redraw());
   }
   function renderPostCard(post, onChange, opts) {
     if (!ctx) drawnEarly.push(onChange);
+    if (post.lookup) {
+      const lookup = post.lookup;
+      post.lookup = null;
+      lookup.then((found) => { if (found && onChange) onChange(); });
+    }
     const relations = [];
     if (post.in_reply_to) {
       const hint = post.reply_hint_display_name;
@@ -487,10 +496,153 @@ PAGE = Page(build_page(r"""<!doctype html>
     try { localStorage.setItem(BROWSE_CHOICE_STORAGE_KEY, value); } catch (e) {}
   }
 
+  // -- where posts come from: relays themselves if the user allows it, or else the bridge --
+
+  const permission = sourcePermission("nostr-bridge-sources", "Load posts straight from these relays?",
+    () => "Posts, threads and profiles can come straight from the relays below. Each then sees your IP address. " + (outsider ? "They can't be shown here otherwise." : "Otherwise this bridge's server loads them for you."),
+    () => outsider ? "Don't load" : "Use this server",
+    (skipped) => {
+      skipped.forEach((url) => {
+        const listed = relayList.all().filter((r) => direct.normal(r) === url);
+        listed.forEach((r) => relayList.set(r, false));
+        if (!listed.length) permission.choose([url], false); // only for names and pictures, or search
+      });
+      if (refreshHomeMenu) refreshHomeMenu();
+    },
+    { title: "Continue without any?", text: "None of these relays will be used. You can switch them back on in the list on Home, or add the ones you want there with Add relay." });
+
+  // Which relays there are is in the context, or what the last visit left.
+  let contextLoaded;
+  const contextReady = new Promise((resolve) => { contextLoaded = resolve; });
+  async function relaysKnown() { if (!Array.isArray(known().discovery_relays)) await contextReady; }
+  async function signedIn() { if (!sessionId && signIn) await signIn.done.catch(() => {}); }
+  function allowedOf(urls) { return direct.relays(urls).filter((r) => permission.choice([r]) === true); }
+  // Those of urls the page may use, asking about new ones.
+  async function askFor(urls) {
+    const unanswered = direct.relays(urls).filter((r) => permission.choice([r]) === null);
+    if (unanswered.length) {
+      await signedIn(); // what is asked depends on who they are
+      await permission.ask(unanswered);
+    }
+    return allowedOf(urls);
+  }
+  function directConfig() {
+    return { viewer: known().web_viewer_url || "https://njump.me/", discovery: allowedOf(known().discovery_relays), search: allowedOf(known().search_relays) };
+  }
+  // For reading one post or account. Those this server serves aren't asked
+  // about it: they are when they browse a relay.
+  async function readingRelays() {
+    await relaysKnown();
+    const own = allowedOf(relayList.enabled());
+    if (own.length) return own;
+    await signedIn();
+    if (!outsider) return [];
+    const wanted = direct.relays(relayList.enabled());
+    const usable = (await askFor(wanted.concat(known().discovery_relays))).filter((r) => wanted.includes(r));
+    if (!usable.length) throw new Error(NOT_ALLOWED);
+    return usable;
+  }
+  const NOT_ALLOWED = "This server doesn't load posts for users of other homeservers. Allow loading from relays in Settings.";
+
+  // Which of posts are in Matrix isn't waited for: each card is told
+  // (renderPostCard) if its post turns out to be.
+  function lookUpInMatrix(posts) {
+    if (!posts.length) return;
+    const answer = api("/widget/api/known/posts", { method: "POST", body: { uris: posts.map((p) => p.id).slice(0, 200) } })
+      .then((data) => data.known, () => ({}));
+    posts.forEach((post) => {
+      post.lookup = answer.then((found) => {
+        const there = Object.prototype.hasOwnProperty.call(found, post.id) ? found[post.id] : null;
+        if (there) Object.assign(post, { already_imported: true, matrix_room_id: there.room_id, matrix_event_id: there.event_id });
+        return !!there;
+      });
+    });
+  }
+
+  // relays: what to read, or null for Following.
+  async function loadFeed(source, relaysNow, until, viaBridge) {
+    await relaysKnown();
+    if (source === "following") return viaBridge();
+    await askFor(direct.relays(relaysNow()).length ? relaysNow().concat(known().discovery_relays) : []);
+    const wanted = relaysNow(); // less any just switched off
+    if (!wanted.length) return { posts: [], next_until: null, none: true };
+    const usable = allowedOf(wanted);
+    await (usable.length === wanted.length ? null : signedIn());
+    if (usable.length && (outsider || usable.length === wanted.length)) {
+      try {
+        const data = await direct.feed(usable, until, directConfig());
+        if (data.posts.length || until || outsider) { lookUpInMatrix(data.posts); return data; }
+      } catch (e) { await signedIn(); if (outsider) throw e; } // or else the bridge may do better: it can sign in to relays
+    }
+    if (outsider) throw new Error(NOT_ALLOWED);
+    return viaBridge();
+  }
+  async function loadThread(ref) {
+    const viaBridge = () => api("/widget/api/browse/thread?ref=" + encodeURIComponent(ref));
+    const relays = await readingRelays();
+    if (!relays.length) return viaBridge();
+    let data;
+    try { data = await direct.thread(ref, relays, allowedOf, directConfig()); } catch (e) { await signedIn(); if (outsider) throw e; return viaBridge(); }
+    const top = data.ancestors[0] || data.post;
+    // Not all of it was there: the bridge knows more relays.
+    if (top && top.in_reply_to && data.ancestors.length < 10) {
+      await signedIn();
+      if (!outsider) { try { return await viaBridge(); } catch (e) { /* better than nothing */ } }
+    }
+    lookUpInMatrix(data.ancestors.concat([data.post], data.replies).filter(Boolean));
+    return data;
+  }
+  async function loadAccount(pubkey) {
+    const viaBridge = () => api("/widget/api/browse/account?pubkey=" + encodeURIComponent(pubkey));
+    const relays = await readingRelays();
+    if (!relays.length) return viaBridge();
+    const account = await direct.account(pubkey, relays, directConfig());
+    await signedIn();
+    if (outsider) return account;
+    return account.found ? Object.assign(account, await api("/widget/api/known/account?pubkey=" + encodeURIComponent(pubkey))) : viaBridge();
+  }
+  async function loadAccountPosts(pubkey, until) {
+    const viaBridge = () => api("/widget/api/browse/account/posts?pubkey=" + encodeURIComponent(pubkey) + (until ? "&until=" + until : ""));
+    const relays = await readingRelays();
+    if (!relays.length) return viaBridge();
+    const theirs = allowedOf(await direct.writeRelays(pubkey, relays, directConfig()));
+    await signedIn();
+    if (!theirs.length && !outsider) return viaBridge(); // on relays the page doesn't use
+    try {
+      const data = await direct.accountPosts(pubkey, direct.relays(theirs, relays), until, directConfig());
+      lookUpInMatrix(data.posts);
+      return data;
+    } catch (e) { if (outsider) throw e; return viaBridge(); }
+  }
+  async function loadSearch(q) {
+    const viaBridge = () => api("/widget/api/browse/search?q=" + encodeURIComponent(q));
+    const relays = await readingRelays();
+    await signedIn();
+    if (outsider) await askFor(known().search_relays);
+    // Looking up a handle contacts its domain, which isn't asked about.
+    else if (!relays.length || !directConfig().search.length || /@|:\/\//.test(q)) return viaBridge();
+    try {
+      const data = await direct.search(q, relays, directConfig());
+      lookUpInMatrix(data.posts);
+      return data;
+    } catch (e) { if (outsider) throw e; return viaBridge(); }
+  }
+
+  function renderSourcesCard(app) {
+    const urls = direct.relays(relayList.all(), known().discovery_relays, known().search_relays, Object.keys(permission.answered()));
+    if (!urls.length) return;
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Where posts come from" }),
+      el("div", { class: "sub", text: "Relays this page loads from itself: faster, and they see your IP address. " + (outsider ? "The others aren't used." : "The bridge's server loads the others for you, and Following.") }),
+      ...urls.map((r) => toggleRow("Load straight from " + r.replace(/^wss:\/\//, ""), "", permission.choice([r]) === true, (on) => permission.choose([r], on))),
+    ]));
+  }
+
   // Ticked relays are in Global.
   let relaysChanged = false;
   function browseOptions(selected, onAdded, onRemoved) {
-    const options = [{ value: "following", label: "Following" }, { value: "global", label: "Global" }];
+    const options = outsider ? [] : [{ value: "following", label: "Following" }];
+    options.push({ value: "global", label: "Global" });
     const listed = relayList.all();
     const shown = (url) => url.replace(/^wss:\/\//, "");
     listed.forEach((url, i) => options.push({
@@ -538,7 +690,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderHomeTimeline(app) {
     if (!homeState) {
-      const initial = loadBrowseChoice() || (known().has_profile ? "following" : "global");
+      const initial = loadBrowseChoice() || (outsider ? "global" : "") || (known().has_profile ? "following" : "global");
       homeState = { source: initial, until: null, posts: [], loading: false, done: false, notice: "", scrollY: 0 };
     }
     const state = homeState;
@@ -582,7 +734,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       searchResults.innerHTML = "";
       searchResults.appendChild(el("div", { class: "muted", text: "Searching…" }));
       try {
-        const data = await api("/widget/api/browse/search?q=" + encodeURIComponent(q));
+        const data = await loadSearch(q);
         searchResults.innerHTML = "";
         if (data.open) { searchInput.value = ""; openThreadView(data.open); return; }
         if (!data.accounts.length && !data.posts.length) { searchResults.appendChild(el("div", { class: "muted", text: "Nothing found." })); return; }
@@ -642,13 +794,15 @@ PAGE = Page(build_page(r"""<!doctype html>
       state.loading = true;
       renderFeedList();
       try {
+        const NO_RELAYS = "No relays are switched on. Tick some in the list above, or add one with Add relay.";
+        const relaysNow = () => state.source.indexOf("relay:") === 0 ? [state.source.slice(6)] : relayList.enabled();
         let path = "/widget/api/browse/feed?source=";
         if (state.source.indexOf("relay:") === 0) path += "relay&relay=" + encodeURIComponent(state.source.slice(6));
         else path += encodeURIComponent(state.source);
         if (state.source === "global" && known().relays) {
           const ticked = relayList.enabled(), own = known().relays;
           if (!ticked.length) {
-            state.notice = "No relays are switched on. Tick some in the list above, or add one with Add relay.";
+            state.notice = NO_RELAYS;
             state.done = true;
             return;
           }
@@ -656,7 +810,8 @@ PAGE = Page(build_page(r"""<!doctype html>
           if (ticked.length !== own.length || ticked.some((r) => !own.includes(r))) path += "&relays=" + encodeURIComponent(ticked.join(","));
         }
         if (state.until) path += "&until=" + state.until;
-        const data = await loadPage(() => api(path));
+        const data = await loadPage(() => loadFeed(state.source, relaysNow, state.until, () => api(path)));
+        if (data.none) { state.notice = NO_RELAYS; state.done = true; return; }
         if (data.needs_id) state.notice = "Create a Nostr identity to see the accounts you follow.";
         else if (data.no_follows) state.notice = "Your Active identity doesn't follow anyone yet. Search for people above.";
         state.until = data.next_until || null;
@@ -699,7 +854,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       if (loading || done || (failure && !retry)) return;
       loading = true;
       if (failure) { failure.remove(); failure = null; }
-      loadPage(() => api("/widget/api/browse/account/posts?pubkey=" + encodeURIComponent(pubkey) + (until ? "&until=" + until : "")))
+      loadPage(() => loadAccountPosts(pubkey, until))
         .then((data) => {
           if (first) { feed.innerHTML = ""; first = false; }
           if (!data.posts.length && !feed.children.length) feed.appendChild(el("div", { class: "placeholder", text: "No posts found." }));
@@ -775,7 +930,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       renderProfilePostFeed(content, p.pubkey);
     }
     function refresh() {
-      return api("/widget/api/browse/account?pubkey=" + encodeURIComponent(view.pubkey)).then(renderAccount);
+      return loadAccount(view.pubkey).then(renderAccount);
     }
     refresh().catch((e) => {
       content.innerHTML = "";
@@ -788,7 +943,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const content = el("div", {}, [loadingNote()]);
     page.appendChild(content);
     app.appendChild(page);
-    api("/widget/api/browse/thread?ref=" + encodeURIComponent(view.ref)).then((data) => {
+    loadThread(view.ref).then((data) => {
       content.innerHTML = "";
       if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
       const ancestors = (data.ancestors || []).map((p) => {
@@ -1298,6 +1453,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderSettingsTab(app) {
+    if (!ctx.has_profile) { renderSourcesCard(app); return; } // nothing else in it for someone browsing
     app.appendChild(pillTabs([
       { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
       { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
@@ -1350,6 +1506,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderGeneralSettings(app) {
     renderThisRoomSection(app);
+    renderSourcesCard(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
     renderDmFiltersCard(app);
@@ -1843,4 +2000,4 @@ PAGE = Page(build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-"""))
+""").replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8")))

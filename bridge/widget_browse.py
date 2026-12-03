@@ -14,7 +14,8 @@ groups.
 Posts come out in the shape the widget's post cards take, the same as
 matrix-appservice-activitypub's browse cards: author, content as HTML,
 media, counts, repost and reply lines, and whether (and where) the post is
-already in Matrix.
+already in Matrix. The page makes the same ones itself when it loads from
+relays directly (``widget_direct.js``): keep the two alike.
 """
 
 from __future__ import annotations
@@ -538,19 +539,27 @@ async def _write_relays(app: FastAPI, pubkey: str, auth: str | None) -> list[str
     return relays
 
 
-async def account(app: FastAPI, pubkey: str, active=None) -> dict[str, Any]:
-    """A Nostr account's profile, and how the user relates to it."""
+async def known_account(app: FastAPI, pubkey: str, active=None) -> dict[str, Any]:
+    """How the user relates to an account, and its room here."""
     repository = app.state.repository
-    auth = active.pubkey if active is not None else None
-    relays = _relays(await _write_relays(app, pubkey, auth), app.state.config.nostr.fallback_relays)
-    fields = (await profiles(app, [pubkey], relays, auth)).get(pubkey) or {}
-    card = author(pubkey, fields)
     local = await repository.get_id_by_pubkey(pubkey)
     remote = await repository.get_remote_account(pubkey)
     following = blocked = False
     if active is not None:
         following = pubkey in await repository.list_follows(active.id)
         blocked = pubkey in await repository.list_blocks(active.id)
+    return {
+        "is_following": following, "is_blocked": blocked, "is_local": local is not None,
+        "room_id": (local.profile_room_id if local is not None else (remote.room_id if remote else None)),
+    }
+
+
+async def account(app: FastAPI, pubkey: str, active=None) -> dict[str, Any]:
+    """A Nostr account's profile, and how the user relates to it."""
+    auth = active.pubkey if active is not None else None
+    relays = _relays(await _write_relays(app, pubkey, auth), app.state.config.nostr.fallback_relays)
+    fields = (await profiles(app, [pubkey], relays, auth)).get(pubkey) or {}
+    card = author(pubkey, fields)
     about = fields.get("about") or ""
     return {
         **card,
@@ -558,9 +567,7 @@ async def account(app: FastAPI, pubkey: str, active=None) -> dict[str, Any]:
         "bio_html": content_html(app, {"content": about, "tags": [], "kind": 0}, {}, set()) if about else "",
         "website": fields.get("website") or "", "lud16": fields.get("lud16") or "",
         "url": app.state.config.nostr.web_viewer_url + nip19.npub_encode(pubkey),
-        "is_following": following, "is_blocked": blocked,
-        "is_local": local is not None,
-        "room_id": (local.profile_room_id if local is not None else (remote.room_id if remote else None)),
+        **await known_account(app, pubkey, active),
         "relays": relays,
     }
 

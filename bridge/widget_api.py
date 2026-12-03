@@ -130,6 +130,36 @@ async def browse_search(request: Request, room_id: str, q: str = "") -> JSONResp
     return _json(await widget_browse.search(request.app, q[:300], active=await ids.active_id(request.app, user)))
 
 
+_MAX_KNOWN = 200
+
+
+@router.post("/widget/api/known/posts")
+async def known_posts(request: Request) -> JSONResponse:
+    """Which of the posts ``uris`` (event IDs) are in Matrix, and where:
+    asked by the page for those it loaded from relays itself."""
+    body = await _body(request)
+    await _member(request, body["room_id"])
+    uris = body.get("uris")
+    if not isinstance(uris, list) or len(uris) > _MAX_KNOWN or not all(isinstance(u, str) for u in uris):
+        raise HTTPException(400, "uris must be a list of posts.")
+    known = {}
+    for uri in dict.fromkeys(uris):
+        row = await request.app.state.repository.get_event(uri)
+        if row is not None and row.room_id and row.matrix_event_id:
+            known[uri] = {"room_id": row.room_id, "event_id": row.matrix_event_id}
+    return _json({"known": known})
+
+
+@router.get("/widget/api/known/account")
+async def known_account(request: Request, room_id: str, pubkey: str) -> JSONResponse:
+    """How the user relates to an account the page loaded itself."""
+    from bridge import widget_browse
+
+    user = await _member(request, room_id)
+    active = await ids.active_id(request.app, user)
+    return _json(await widget_browse.known_account(request.app, _pubkey(pubkey), active))
+
+
 @router.post("/widget/api/import")
 async def import_post(request: Request) -> JSONResponse:
     """Bring one post into Matrix, as "[import" does, and say where it is,
