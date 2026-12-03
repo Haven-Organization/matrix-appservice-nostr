@@ -16,7 +16,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nostr Bridge</title>
+<title>Nostr</title>
 <style>
 /*UI_CSS*/
   /* Nostr: purple where Haven is green. */

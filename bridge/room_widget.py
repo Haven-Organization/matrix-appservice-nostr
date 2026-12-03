@@ -20,7 +20,7 @@ from bridge.users import bot_mxid
 logger = logging.getLogger(__name__)
 
 WIDGET_STATE_TYPES = ("m.widget", "im.vector.modular.widgets")
-WIDGET_NAME = "Nostr Bridge"
+WIDGET_NAME = "Nostr"
 
 
 def _mark_key(room_id: str) -> str:

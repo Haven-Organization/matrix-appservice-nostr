@@ -70,7 +70,7 @@ def test_widget_needs_a_verified_session(client, homeserver) -> None:
                           headers={"Authorization": call.__closure__ and client.post("/widget/api/session",
                                    json={"access_token": "tok", "matrix_server_name": "example.org"}).json() and "Bearer x"})
     assert response.status_code == 401
-    assert "Nostr Bridge" in client.get("/widget").text
+    assert "<title>Nostr</title>" in client.get("/widget").text
 
 
 def test_widget_create_and_switch(client, homeserver) -> None:

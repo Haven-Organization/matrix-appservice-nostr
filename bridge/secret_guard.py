@@ -57,6 +57,6 @@ async def maybe_catch_secret(request: Request, event: dict) -> bool:
         app, room_id,
         "⚠️ That message contained a Nostr secret key (nsec). Anyone who saw it can act as that identity. "
         f"{removed} If the key is one you use, consider it exposed. To bring a key to the bridge, use the "
-        "Nostr Bridge widget, never chat.",
+        "Nostr widget, never chat.",
     )
     return True

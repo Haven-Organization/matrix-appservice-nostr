@@ -1398,7 +1398,7 @@ async def _run_command(app: FastAPI, room_id: str, sender: str, keyword: str, ar
         from bridge.room_widget import add_bridge_widget
 
         added = await add_bridge_widget(app, room_id)
-        await notice(app, room_id, "Added the Nostr Bridge widget to this room." if added else
+        await notice(app, room_id, "Added the Nostr widget to this room." if added else
                      "Couldn't add the widget here: the bot needs permission to change room settings.")
     elif keyword == "import" and (not argument.split() or argument.split()[0].lower() not in ("key", "keys")):
         from bridge.importing import handle_import
@@ -1407,7 +1407,7 @@ async def _run_command(app: FastAPI, room_id: str, sender: str, keyword: str, ar
     elif keyword in ("import", "export"):
         await notice(
             app, room_id,
-            f"Keys never go through chat messages: a homeserver stores those unencrypted. Open the Nostr Bridge widget "
+            f"Keys never go through chat messages: a homeserver stores those unencrypted. Open the Nostr widget "
             f'(add it with "{prefix}widget" if this room doesn\'t have it) to {"import a key or connect a remote signer" if keyword == "import" else "export a key"}.',
         )
     return
