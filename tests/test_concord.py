@@ -894,6 +894,34 @@ def test_git_repositories_get_rooms_in_a_git_space(client, homeserver, relay_poo
     git_filters = [f for (relay, name), fs in desired.items() if name.startswith("git:") for f in fs]
     assert any(f.get("#a") == [address] for f in git_filters)
     assert any(open_issue["id"] in f.get("#E", []) for f in git_filters)
+
+
+def test_a_banned_member_stays_in_matrix(client, homeserver, relay_pool) -> None:
+    q, community, alice, state, room, earlier_id = joined(client, homeserver, relay_pool)
+    from tests.test_federation import post
+
+    community.edition("4", concord.hkdf(bytes.fromhex(community.id), "concord/banlist").hex(), [q.pubkey])
+    run(client, concord.receive, client.app, community.edition("0", community.id, {"name": "PosterChan", "relays": [RELAY]}, version=2))
+    state = run(client, concord.load, client.app, community.id)
+    assert q.pubkey in state.banned and q.id not in state.members
+    before = len(relay_pool.published)
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "still here?"})
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "hello?"})
+    # Nothing went out (no message, no guestbook join), and they were told once.
+    assert len(relay_pool.published) == before
+    assert q.id not in run(client, concord.load, client.app, community.id).members
+    told = [c["body"] for c in homeserver.sent_to(room) if c.get("body", "").startswith("You're banned")]
+    assert told == ["You're banned from PosterChan, so what you send here stays in Matrix."]
+    # Not again after a restart (it's kept in the database), only a month on.
+    client.app.state.__dict__.pop("concord_ban_told", None)
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "anyone?"})
+    key = concord._SHUT_OUT_TOLD.format(community.id, "@q:example.org")
+    assert len([c for c in homeserver.sent_to(room) if c.get("body", "").startswith("You're banned")]) == 1
+    run(client, client.app.state.repository.set_state, key, str(int(time.time()) - 31 * 86400))
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "a month later"})
+    assert len([c for c in homeserver.sent_to(room) if c.get("body", "").startswith("You're banned")]) == 2
+
+
 def test_a_rotation_that_leaves_a_member_out_takes_them_out(client, homeserver, relay_pool) -> None:
     from types import SimpleNamespace
 

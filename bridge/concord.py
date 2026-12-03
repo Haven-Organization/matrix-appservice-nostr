@@ -71,6 +71,10 @@ _STATE = "concord:c:{}"
 _ROOM = "concord:room:{}"
 _MSG = "concord:msg:{}"
 _MX = "concord:mx:{}"
+# When someone shut out of a community (banned, kicked, left out of a key
+# change) was last told their messages stay in Matrix: community, Matrix ID.
+_SHUT_OUT_TOLD = "concord:told:{}:{}"
+_SHUT_OUT_RETELL_SECONDS = 30 * 86400
 WARNING = (
     "⚠️ Concord communities are end-to-end encrypted on Nostr, but this bridge can't encrypt Matrix rooms: its "
     "messages are stored readable on this homeserver, like any bridged room."
@@ -826,7 +830,8 @@ async def _join(app: FastAPI, room_id: str, sender: str, member, bundle: dict[st
     new_member = member.id not in community.members
     if new_member:
         community.members.append(member.id)
-    community.shut_out.pop(member.pubkey, None)
+    if community.shut_out.pop(member.pubkey, None) is not None:
+        await app.state.repository.delete_state(_SHUT_OUT_TOLD.format(community.id, member.matrix_user_id))
     users = sorted({m.matrix_user_id for i in community.members if (m := await app.state.repository.get_id(i))})
     try:
         await _ensure_rooms(app, community, users, again=sender)
@@ -1268,6 +1273,9 @@ async def apply_guestbook(app: FastAPI, community: Community, rumors: list[dict[
     for pubkey, (at, verb, _id) in latest.items():
         if verb == "join" and at > community.shut_out.get(pubkey, at):
             del community.shut_out[pubkey]
+            member = await app.state.repository.get_id_by_pubkey(pubkey)
+            if member is not None:
+                await app.state.repository.delete_state(_SHUT_OUT_TOLD.format(community.id, member.matrix_user_id))
     return present != before or bool(kicked)
 
 
@@ -1757,9 +1765,12 @@ async def maybe_publish(request: Request, event: dict[str, Any]) -> bool:
         # Banned, kicked or left out of a key change: nothing of theirs goes
         # to the community (their ID was dropped from it, and must not join
         # it again by talking here).
-        told = app.state.__dict__.setdefault("concord_ban_told", set())
-        if (sender, community.id) not in told:
-            told.add((sender, community.id))
+        # Told once, and again only a month later: kept in the database, so
+        # a restart doesn't repeat it.
+        told_key = _SHUT_OUT_TOLD.format(community.id, sender)
+        told_at = await app.state.repository.get_state(told_key)
+        if not told_at or time.time() - float(told_at) > _SHUT_OUT_RETELL_SECONDS:
+            await app.state.repository.set_state(told_key, str(int(time.time())))
             why = ("You're banned from {}" if member.pubkey in community.banned
                    else "You're no longer in {} (a new invite brings you back)").format(community.name)
             await notice(app, room_id, f"{why}, so what you send here stays in Matrix.")
