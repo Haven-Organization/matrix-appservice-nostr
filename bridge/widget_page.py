@@ -1533,7 +1533,11 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
   // A space has no timeline for the bot to ask in, so this asks here.
   function replaceSpace(path, body, after) {
-    return { label: "Replace space", confirm: "Create a fresh space with the same rooms in it, and retire this one?", run: (btn) => {
+    return { label: "Replace space", confirm: { title: "Replace this space?", button: "Replace space", points: [
+      "A new space is made, and every room in this one is moved into it, in the same order.",
+      "This space is emptied and marked as replaced. The rooms themselves don't change.",
+      "You're invited to the new space: accept the invite to see it.",
+    ] }, run: (btn) => {
       btn.disabled = true;
       return api(path, { method: "POST", body: body })
         .then(() => { toast("Done. Accept the invite to the new space.", true); if (after) after(); })
@@ -1543,13 +1547,32 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
   // Renaming, unlinking or deleting one of the user's own identities, from
   // its Profile Room.
+  const ASKS_IN_ROOM = "The bot then asks you to confirm in the room. Nothing happens until you do.";
   function identityItems(id, roomId, after) {
     const number = { id: String(id.number) };
+    const handle = id.handle || id.name;
     return [
-      { label: "Rename identity…", run: (btn) => askText("Rename " + id.name, "New name, without spaces", "The bot asks you to confirm in the room; the old name keeps working for a while.")
-        .then((name) => { if (name) roomAction("/widget/api/rename", roomId, { id: String(id.number), new_name: name }, btn, after); }) },
-      { label: "Unlink room", danger: true, confirm: "Detach this room from " + id.name + "? The bot asks you to confirm in the room.", run: (btn) => roomAction("/widget/api/unlink", roomId, number, btn, after) },
-      { label: "Delete identity", danger: true, confirm: "Delete the Nostr identity " + id.name + "? The bot asks you to confirm in the room.", run: (btn) => roomAction("/widget/api/delete_profile", roomId, number, btn, after) },
+      { label: "Rename identity…", run: (btn) => askText("Rename " + handle, "New name, without spaces")
+        .then((name) => name && confirmDialog({ title: "Rename " + handle + " to " + name + "@" + ctx.domain + "?", button: "Rename", points: [
+          "The identity keeps its key, so its followers, posts and Profile Room all stay.",
+          "The old handle keeps working for a while, and after that stays reserved for you.",
+          "An identity can only be renamed once a week or so.",
+          ASKS_IN_ROOM,
+        ] }).then((yes) => { if (yes) roomAction("/widget/api/rename", roomId, { id: String(id.number), new_name: name }, btn, after); })) },
+      { label: "Unlink room", danger: true, confirm: { title: "Unlink " + handle + " from its Profile Room?", button: "Unlink", danger: true, points: [
+        "The room and its history stay, but nothing said there is published any more. Posts already published stay on Nostr.",
+        "The identity keeps its key, handle, followers and Nostr profile.",
+        "It has no Profile Room until you give it one again. None is made for it automatically.",
+        ASKS_IN_ROOM,
+      ] }, run: (btn) => roomAction("/widget/api/unlink", roomId, number, btn, after) },
+      { label: "Delete identity", danger: true, confirm: { title: "Delete " + handle + "?", button: "Delete identity", danger: true, text: "This can't be undone. Nostr keys can't be revoked, so this does everything the protocol allows.", points: [
+        "Every relay the bridge knows is asked to delete everything the identity ever posted. Relays that don't support that may keep copies, and people who saved posts still have them.",
+        "A last profile marked deleted and an empty follow list are published, so apps show the account as gone.",
+        "The bridge destroys its copy of the key. A key you brought yourself (or a remote signer's) still exists wherever you keep it.",
+        "The handle stops answering and is never given to anyone else. Its followers, follows, blocks and DM rooms are forgotten.",
+        "The Profile Room stays, with its history, but nothing said there is published any more.",
+        "The bot lists all of this in the room and asks you to confirm there within 10 minutes. Nothing happens until you do.",
+      ] }, run: (btn) => roomAction("/widget/api/delete_profile", roomId, number, btn, after) },
     ];
   }
 
