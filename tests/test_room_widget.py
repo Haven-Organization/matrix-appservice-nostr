@@ -29,3 +29,23 @@ def test_only_the_users_own_rooms_get_the_widget(config, repository, relay_pool)
         assert len(_widgets(hs, room)) == 1
 
 
+def test_replacing_a_space_moves_its_rooms(config, repository, relay_pool):
+    hs = FakeHomeserver()
+    with make_client(config, repository, hs, relay_pool) as client:
+        call = client.portal.call
+        room = call(notifications.ensure_notifications_room, client.app, USER)
+        old = call(spaces.ensure_user_space, client.app, USER)
+        call(spaces.add_room_to_space, client.app, USER, "!other:example.org")
+        new = call(spaces.replace_user_space, client.app, USER)
+        assert new != old
+        assert call(repository.get_user_rooms, USER).space_room_id == new
+
+        def children(space):
+            return {key: e["content"] for (kind, key), e in hs.rooms[space]["state"].items() if kind == "m.space.child" and e["content"].get("via")}
+
+        assert set(children(new)) == {room, "!other:example.org"}
+        assert children(new)[room].get("order") == spaces.NOTIFICATIONS_ROOM_SPACE_ORDER
+        assert children(old) == {}
+        assert hs.rooms[old]["state"][("m.room.tombstone", "")]["content"]["replacement_room"] == new
+
+

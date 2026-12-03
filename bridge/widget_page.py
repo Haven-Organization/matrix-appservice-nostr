@@ -1392,7 +1392,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Room recovery" }),
-      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. Renaming, unlinking or deleting your identity is under its Profile Room's …" }),
+      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. More is under each one's …" }),
       list,
     ]));
     function load() {
@@ -1416,8 +1416,9 @@ PAGE = Page(build_page(r"""<!doctype html>
             });
           }
           const own = row.kind === "profile" && info.status === "open" ? ctx.ids.find((i) => i.profile_room === info.room_id) : null;
-          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn),
-            own ? moreMenu(identityItems(own, info.room_id, () => loadContext().then(load)), row.label + " actions") : null]));
+          const menu = own ? moreMenu(identityItems(own, info.room_id, () => loadContext().then(load)), row.label + " actions")
+            : row.kind === "space" && info.room_id ? moreMenu([replaceSpace("/widget/api/replace_space", {}, load)], row.label + " actions") : null;
+          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn), menu]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
@@ -1529,6 +1530,16 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
   function backfill(roomId, btn) {
     return askNumber("Bring in older posts", "Number of posts", "Up to 100.").then((n) => { if (n) roomAction("/widget/api/backfill", roomId, { count: String(n) }, btn); });
+  }
+  // A space has no timeline for the bot to ask in, so this asks here.
+  function replaceSpace(path, body, after) {
+    return { label: "Replace space", confirm: "Create a fresh space with the same rooms in it, and retire this one?", run: (btn) => {
+      btn.disabled = true;
+      return api(path, { method: "POST", body: body })
+        .then(() => { toast("Done. Accept the invite to the new space.", true); if (after) after(); })
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } };
   }
   // Renaming, unlinking or deleting one of the user's own identities, from
   // its Profile Room.
@@ -1697,6 +1708,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const own = it.kind === "Profile" ? ctx.ids.find((i) => i.profile_room === id) : null;
     if (own) items = identityItems(own, id, loadContext);
     else if (it.kind === "Remote User") items = [{ label: "Bring in older posts…", run: (btn) => backfill(id, btn) }];
+    else if (it.kind === "Space" && it.owner_matrix_id) items = [replaceSpace("/widget/api/admin/replace_space", { user: it.owner_matrix_id })];
     return moreMenu([{ label: "Invite me", run: (btn) => {
       btn.disabled = true;
       api("/widget/api/admin/room_invite", { method: "POST", body: { room: id } })

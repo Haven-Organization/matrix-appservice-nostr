@@ -513,6 +513,25 @@ async def rejoin_room(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+async def _replace_space(request: Request, user: str) -> JSONResponse:
+    from bridge.spaces import replace_user_space
+
+    try:
+        new_space = await replace_user_space(request.app, user)
+    except LookupError as exc:
+        raise HTTPException(404, "There is no space to replace yet.") from exc
+    except HomeserverError as exc:
+        raise HTTPException(502, "The homeserver refused that; try again.") from exc
+    return JSONResponse({"ok": True, "room_id": new_space})
+
+
+@router.post("/widget/api/replace_space")
+async def replace_space(request: Request) -> JSONResponse:
+    """Replace the user's own space. The page asks first: a space has no
+    timeline for the bot to ask in."""
+    return await _replace_space(request, _session_user(request))
+
+
 @router.get("/widget/api/dm_filters")
 async def get_dm_filters(request: Request) -> JSONResponse:
     from bridge import dm_filters
@@ -698,6 +717,17 @@ async def admin_identities(request: Request) -> JSONResponse:
             "is_third_party": nostr_id.matrix_user_id.rsplit(":", 1)[-1] != app.state.config.homeserver.server_name,
         })
     return _json({"identities": out})
+
+
+@router.post("/widget/api/admin/replace_space")
+async def admin_replace_space(request: Request) -> JSONResponse:
+    """Replace someone's space, for an admin."""
+    await _admin(request)
+    body = await _body(request)
+    user = body.get("user")
+    if not isinstance(user, str) or not user.startswith("@"):
+        raise HTTPException(400, "Whose space?")
+    return await _replace_space(request, user)
 
 
 @router.post("/widget/api/admin/room_invite")
