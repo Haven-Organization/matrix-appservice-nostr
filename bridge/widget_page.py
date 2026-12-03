@@ -910,6 +910,9 @@ PAGE = Page(build_page(r"""<!doctype html>
       }
       const extra = [];
       if (p.website) extra.push(el("div", { class: "sub" }, [el("a", { href: p.website, target: "_blank", rel: "noopener", text: p.website })]));
+      if (!p.is_local && activeId() && p.room_id && (p.is_following || ctx.is_admin)) {
+        extra.push(el("div", { class: "row" }, [small(plainButton("Bring in older posts", (e) => backfill(p.room_id, e.currentTarget)))]));
+      }
       if (!p.is_local && activeId()) {
         extra.push(el("div", { class: "row" }, [
           small(p.is_blocked
@@ -1389,7 +1392,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Room recovery" }),
-      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself." }),
+      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. Renaming, unlinking or deleting your identity is under its Profile Room's …" }),
       list,
     ]));
     function load() {
@@ -1412,7 +1415,9 @@ PAGE = Page(build_page(r"""<!doctype html>
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             });
           }
-          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn)]));
+          const own = row.kind === "profile" && info.status === "open" ? ctx.ids.find((i) => i.profile_room === info.room_id) : null;
+          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn),
+            own ? moreMenu(identityItems(own, info.room_id, () => loadContext().then(load)), row.label + " actions") : null]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
@@ -1507,47 +1512,34 @@ PAGE = Page(build_page(r"""<!doctype html>
     renderSourcesCard(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
-    renderRoomsCard(app);
     renderDmFiltersCard(app);
   }
 
   // What is about a room, in one the user chooses: everything else is the
   // same wherever the widget is opened.
-  const rooms = roomChooser({ api: api, reload: () => loadContext(), render: () => render() });
+  const rooms = roomChooser({ api: api });
 
-  function renderRoomsCard(app) {
-    app.appendChild(rooms.card("Bring in older posts, or rename, unlink or delete an identity from its Profile Room. The bot asks and answers in the room.", (r, card) => {
-      const row = (buttons) => card.appendChild(el("div", { class: "row" }, buttons));
-      const note = (text) => card.appendChild(el("div", { class: "sub", text: text }));
-      const act = (path, body) => (btn) => rooms.action(path, body && body(), btn);
-      if (r.kind === "profile" && r.mine) {
-        const newName = el("input", { type: "text", placeholder: "new name for " + r.id });
-        const id = () => ({ id: String(r.number) });
-        note("Its name, topic and avatar are the Nostr profile of " + r.id + "@" + ctx.domain + ".");
-        row([newName, plainButton("Rename", withConfirm("Rename this identity? The bot asks you to confirm in the room; the old name keeps working for a while.",
-          act("/widget/api/rename", () => ({ id: String(r.number), new_name: newName.value.trim() }))))]);
-        row([
-          dangerButton("Unlink room", withConfirm("Detach this room from your identity? The bot asks you to confirm in the room.", act("/widget/api/unlink", id))),
-          dangerButton("Delete identity", withConfirm("Delete this Nostr identity? The bot asks you to confirm in the room.", act("/widget/api/delete_profile", id))),
-        ]);
-      } else if (r.kind === "profile") {
-        note("Somebody else's Profile Room.");
-      } else if (r.kind === "remote") {
-        const count = el("input", { type: "number", min: "1", max: "100", value: String(ctx.backfill_default || 20) });
-        note(r.following.length ? "Followed by your " + r.following.join(", ") + "." : "Not followed by your identities.");
-        row([plainButton("View full profile", () => openAccountProfile(r.pubkey))]);
-        row([count, plainButton("Bring in older posts", (e) => rooms.action("/widget/api/backfill", { count: count.value }, e.target))]);
-      } else if (r.kind === "dm") {
-        note("A direct message.");
-        row([plainButton("View their profile", () => openAccountProfile(r.pubkey))]);
-      } else if (r.kind === "community" || r.kind === "group") {
-        note(r.kind === "community" ? "A channel of a Concord community: see Communities." : "A NIP-29 group: see Communities.");
-      } else if (r.kind === "notifications" || r.kind === "space") {
-        note(r.kind === "notifications" ? "Where the bridge tells you about mentions, replies, DM requests and more." : "Where your Nostr rooms are gathered.");
-      } else {
-        note("The bridge has nothing to do with this room.");
-      }
-    }));
+  // What is about a room runs in it: the bot asks and answers there.
+  function roomAction(path, roomId, body, btn, after) {
+    if (btn) btn.disabled = true;
+    return api(path, { method: "POST", body: Object.assign({ room_id: roomId }, body || {}) })
+      .then(() => { toast("Done. The bot's answer is in that room.", true); if (after) after(); })
+      .catch((e) => toast(e.message, false))
+      .finally(() => { if (btn) btn.disabled = false; });
+  }
+  function backfill(roomId, btn) {
+    return askNumber("Bring in older posts", "Number of posts", "Up to 100.").then((n) => { if (n) roomAction("/widget/api/backfill", roomId, { count: String(n) }, btn); });
+  }
+  // Renaming, unlinking or deleting one of the user's own identities, from
+  // its Profile Room.
+  function identityItems(id, roomId, after) {
+    const number = { id: String(id.number) };
+    return [
+      { label: "Rename identity…", run: (btn) => askText("Rename " + id.name, "New name, without spaces", "The bot asks you to confirm in the room; the old name keeps working for a while.")
+        .then((name) => { if (name) roomAction("/widget/api/rename", roomId, { id: String(id.number), new_name: name }, btn, after); }) },
+      { label: "Unlink room", danger: true, confirm: "Detach this room from " + id.name + "? The bot asks you to confirm in the room.", run: (btn) => roomAction("/widget/api/unlink", roomId, number, btn, after) },
+      { label: "Delete identity", danger: true, confirm: "Delete the Nostr identity " + id.name + "? The bot asks you to confirm in the room.", run: (btn) => roomAction("/widget/api/delete_profile", roomId, number, btn, after) },
+    ];
   }
 
   // -- Admin ------------------------------------------------------------------------
@@ -1697,6 +1689,23 @@ PAGE = Page(build_page(r"""<!doctype html>
       .catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
   }
 
+  // An admin's actions on one of the bridge's rooms. Those the bot asks
+  // about in the room need them in it: "Invite me" gets them there.
+  function adminRoomMenu(it) {
+    const id = it.room_id;
+    let items = [];
+    const own = it.kind === "Profile" ? ctx.ids.find((i) => i.profile_room === id) : null;
+    if (own) items = identityItems(own, id, loadContext);
+    else if (it.kind === "Remote User") items = [{ label: "Bring in older posts…", run: (btn) => backfill(id, btn) }];
+    return moreMenu([{ label: "Invite me", run: (btn) => {
+      btn.disabled = true;
+      api("/widget/api/admin/room_invite", { method: "POST", body: { room: id } })
+        .then(() => toast("Invited, check your invites.", true))
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } }].concat(items), "Room actions");
+  }
+
   function renderAdminRoomsSubTab(app) {
     let allItems = [];
     const filterInput = el("input", { type: "search", placeholder: "Filter by room id, maps to, owner…" });
@@ -1721,6 +1730,7 @@ PAGE = Page(build_page(r"""<!doctype html>
             el("div", { class: "name wrap" }, [badge(it.kind, true), el("span", { text: it.room_id })]),
             el("div", { class: "note", text: "maps to: " + it.maps_to + " · owner: " + (it.owner_matrix_id || "shared, no single owner") }),
           ]),
+          adminRoomMenu(it),
         ]));
       });
     }

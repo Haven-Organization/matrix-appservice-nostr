@@ -342,6 +342,12 @@ def test_admin_sections(client, homeserver) -> None:
     kinds = {r["kind"] for r in admin("/widget/api/admin/rooms").json()["rooms"]}
     assert {"Profile", "Space", "Notifications"} <= kinds
 
+    profile_room = next(r["room_id"] for r in admin("/widget/api/admin/rooms").json()["rooms"] if r["kind"] == "Profile")
+    assert user("/widget/api/admin/room_invite", {"room": profile_room}).status_code == 403
+    assert admin("/widget/api/admin/room_invite", {"room": profile_room}).json() == {"ok": True}
+    assert (profile_room, ADMIN) in homeserver.invites
+    assert admin("/widget/api/admin/room_invite", {"room": "not a room"}).status_code == 400
+
     assert admin("/widget/api/admin/backstage_space").json() == {"enabled": False, "room_id": None}
     assert admin("/widget/api/admin/backstage_space/invite", {}).status_code == 409
 

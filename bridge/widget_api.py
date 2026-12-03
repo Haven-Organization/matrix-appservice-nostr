@@ -700,6 +700,27 @@ async def admin_identities(request: Request) -> JSONResponse:
     return _json({"identities": out})
 
 
+@router.post("/widget/api/admin/room_invite")
+async def admin_room_invite(request: Request) -> JSONResponse:
+    """Invite the calling admin into one of the bridge's rooms (``room``,
+    not ``room_id``: they aren't in it yet), so they can act on it there."""
+    from bridge.widget_answers import room_in
+
+    user = await _admin(request)
+    body = await _body(request)
+    room_id = room_in(str(body.get("room") or ""))
+    if room_id is None or not room_id.startswith("!"):
+        raise HTTPException(400, "That isn't a room ID.")
+    app = request.app
+    try:
+        await app.state.homeserver.invite_user(room_id, user, as_user_id=bot_mxid(app.state.config))
+    except HomeserverError as exc:
+        if "already in the room" in str(exc).lower():
+            raise HTTPException(409, "You're already in that room.") from exc
+        raise HTTPException(502, "The homeserver refused the invite; try again.") from exc
+    return JSONResponse({"ok": True})
+
+
 @router.get("/widget/api/admin/rooms")
 async def admin_rooms(request: Request) -> JSONResponse:
     """Every Matrix room the bridge keeps for something on Nostr."""
