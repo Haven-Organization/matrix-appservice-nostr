@@ -303,6 +303,11 @@ def create_app(
         app.state.homeserver = homeserver or HomeserverClient(
             config.homeserver.base_url, as_token=config.appservice.as_token
         )
+        if hasattr(app.state.homeserver, "join_content"):
+            from bridge.remote import join_content
+
+            # Reads app.state.config at each join, for live settings changes.
+            app.state.homeserver.join_content = lambda ghost: join_content(app, ghost)
         tasks: list[asyncio.Task[None]] = []
         try:
             if run_startup_checks:

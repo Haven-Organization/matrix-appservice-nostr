@@ -13,6 +13,7 @@ It is a thin, typed wrapper: it knows nothing about Nostr or Profile Rooms.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
@@ -55,6 +56,8 @@ class HomeserverClient:
         self._as_token = as_token
         self._client = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout)
         self._default_room_version: str | None = None
+        # Extra content for a user's join event (see bridge.remote.join_content).
+        self.join_content: Callable[[str], Awaitable[dict[str, Any]]] | None = None
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -245,7 +248,10 @@ class HomeserverClient:
         )
 
     async def join_room(self, room_id: str, *, as_user_id: str) -> None:
-        await self._request("POST", f"/_matrix/client/v3/join/{quote(room_id, safe='')}", as_user_id=as_user_id)
+        extra = await self.join_content(as_user_id) if self.join_content else {}
+        await self._request(
+            "POST", f"/_matrix/client/v3/join/{quote(room_id, safe='')}", as_user_id=as_user_id, json_body=extra or None
+        )
 
     async def leave_room(self, room_id: str, *, as_user_id: str) -> None:
         await self._request("POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/leave", as_user_id=as_user_id)

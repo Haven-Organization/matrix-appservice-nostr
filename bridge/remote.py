@@ -438,6 +438,26 @@ async def apply_profile(app: FastAPI, remote: RemoteAccount, raw: dict[str, Any]
 
 
 
+async def join_content(app: FastAPI, ghost: str) -> dict[str, Any]:
+    """What a ghost's join event should contain besides what the homeserver
+    fills in: its MSC4589 formatted display name, if it has one. Synapse puts
+    a join request's body in the event, so the name is complete from the
+    start and there's no second member event; on a homeserver that doesn't,
+    ``maybe_add_formatted_displayname_on_join`` adds it afterwards."""
+    config = app.state.config
+    if (
+        not config.bridge.use_msc4589_formatted_displayname
+        or not ghost.startswith(f"@{config.appservice.user_prefix}")
+        or not ghost.endswith(f":{config.homeserver.server_name}")
+    ):
+        return {}
+    try:
+        formatted = (await app.state.homeserver.get_profile(ghost)).get(FORMATTED_DISPLAYNAME_FIELD)
+    except HomeserverError:
+        return {}
+    return {FORMATTED_DISPLAYNAME_FIELD: formatted} if formatted else {}
+
+
 async def maybe_add_formatted_displayname_on_join(app: FastAPI, event: dict[str, Any]) -> None:
     """When one of this bridge's ghosts joins a room, copy its MSC4589
     formatted display name from its global profile onto the new member
