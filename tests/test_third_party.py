@@ -48,7 +48,7 @@ def test_a_local_users_first_reaction_makes_a_shadow_id(client, homeserver, rela
     assert [e for e, _ in relay_pool.published if e.kind == 7 and e.pubkey == bob.pubkey]
     # Its profile is Bob's Matrix profile, and follows it.
     assert _profile(relay_pool, bob.pubkey, client) == {"name": "Bob B", "display_name": "Bob B",
-                                                "about": "@bob:example.org is a Matrix user.", "nip05": "bob@example.org"}
+                                                "about": "@bob:example.org is a Matrix user, here through https://github.com/Haven-Organization/matrix-appservice-nostr", "nip05": "bob@example.org"}
     homeserver.profiles["@bob:example.org"] = {"displayname": "Robert"}
     run(client, sync_shadow_profiles, client.app)
     assert _profile(relay_pool, bob.pubkey, client)["name"] == "Robert"

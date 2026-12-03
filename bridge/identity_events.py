@@ -118,6 +118,10 @@ async def _image_entry(app: FastAPI, event: dict[str, Any] | None, previous: dic
     return {"event_id": event["event_id"], **entry} if entry is not None and event is not None else None
 
 
+# Where a shadow ID's bio points: what puts a Matrix user on Nostr.
+SHADOW_BIO_LINK = "https://github.com/Haven-Organization/matrix-appservice-nostr"
+
+
 async def mirrored_profile_source(app: FastAPI, nostr_id: NostrId, previous: dict[str, Any] | None) -> dict[str, Any]:
     """The ``matrix_profile`` v1 recipe for a shadow ID's kind 0: its
     owner's Matrix display name and avatar (``bridge.shadow_ids``). There's
@@ -134,7 +138,7 @@ async def mirrored_profile_source(app: FastAPI, nostr_id: NostrId, previous: dic
         "kind": "matrix_profile",
         "v": 1,
         "name": name if isinstance(name, str) and name.strip() else user,
-        "about": f"{user} is a Matrix user.",
+        "about": f"{user} is a Matrix user, here through {SHADOW_BIO_LINK}",
         "picture": (avatar or {}).get("url"),
         "nip05": handle(app, nostr_id),
         "avatar_image": avatar,
