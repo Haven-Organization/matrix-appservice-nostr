@@ -265,7 +265,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   let createIdentityView = false;
   let communityView = null;
   let adminSubTab = "access";
-  let settingsSubTab = "notifications";
+  let settingsSubTab = "general";
   let mobileMenuOpen = false;
 
   function clearOverlays() {
@@ -1460,8 +1460,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { renderSourcesCard(app); return; } // nothing else in it for someone browsing
     app.appendChild(pillTabs([
-      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
       { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
+      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
