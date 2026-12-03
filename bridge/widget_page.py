@@ -200,6 +200,8 @@ PAGE = Page(build_page(r"""<!doctype html>
     let data = {};
     try { data = await res.json(); } catch (e) {}
     if (!res.ok) throw new Error(errorMessage(data, res.status));
+    // Without a room, what the bot would have said there; after any "Done."
+    if (Array.isArray(data.messages)) setTimeout(() => toast(data.messages.join("\n\n"), true), 50);
     return data;
   }
 
@@ -827,7 +829,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   function renderOwnProfileTab(app) {
     if (!ctx.can_import && !(ctx.ids || []).some((i) => i.profile_room)) {
       renderNoProfile(app, {
-        onDefault: (e) => doAction("/widget/api/create", { name: "" }, e.currentTarget).then(() => { if (!ctx.can_import) toast("The bot's answer is in this room.", false); }),
+        onDefault: (e) => doAction("/widget/api/create", { name: "" }, e.currentTarget).then(() => { if (!ctx.can_import && roomId) toast("The bot's answer is in this room.", false); }),
         onCustom: openCreateIdentity,
       });
       if (ctx.profile.access === "eligible") renderKeysCards(app);
@@ -1075,7 +1077,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const nameInput = el("input", { type: "text", placeholder: "name of a new community" });
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Join or create" }),
-      el("div", { class: "sub", text: "Concord communities (Armada, Vector, …) are encrypted on Nostr, but stored readable on this homeserver once bridged. NIP-29 groups (Flotilla, Chachi, 0xchat, …) live on one relay. The bot answers in this room." }),
+      el("div", { class: "sub", text: "Concord communities (Armada, Vector, …) are encrypted on Nostr, but stored readable on this homeserver once bridged. NIP-29 groups (Flotilla, Chachi, 0xchat, …) live on one relay." + (roomId ? " The bot answers in this room." : "") }),
       el("div", { class: "row" }, [linkInput, primaryButton("Join", (e) => {
         if (!linkInput.value.trim()) return;
         doAction("/widget/api/communities/join", { link: linkInput.value.trim() }, e.target).then(() => { linkInput.value = ""; communitiesCache = null; render(); });

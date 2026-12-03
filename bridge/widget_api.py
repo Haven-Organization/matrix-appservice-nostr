@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from bridge.widget_answers import AnsweringRoute
 from bridge import ids
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
@@ -27,7 +28,7 @@ from bridge.widget import _admin, _body, _member, _own_id, _profile_fields, _htt
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=AnsweringRoute)
 
 _NO_STORE = {"Cache-Control": "no-store"}
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024

@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from bridge.homeserver_client import HomeserverError
 from bridge.users import bot_mxid
+from bridge.widget_answers import say
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,12 @@ async def notice(
     otherwise). ``message`` is the plain-text form; ``html_message`` adds a
     formatted one; ``extra`` adds content fields. Returns the event ID, or
     ``None`` if it couldn't be sent."""
+    async def notifications_room(user: str) -> str | None:
+        return (await app.state.repository.get_user_rooms(user)).notifications_room_id
+
+    room_id = await say(room_id, message, notifications_room) or ""
+    if not room_id:
+        return None
     content: dict[str, Any] = {"msgtype": msgtype, "body": message}
     if html_message is not None:
         content["format"] = "org.matrix.custom.html"

@@ -39,6 +39,7 @@ from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
 from bridge.users import bot_mxid
+from bridge.widget_answers import AnsweringRoute, asked_by, needs_room
 from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
 from bridge.widget_ui import font_response
@@ -79,7 +80,15 @@ async def require_grant(request: Request) -> None:
         raise HTTPException(403, "Your access to this bridge doesn't include that.")
 
 
-router = APIRouter(dependencies=[Depends(require_grant)])
+# About the room they are run in, or asked to be confirmed there.
+_ROOM_ACTIONS = frozenset(f"/widget/api/{name}" for name in ("backfill", "rename", "unlink", "delete_profile"))
+
+
+async def require_room(request: Request) -> None:
+    await needs_room(request, _ROOM_ACTIONS)
+
+
+router = APIRouter(dependencies=[Depends(require_grant), Depends(require_room)], route_class=AnsweringRoute)
 
 # A widget session lasts while it's used: each use (and an open widget's
 # ping every few minutes) pushes its end back, up to a day after the last.
@@ -179,11 +188,16 @@ def _session_user(request: Request) -> str:
     if user is None:
         raise HTTPException(401, "Session expired; reload the widget.")
     limit(request, user)
+    asked_by(user)
     return user
 
 
 async def _member(request: Request, room_id: str) -> str:
+    """The session's user, provided they are joined to ``room_id``, if
+    there is one: a widget opened on its own has none."""
     user = _session_user(request)
+    if not room_id:
+        return user
     try:
         member = await request.app.state.homeserver.get_room_state(
             room_id, "m.room.member", user, as_user_id=bot_mxid(request.app.state.config)
@@ -287,6 +301,8 @@ def _https(url: str | None) -> str | None:
 async def _room_kind(app, user: str, room_id: str, owned) -> dict[str, Any]:
     """What the room the widget is in is, for the Settings section's "This
     room" card."""
+    if not room_id:
+        return {"kind": "none"}
     from bridge import communities
 
     repository = app.state.repository

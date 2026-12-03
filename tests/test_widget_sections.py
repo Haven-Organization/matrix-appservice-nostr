@@ -408,3 +408,41 @@ def test_global_reads_the_relays_asked_for(client, homeserver, monkeypatch) -> N
     assert asked[1] == ["wss://b.example", "wss://a.example"]
     assert call("/widget/api/browse/feed?source=global&relays=https://not.a.relay").status_code == 400
 
+
+# -- opened on its own, without a room ---------------------------------------------------------------
+
+
+def test_without_a_room_the_answers_come_back(client, homeserver, relay_pool) -> None:
+    call = widget(client, homeserver, room="")
+    assert call("/widget/api/context").json()["can_import"] is False
+    made = call("/widget/api/create", {"name": ""}).json()
+    assert made["ok"] and any("q@example.org" in m for m in made["messages"])
+    assert not homeserver.sent_to("")
+    assert call("/widget/api/context").json()["can_import"] is True
+    for about_a_room in ("backfill", "rename", "unlink", "delete_profile", "communities/concord/channel"):
+        assert call(f"/widget/api/{about_a_room}", {}).status_code == 400, about_a_room
+
+
+def test_a_later_answer_goes_to_the_notifications_room(client, homeserver) -> None:
+    from bridge import widget_answers
+    from bridge.messages import notice
+
+    create = widget(client, homeserver, room="")
+    create("/widget/api/create", {"name": ""})
+    rooms = run(client, client.app.state.repository.get_user_rooms, "@q:example.org")
+
+    async def scenario():
+        answers = widget_answers._Answers()
+        answers.user, answers.answered = "@q:example.org", True
+        token = widget_answers._current.set(answers)
+        try:
+            await notice(client.app, "", "Imported 3 follows.")
+        finally:
+            widget_answers._current.reset(token)
+
+    client.portal.call(scenario)
+    assert rooms.notifications_room_id and any(
+        c.get("body") == "Imported 3 follows." for c in homeserver.sent_to(rooms.notifications_room_id))
+
+
+

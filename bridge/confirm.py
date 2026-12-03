@@ -77,6 +77,9 @@ async def ask(
     what will happen; the instruction to reply is added here unless the
     text already says it (``add_instruction``). ``extra``: more content
     fields (a thread, say)."""
+    if not room_id:  # the widget, opened on its own
+        await notice(app, room_id, "That has to be confirmed in a room: open the widget in one, or use the command.")
+        return None
     instruction = 'Reply "confirm" to THIS message to go ahead.'
     if add_instruction:
         plain = f"{plain}\n\n{instruction}"
