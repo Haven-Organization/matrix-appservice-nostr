@@ -39,6 +39,7 @@ from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
 from bridge.users import bot_mxid
+from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room
 from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
@@ -148,14 +149,23 @@ async def load_sessions(app: Any) -> None:
     _persist = persist
 
 
+# Sessions of users of other homeservers: short, and not kept through a
+# restart. Those without a grant here are outsiders.
+_foreign: set[str] = set()
+_outsiders: set[str] = set()
+_FOREIGN_TTL = 3600
+
+
 def _keep(digest: str, user: str, expires: float) -> None:
+    if digest in _foreign:
+        return
     _sessions[digest] = (user, expires)
     if _persist is not None and expires - _persisted.get(digest, 0) >= _PERSIST_EVERY:
         if _persist(digest, user, expires):
             _persisted[digest] = expires
 
 
-def _new_session(user: str) -> str:
+def _new_session(user: str, *, foreign: bool = False, outsider: bool = False) -> str:
     now = time.time()
     for digest, (_u, expires) in list(_sessions.items()):
         if expires < now:
@@ -163,15 +173,23 @@ def _new_session(user: str) -> str:
             _persisted.pop(digest, None)
             if _persist is not None:
                 _persist(digest, None, 0)
+    _foreign.intersection_update(_sessions)
+    _outsiders.intersection_update(_sessions)
+    if outsider and len(_outsiders) >= widget_outsiders.MAX_SESSIONS:
+        raise HTTPException(429, "Too many users of other homeservers are signed in right now. Try again later.")
     session_id = secrets.token_urlsafe(32)
+    if foreign:
+        digest = _hash(session_id)
+        _sessions[digest] = (user, now + _FOREIGN_TTL)
+        _foreign.add(digest)
+        if outsider:
+            _outsiders.add(digest)
+        return session_id
     _keep(_hash(session_id), user, now + _SESSION_TTL)
     return session_id
 
 
-def user_of_session(session_id: str) -> str | None:
-    """The Matrix user a widget session belongs to, if it's still valid
-    (and, being used, it lasts longer)."""
-    digest = _hash(session_id or "")
+def _entry_user(digest: str) -> str | None:
     entry = _sessions.get(digest)
     now = time.time()
     if entry is None or now > entry[1]:
@@ -180,16 +198,31 @@ def user_of_session(session_id: str) -> str | None:
     return entry[0]
 
 
+def user_of_session(session_id: str) -> str | None:
+    """The Matrix user a widget session belongs to, if it's still valid
+    (and, being used, it lasts longer). Not an outsider's, which is good
+    for little (``widget_outsiders``)."""
+    digest = _hash(session_id or "")
+    return None if digest in _outsiders else _entry_user(digest)
+
+
 def _session_user(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if not auth.lower().startswith("bearer "):
         raise HTTPException(401, "Missing session; reload the widget.")
-    user = user_of_session(auth[7:].strip())
+    digest = _hash(auth[7:].strip())
+    user = _entry_user(digest)
     if user is None:
         raise HTTPException(401, "Session expired; reload the widget.")
+    if digest in _outsiders:
+        widget_outsiders.check(request, user)
     limit(request, user)
     asked_by(user)
     return user
+
+
+def _is_outsider(request: Request) -> bool:
+    return _hash(request.headers.get("authorization", "")[7:].strip()) in _outsiders
 
 
 async def _member(request: Request, room_id: str) -> str:
@@ -259,12 +292,24 @@ async def session(request: Request) -> JSONResponse:
     token = body.get("access_token") if isinstance(body, dict) else None
     server = body.get("matrix_server_name") if isinstance(body, dict) else None
     config = request.app.state.config
-    if not isinstance(token, str) or not token or server != config.homeserver.server_name:
+    if not isinstance(token, str) or not token or not isinstance(server, str):
+        raise HTTPException(403, "Could not verify who you are.")
+    foreign = server != config.homeserver.server_name
+    outsider = False
+    if not foreign:
+        user = await request.app.state.homeserver.verify_openid_token(token)
+        if user is None or user.rsplit(":", 1)[-1] != config.homeserver.server_name:
+            raise HTTPException(403, "Could not verify who you are with the homeserver.")
+    elif config.bridge.widget_other_homeservers:
+        from bridge import shadow_ids
+
+        user = await widget_outsiders.verify(request, server, token)
+        granted = config.bridge.third_party_access and await shadow_ids.resolve_third_party_tier(request.app, user) is not None
+        outsider = not granted
+    else:
         raise HTTPException(403, f"This widget only works for accounts on {config.homeserver.server_name}.")
-    user = await request.app.state.homeserver.verify_openid_token(token)
-    if user is None or user.rsplit(":", 1)[-1] != config.homeserver.server_name:
-        raise HTTPException(403, "Could not verify who you are with the homeserver.")
-    return JSONResponse({"session_id": _new_session(user), "matrix_user_id": user})
+    session_id = _new_session(user, foreign=foreign, outsider=outsider)
+    return JSONResponse({"session_id": session_id, "matrix_user_id": user, "outsider": outsider})
 
 
 @router.get("/widget/api/ping")
@@ -351,10 +396,12 @@ async def _default_profile(app, user: str, owned) -> dict[str, Any]:
     name = shadow_ids.default_id_name(config, user)
     if len(owned) == 1 and not owned[0].profile_room_id:
         name = owned[0].name  # the shadow ID it would upgrade
-    try:
-        shown = (await app.state.homeserver.get_profile(user)).get("displayname")
-    except HomeserverError:
-        shown = None
+    shown = None
+    if access != "none":  # no asking other homeservers for those who only browse
+        try:
+            shown = (await app.state.homeserver.get_profile(user)).get("displayname")
+        except HomeserverError:
+            pass
     return {
         "access": access, "handle": f"{local}@{server}" if access == "none" else f"{name}@{config.bridge.domain}",
         "display_name": shown or local, "custom": access == "eligible",
@@ -412,7 +459,7 @@ async def context(request: Request, room_id: str) -> JSONResponse:
             "display_name": fields.get("name") or i.name,
             "avatar_url": _https(fields.get("picture")),
         })
-    admin = await is_admin(config, app.state.homeserver, user)
+    admin = not _is_outsider(request) and await is_admin(config, app.state.homeserver, user)
     return JSONResponse({
         "user": user, "domain": config.bridge.domain, "prefix": config.appservice.command_prefix,
         "ids": id_list, "room": await _room_kind(app, user, room_id, owned), "admin": admin, "is_admin": admin,

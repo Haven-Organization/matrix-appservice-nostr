@@ -152,6 +152,10 @@ PAGE = Page(build_page(r"""<!doctype html>
   // -- bridge API -----------------------------------------------------------
 
   let sessionId = null;
+  // Someone of another homeserver without a grant here: the bridge loads
+  // nothing for them, so only these are asked of it.
+  let outsider = false;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|direct_login\/)/;
 
   async function establishSession() {
     const creds = await getOpenIdToken();
@@ -159,7 +163,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       method: "POST",
       body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
     });
-    sessionId = session.session_id;
+    sessionId = session.session_id; outsider = !!session.outsider;
   }
 
   // One re-sign-in shared by every call that finds the session gone.
@@ -185,6 +189,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   async function api(path, opts, _isRetry) {
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
+    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load Nostr for users of other homeservers, and the widget can't do it by itself yet.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     let body;
@@ -808,7 +813,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
-      myAvatar = fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+      myAvatar = outsider ? Promise.resolve("") : fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
         .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
     }
     return myAvatar;
@@ -1815,7 +1820,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
       });
       if (myGeneration !== startGeneration) return;
-      sessionId = session.session_id;
+      sessionId = session.session_id; outsider = !!session.outsider;
       signIn.ok();
       if (refreshHome) refreshHome();
       await loadContext();

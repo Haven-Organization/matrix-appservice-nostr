@@ -226,3 +226,24 @@ def test_widget_actions_need_the_grant_their_command_needs(client, homeserver) -
     assert allowed("create") and allowed("dm")
     # Without a session it is for the route to refuse.
     assert client.post("/widget/api/follow", json={"room_id": "!dm:example.org"}).status_code == 401
+
+
+def test_the_widget_says_who_may_have_a_profile(client, homeserver) -> None:
+    from bridge.widget import _default_profile
+
+    app = client.app
+    homeserver.profiles[ALICE] = {"displayname": "Alice"}
+
+    def of(user):
+        return run(client, _default_profile, app, user, _ids(client, user))
+
+    async def grant(tier):
+        await app.state.repository.add_third_party_allow("mxid", ALICE, tier, granted_by=ADMIN, now="2026-01-01T00:00:00Z")
+
+    assert of("@bob:example.org")["access"] == "eligible" and of("@bob:example.org")["handle"] == "bob@example.org"
+    assert of(ALICE) == {"access": "none", "handle": "alice@other.org", "display_name": "alice", "custom": False}
+    client.portal.call(grant, "shadow")
+    assert of(ALICE)["access"] == "shadow" and of(ALICE)["handle"] == "alice_other.org@example.org"
+    client.portal.call(grant, "full")
+    assert of(ALICE)["access"] == "eligible" and of(ALICE)["custom"]
+
