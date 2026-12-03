@@ -56,19 +56,26 @@ def test_the_page_and_its_shell(client) -> None:
     assert "—" not in page  # house style: no em dashes
 
 
-def test_context_works_from_any_room_the_user_is_in(client, homeserver) -> None:
+def test_context_and_rooms_to_choose(client, homeserver) -> None:
     call = widget(client, homeserver, room="!anywhere:example.org")
     context = call("/widget/api/context")
     assert context.headers["cache-control"] == "no-store"
     data = context.json()
-    assert data["has_profile"] is False and data["room"] == {"kind": "other"} and data["is_admin"] is False
+    assert data["has_profile"] is False and "room" not in data and data["is_admin"] is False
     assert "wss://relay.one.example" in data["relays"]
     send(client, message("[create profile"))
     [q] = ids_of(client)
     data = call("/widget/api/context").json()
     assert data["ids"][0]["handle"] == "q@example.org" and data["ids"][0]["active"]
-    own = widget(client, homeserver, room=q.profile_room_id)("/widget/api/context").json()
-    assert own["room"]["kind"] == "profile" and own["room"]["mine"] and own["room"]["number"] == 1
+    assert call("/widget/api/rooms").json()["rooms"] == [{"room_id": q.profile_room_id, "name": "q@example.org", "kind": "Your profile"}]
+    in_own = widget(client, homeserver, room=q.profile_room_id)
+    own = in_own(f"/widget/api/room?room={q.profile_room_id}").json()
+    assert own["kind"] == "profile" and own["mine"] and own["number"] == 1 and own["room_id"] == q.profile_room_id
+    assert in_own(f"/widget/api/room?room=https://matrix.to/%23/{q.profile_room_id}").json() == own
+    assert call("/widget/api/room?room=!anywhere:example.org").json()["kind"] == "other"
+    assert call("/widget/api/room?room=!elsewhere:example.org").status_code == 403
+    assert call("/widget/api/room?room=nothing").status_code == 400
+    assert call("/widget/api/room?room=!a/../../x:example.org").status_code == 400
 
 
 # -- Home ---------------------------------------------------------------------------------
@@ -368,7 +375,7 @@ def test_room_and_community_actions_run_their_commands(client, homeserver, relay
     group = FakeGroup(relay_pool)
     assert call("/widget/api/communities/join", {"link": group.naddr()}).json()["ok"]
     assert [g["name"] for g in call("/widget/api/communities").json()["groups"]] == ["Pizza Lovers"]
-    # A community's owner makes the widget's room a channel, and invites someone.
+    # A community's owner makes a room they chose a channel, and invites someone.
     call("/widget/api/communities/create", {"name": "Bunker"})
     [community] = call("/widget/api/communities").json()["concord"]
     channel_room = "!channel:example.org"
@@ -377,8 +384,8 @@ def test_room_and_community_actions_run_their_commands(client, homeserver, relay
     [listed] = call("/widget/api/communities").json()["concord"]
     assert {c["name"]: c["room_id"] for c in listed["channels"]}["lounge"] == channel_room
     stranger = Stranger()
-    assert call("/widget/api/communities/concord/invite", {"community": community["id"], "who": nip19.npub_encode(stranger.pubkey)}).json()["ok"]
-    assert "Invited" in homeserver.sent_to("!dm:example.org")[-1]["body"]
+    invited = call("/widget/api/communities/concord/invite", {"community": community["id"], "who": nip19.npub_encode(stranger.pubkey)}).json()
+    assert invited["ok"] and "Invited" in invited["messages"][-1]
     # The Profile Room's actions answer in the room, as their commands do.
     in_profile = widget(client, homeserver, room=q.profile_room_id)
     assert in_profile("/widget/api/rename", {"id": "1", "new_name": "qq"}).json()["ok"]
@@ -421,6 +428,24 @@ def test_without_a_room_the_answers_come_back(client, homeserver, relay_pool) ->
     assert call("/widget/api/context").json()["can_import"] is True
     for about_a_room in ("backfill", "rename", "unlink", "delete_profile", "communities/concord/channel"):
         assert call(f"/widget/api/{about_a_room}", {}).status_code == 400, about_a_room
+
+
+def test_a_room_it_is_opened_in_makes_no_difference(client, homeserver, relay_pool) -> None:
+    made = widget(client, homeserver)("/widget/api/create", {"name": ""}).json()
+    assert any("q@example.org" in m for m in made["messages"]) and not homeserver.sent_to("!dm:example.org")
+
+
+def test_what_needs_confirming_is_asked_in_the_notifications_room(client, homeserver, relay_pool) -> None:
+    from bridge import confirm
+
+    async def ask():
+        return await confirm.ask(client.app, "", action="x", user="@q:example.org", args={}, plain="Really?", rich="Really?")
+
+    assert client.portal.call(ask) is None  # nowhere to ask
+    widget(client, homeserver)("/widget/api/create", {"name": ""})
+    rooms = run(client, client.app.state.repository.get_user_rooms, "@q:example.org")
+    assert client.portal.call(ask)
+    assert "Really?" in homeserver.sent_to(rooms.notifications_room_id)[-1]["body"]
 
 
 def test_a_later_answer_goes_to_the_notifications_room(client, homeserver) -> None:

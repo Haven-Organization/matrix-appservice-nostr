@@ -41,7 +41,6 @@ PAGE = Page(build_page(r"""<!doctype html>
   "use strict";
   const params = new URLSearchParams(location.search);
   const widgetId = params.get("widgetId") || "";
-  const roomId = params.get("matrix_room_id") || "";
   const theme = params.get("theme") || "";
   if (theme.indexOf("dark") !== -1) document.documentElement.setAttribute("data-theme", "dark");
   else if (theme.indexOf("light") !== -1) document.documentElement.setAttribute("data-theme", "light");
@@ -179,13 +178,6 @@ PAGE = Page(build_page(r"""<!doctype html>
     return sessionRefreshPromise;
   }
 
-  // Every call says which room the widget is in: the bridge checks the user
-  // is in it.
-  function withRoom(path) {
-    if (path === "/widget/api/session") return path;
-    return path + (path.indexOf("?") === -1 ? "?" : "&") + "room_id=" + encodeURIComponent(roomId);
-  }
-
   // Requests made before sign-in finishes wait for it, so the page can be
   // drawn meanwhile. Set by start().
   let signIn = null;
@@ -198,8 +190,8 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     let body;
     if (opts.raw) body = opts.raw;
-    else if (opts.body) body = JSON.stringify(path === "/widget/api/session" ? opts.body : Object.assign({ room_id: roomId }, opts.body));
-    const res = await fetch(withRoom(path), { method: opts.method || "GET", headers, body });
+    else if (opts.body) body = JSON.stringify(opts.body);
+    const res = await fetch(path, { method: opts.method || "GET", headers, body });
     if (res.status === 401 && !_isRetry && path !== "/widget/api/session") {
       try {
         await refreshSession();
@@ -209,7 +201,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     let data = {};
     try { data = await res.json(); } catch (e) {}
     if (!res.ok) throw new Error(errorMessage(data, res.status));
-    // Without a room, what the bot would have said there; after any "Done."
+    // What the bot says of it, after any "Done."
     if (Array.isArray(data.messages)) setTimeout(() => toast(data.messages.join("\n\n"), true), 50);
     return data;
   }
@@ -226,8 +218,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     return "Request failed (" + status + ")";
   }
 
-  // Runs an action, then reloads the context. Actions that are commands
-  // answer in the room too.
+  // Runs an action, then reloads the context.
   async function doAction(path, body, busyBtn) {
     if (busyBtn) busyBtn.disabled = true;
     try {
@@ -989,7 +980,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   function renderOwnProfileTab(app) {
     if (!ctx.can_import && !(ctx.ids || []).some((i) => i.profile_room)) {
       renderNoProfile(app, {
-        onDefault: (e) => doAction("/widget/api/create", { name: "" }, e.currentTarget).then(() => { if (!ctx.can_import && roomId) toast("The bot's answer is in this room.", false); }),
+        onDefault: (e) => doAction("/widget/api/create", { name: "" }, e.currentTarget),
         onCustom: openCreateIdentity,
       });
       if (ctx.profile.access === "eligible") renderKeysCards(app);
@@ -1216,7 +1207,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   function communityImage(id, which) {
     const key = id + " " + which;
     if (!communityImages[key]) {
-      const path = withRoom("/widget/api/communities/image?community=" + encodeURIComponent(id) + "&which=" + which);
+      const path = "/widget/api/communities/image?community=" + encodeURIComponent(id) + "&which=" + which;
       communityImages[key] = fetch(path, { headers: { "Authorization": "Bearer " + sessionId } })
         .then((res) => {
           if (res.ok) return res.blob().then((data) => URL.createObjectURL(data));
@@ -1237,7 +1228,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const nameInput = el("input", { type: "text", placeholder: "name of a new community" });
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Join or create" }),
-      el("div", { class: "sub", text: "Concord communities (Armada, Vector, …) are encrypted on Nostr, but stored readable on this homeserver once bridged. NIP-29 groups (Flotilla, Chachi, 0xchat, …) live on one relay." + (roomId ? " The bot answers in this room." : "") }),
+      el("div", { class: "sub", text: "Concord communities (Armada, Vector, …) are encrypted on Nostr, but stored readable on this homeserver once bridged. NIP-29 groups (Flotilla, Chachi, 0xchat, …) live on one relay." }),
       el("div", { class: "row" }, [linkInput, primaryButton("Join", (e) => {
         if (!linkInput.value.trim()) return;
         doAction("/widget/api/communities/join", { link: linkInput.value.trim() }, e.target).then(() => { linkInput.value = ""; communitiesCache = null; render(); });
@@ -1333,10 +1324,14 @@ PAGE = Page(build_page(r"""<!doctype html>
         const channelName = el("input", { type: "text", placeholder: "channel name" });
         page.appendChild(el("div", { class: "section" }, [
           el("h2", { text: "Add a channel" }),
-          el("div", { class: "sub", text: "Makes the room this widget is in a channel of " + c.name + ". It keeps its name, avatar and members." }),
-          el("div", { class: "row" }, [channelName, primaryButton("Make this room a channel", (e) => {
-            if (!channelName.value.trim()) return;
-            doAction("/widget/api/communities/concord/channel", { community: c.id, name: channelName.value.trim() }, e.target).then(() => render());
+          el("div", { class: "sub", text: "Makes a room you choose a channel of " + c.name + ". It keeps its name, avatar and members." }),
+          el("div", { class: "row" }, [channelName, primaryButton("Choose a room", (e) => {
+            const name = channelName.value.trim();
+            if (!name) { toast("Give the channel a name first.", false); return; }
+            const button = e.target;
+            rooms.pick("Make a room a channel", "The room becomes the channel #" + name + " of " + c.name + ": what is said in it is published there. You have to be able to change its settings.").then((room) => {
+              if (room) doAction("/widget/api/communities/concord/channel", { community: c.id, name: name, room_id: room.room_id }, button).then(() => render());
+            });
           })]),
         ]));
       }
@@ -1505,78 +1500,50 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderGeneralSettings(app) {
-    renderThisRoomSection(app);
     renderSourcesCard(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
+    renderRoomsCard(app);
     renderDmFiltersCard(app);
   }
 
-  // What can be done about the room the widget is in.
-  function renderThisRoomSection(app) {
-    const r = ctx.room;
-    const kind = r.kind;
-    if (kind === "profile") {
-      const card = el("div", { class: "section" }, [el("h2", { text: "This room: " + (r.mine ? "your Profile Room" : "a Profile Room") })]);
-      if (r.mine) {
+  // What is about a room, in one the user chooses: everything else is the
+  // same wherever the widget is opened.
+  const rooms = roomChooser({ api: api, reload: () => loadContext(), render: () => render() });
+
+  function renderRoomsCard(app) {
+    app.appendChild(rooms.card("Bring in older posts, or rename, unlink or delete an identity from its Profile Room. The bot asks and answers in the room.", (r, card) => {
+      const row = (buttons) => card.appendChild(el("div", { class: "row" }, buttons));
+      const note = (text) => card.appendChild(el("div", { class: "sub", text: text }));
+      const act = (path, body) => (btn) => rooms.action(path, body && body(), btn);
+      if (r.kind === "profile" && r.mine) {
         const newName = el("input", { type: "text", placeholder: "new name for " + r.id });
-        card.appendChild(el("div", { class: "sub", text: "Its name, topic and avatar are the Nostr profile of " + r.id + "@" + ctx.domain + "." }));
-        card.appendChild(el("div", { class: "row" }, [newName, plainButton("Rename", withConfirm(
-          "Rename this identity? The bot asks you to confirm in the room; the old name keeps working for a while.",
-          (btn) => doAction("/widget/api/rename", { id: String(r.number), new_name: newName.value.trim() }, btn)))]));
-        card.appendChild(el("div", { class: "row" }, [
-          dangerButton("Unlink this room", withConfirm(
-            "Detach this room from your identity? The bot asks you to confirm in the room.",
-            (btn) => doAction("/widget/api/unlink", { id: String(r.number) }, btn))),
-          dangerButton("Delete identity", withConfirm(
-            "Delete this Nostr identity? The bot asks you to confirm in the room.",
-            (btn) => doAction("/widget/api/delete_profile", { id: String(r.number) }, btn))),
-        ]));
+        const id = () => ({ id: String(r.number) });
+        note("Its name, topic and avatar are the Nostr profile of " + r.id + "@" + ctx.domain + ".");
+        row([newName, plainButton("Rename", withConfirm("Rename this identity? The bot asks you to confirm in the room; the old name keeps working for a while.",
+          act("/widget/api/rename", () => ({ id: String(r.number), new_name: newName.value.trim() }))))]);
+        row([
+          dangerButton("Unlink room", withConfirm("Detach this room from your identity? The bot asks you to confirm in the room.", act("/widget/api/unlink", id))),
+          dangerButton("Delete identity", withConfirm("Delete this Nostr identity? The bot asks you to confirm in the room.", act("/widget/api/delete_profile", id))),
+        ]);
+      } else if (r.kind === "profile") {
+        note("Somebody else's Profile Room.");
+      } else if (r.kind === "remote") {
+        const count = el("input", { type: "number", min: "1", max: "100", value: String(ctx.backfill_default || 20) });
+        note(r.following.length ? "Followed by your " + r.following.join(", ") + "." : "Not followed by your identities.");
+        row([plainButton("View full profile", () => openAccountProfile(r.pubkey))]);
+        row([count, plainButton("Bring in older posts", (e) => rooms.action("/widget/api/backfill", { count: count.value }, e.target))]);
+      } else if (r.kind === "dm") {
+        note("A direct message.");
+        row([plainButton("View their profile", () => openAccountProfile(r.pubkey))]);
+      } else if (r.kind === "community" || r.kind === "group") {
+        note(r.kind === "community" ? "A channel of a Concord community: see Communities." : "A NIP-29 group: see Communities.");
+      } else if (r.kind === "notifications" || r.kind === "space") {
+        note(r.kind === "notifications" ? "Where the bridge tells you about mentions, replies, DM requests and more." : "Where your Nostr rooms are gathered.");
+      } else {
+        note("The bridge has nothing to do with this room.");
       }
-      app.appendChild(card);
-    } else if (kind === "remote") {
-      const following = r.following.length > 0;
-      const blocked = r.blocked.length > 0;
-      const countInput = el("input", { type: "number", min: "1", max: "100", value: String(ctx.backfill_default || 20) });
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "This room: " + (r.name || r.nip05 || "a Nostr account") }),
-        el("div", { class: "sub", text: following ? "Followed by your " + r.following.join(", ") + "." : "Not followed by your identities." }),
-        el("div", { class: "row" }, [
-          plainButton("View full profile", () => openAccountProfile(r.pubkey)),
-          following
-            ? dangerButton("Unfollow", (e) => doAction("/widget/api/unfollow", { account: r.npub }, e.target))
-            : primaryButton("Follow", (e) => doAction("/widget/api/follow", { account: r.npub }, e.target)),
-          plainButton("DM", (e) => doAction("/widget/api/dm", { account: r.npub }, e.target)),
-          blocked
-            ? plainButton("Unblock", (e) => doAction("/widget/api/block", { account: r.npub, block: false }, e.target))
-            : dangerButton("Block", withConfirm("Block this account?", (btn) => doAction("/widget/api/block", { account: r.npub, block: true }, btn))),
-        ]),
-        el("div", { class: "row" }, [countInput, plainButton("Bring in older posts", (e) =>
-          doAction("/widget/api/backfill", { count: countInput.value }, e.target))]),
-      ]));
-    } else if (kind === "dm") {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "This room: Direct message" }),
-        el("div", { class: "row" }, [
-          plainButton("View their profile", () => openAccountProfile(r.pubkey)),
-          dangerButton("Block", withConfirm("Block this account?", (btn) => doAction("/widget/api/block", { account: r.npub, block: true }, btn))),
-        ]),
-      ]));
-    } else if (kind === "community" || kind === "group") {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "This room: " + (kind === "community" ? "a Concord community" : "a NIP-29 group") }),
-        el("div", { class: "sub", text: r.name }),
-        el("div", { class: "row" }, [
-          kind === "community" ? plainButton("Manage", () => { clearOverlays(); communityView = { id: r.community_id }; render(); }) : null,
-          dangerButton("Leave", withConfirm("Leave " + r.name + "?", (btn) => leaveCommunity(r.type, r.community_id, btn).then(() => loadContext()))),
-        ]),
-      ]));
-    } else if (kind === "notifications" || kind === "space") {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "This room: " + (kind === "notifications" ? "Notifications" : "your Nostr space") }),
-        el("div", { class: "sub", text: kind === "notifications" ? "Where the bridge tells you about mentions, replies, DM requests and more." : "Where your Nostr rooms are gathered." }),
-      ]));
-    }
+    }));
   }
 
   // -- Admin ------------------------------------------------------------------------

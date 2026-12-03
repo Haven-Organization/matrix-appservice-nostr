@@ -3,11 +3,11 @@ browsing and importing (Home), editing profiles (Profile), communities,
 room recovery and DM filters (Settings), and the Admin section's
 identities, rooms, backstage space, bans and settings.
 
-Every call needs a widget session and membership of the room the widget
-is in (``room_id``, as a query parameter or in the body); admin calls also
-need a bridge admin, checked on every request. Reads answer with
-``Cache-Control: no-store``. Actions that have a command run its handler,
-which answers in the room as the command would.
+Every call needs a widget session, and what is about a room membership of
+it (``room_id`` in the body, which the user chose); admin calls also need a
+bridge admin, checked on every request. Reads answer with ``Cache-Control:
+no-store``. Actions that have a command run its handler, whose answers go
+back with the response.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
 from bridge.user_settings import get_setting
 from bridge.users import bot_mxid
-from bridge.widget import _admin, _body, _member, _own_id, _profile_fields, _https
+from bridge.widget import _admin, _body, _own_id, _profile_fields, _https, _room, _session_user
 
 logger = logging.getLogger(__name__)
 
@@ -77,11 +77,11 @@ def _pubkey(value: str) -> str:
 
 
 @router.get("/widget/api/browse/feed")
-async def browse_feed(request: Request, room_id: str, source: str = "global", relay: str = "",
+async def browse_feed(request: Request, source: str = "global", relay: str = "",
                       relays: str = "", until: str | None = None) -> JSONResponse:
     from bridge import widget_browse
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     if source not in ("following", "global", "relay"):
         raise HTTPException(400, "source must be following, global or relay.")
     active = await ids.active_id(request.app, user)
@@ -94,10 +94,10 @@ async def browse_feed(request: Request, room_id: str, source: str = "global", re
 
 
 @router.get("/widget/api/browse/thread")
-async def browse_thread(request: Request, room_id: str, ref: str) -> JSONResponse:
+async def browse_thread(request: Request, ref: str) -> JSONResponse:
     from bridge import widget_browse
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     try:
         data = await widget_browse.thread(request.app, ref, active=await ids.active_id(request.app, user))
     except widget_browse.BrowseProblem as exc:
@@ -106,27 +106,27 @@ async def browse_thread(request: Request, room_id: str, ref: str) -> JSONRespons
 
 
 @router.get("/widget/api/browse/account")
-async def browse_account(request: Request, room_id: str, pubkey: str) -> JSONResponse:
+async def browse_account(request: Request, pubkey: str) -> JSONResponse:
     from bridge import widget_browse
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     return _json(await widget_browse.account(request.app, _pubkey(pubkey), active=await ids.active_id(request.app, user)))
 
 
 @router.get("/widget/api/browse/account/posts")
-async def browse_account_posts(request: Request, room_id: str, pubkey: str, until: str | None = None) -> JSONResponse:
+async def browse_account_posts(request: Request, pubkey: str, until: str | None = None) -> JSONResponse:
     from bridge import widget_browse
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     return _json(await widget_browse.account_posts(request.app, _pubkey(pubkey), _until(until),
                                                    active=await ids.active_id(request.app, user)))
 
 
 @router.get("/widget/api/browse/search")
-async def browse_search(request: Request, room_id: str, q: str = "") -> JSONResponse:
+async def browse_search(request: Request, q: str = "") -> JSONResponse:
     from bridge import widget_browse
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     return _json(await widget_browse.search(request.app, q[:300], active=await ids.active_id(request.app, user)))
 
 
@@ -138,7 +138,7 @@ async def known_posts(request: Request) -> JSONResponse:
     """Which of the posts ``uris`` (event IDs) are in Matrix, and where:
     asked by the page for those it loaded from relays itself."""
     body = await _body(request)
-    await _member(request, body["room_id"])
+    _session_user(request)
     uris = body.get("uris")
     if not isinstance(uris, list) or len(uris) > _MAX_KNOWN or not all(isinstance(u, str) for u in uris):
         raise HTTPException(400, "uris must be a list of posts.")
@@ -151,11 +151,11 @@ async def known_posts(request: Request) -> JSONResponse:
 
 
 @router.get("/widget/api/known/account")
-async def known_account(request: Request, room_id: str, pubkey: str) -> JSONResponse:
+async def known_account(request: Request, pubkey: str) -> JSONResponse:
     """How the user relates to an account the page loaded itself."""
     from bridge import widget_browse
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     active = await ids.active_id(request.app, user)
     return _json(await widget_browse.known_account(request.app, _pubkey(pubkey), active))
 
@@ -170,7 +170,7 @@ async def import_post(request: Request) -> JSONResponse:
     from bridge.messages import invite_to_room
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     if not await may_import(request.app, user):
         raise HTTPException(403, import_needs_profile(request.app))
     reference = body.get("reference")
@@ -194,10 +194,10 @@ async def import_post(request: Request) -> JSONResponse:
 
 
 @router.get("/widget/api/profile")
-async def own_profile(request: Request, room_id: str, id: str = "") -> JSONResponse:
+async def own_profile(request: Request, id: str = "") -> JSONResponse:
     from bridge.identity_events import PROFILE_EXTRA_STATE_TYPE
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     app = request.app
     repository = app.state.repository
     config = app.state.config
@@ -231,11 +231,11 @@ async def own_profile(request: Request, room_id: str, id: str = "") -> JSONRespo
 
 
 @router.get("/widget/api/general_settings")
-async def general_settings(request: Request, room_id: str) -> JSONResponse:
+async def general_settings(request: Request) -> JSONResponse:
     """The Settings > General tab's preferences, as the Notifications tab's."""
     from bridge.user_settings import GENERAL_KEYS
 
-    return await _preferences(request, room_id, GENERAL_KEYS)
+    return await _preferences(request, GENERAL_KEYS)
 
 
 @router.post("/widget/api/general_settings")
@@ -246,18 +246,18 @@ async def set_general_setting(request: Request) -> JSONResponse:
 
 
 @router.get("/widget/api/notification_settings")
-async def notification_settings(request: Request, room_id: str) -> JSONResponse:
+async def notification_settings(request: Request) -> JSONResponse:
     """The Settings > Notifications tab: each notification preference
     (``bridge.user_settings``) with its label, description and value."""
     from bridge.user_settings import NOTIFICATION_KEYS
 
-    return await _preferences(request, room_id, NOTIFICATION_KEYS)
+    return await _preferences(request, NOTIFICATION_KEYS)
 
 
-async def _preferences(request: Request, room_id: str, keys: tuple[str, ...]) -> JSONResponse:
+async def _preferences(request: Request, keys: tuple[str, ...]) -> JSONResponse:
     from bridge.user_settings import SETTINGS
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     repository = request.app.state.repository
     return _json({"has_identity": True, "settings": [
         {"key": key, "label": SETTINGS[key].label, "description": SETTINGS[key].description,
@@ -279,7 +279,7 @@ async def _set_preference(request: Request, keys: tuple[str, ...]) -> JSONRespon
     from bridge.user_settings import set_setting
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     key = body.get("key")
     if key not in keys:
         raise HTTPException(400, "Unknown setting")
@@ -304,7 +304,7 @@ async def update_profile(request: Request) -> JSONResponse:
     from bridge.identity_events import PROFILE_EXTRA_STATE_TYPE
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     app = request.app
     nostr_id = await _chosen_id(request, user, body.get("id"))
     if not nostr_id.profile_room_id:
@@ -343,11 +343,11 @@ async def update_profile(request: Request) -> JSONResponse:
 
 
 @router.post("/widget/api/profile/image")
-async def profile_image(request: Request, room_id: str, which: str, id: str = "") -> JSONResponse:
+async def profile_image(request: Request, which: str, id: str = "") -> JSONResponse:
     """A new avatar or banner for an ID, sent as the request body."""
     from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     app = request.app
     if which not in ("avatar", "banner"):
         raise HTTPException(400, "which must be avatar or banner.")
@@ -374,10 +374,10 @@ async def profile_image(request: Request, room_id: str, which: str, id: str = ""
 
 
 @router.get("/widget/api/following")
-async def following(request: Request, room_id: str, id: str = "") -> JSONResponse:
+async def following(request: Request, id: str = "") -> JSONResponse:
     """Who an ID follows (the Active one by default), with what's known of
     each: names and avatars from the accounts' Matrix ghosts."""
-    user = await _member(request, room_id)
+    user = _session_user(request)
     app = request.app
     repository = app.state.repository
     nostr_id = await _chosen_id(request, user, id)
@@ -411,14 +411,14 @@ async def import_follows(request: Request) -> JSONResponse:
     from bridge.tasks import run_in_background
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     app = request.app
     nostr_id = await _chosen_id(request, user, body.get("id"))
     handle = f"{nostr_id.name}@{app.state.config.bridge.domain}"
 
     async def bring_in() -> None:
         summary = await keys.import_history(app, nostr_id, follows=True, posts=0)
-        await notice(app, body["room_id"], f"{handle}: {summary}.")
+        await notice(app, "", f"{handle}: {summary}.")
 
     run_in_background(app, bring_in(), name=f"import follows {nostr_id.id}")
     return JSONResponse({"ok": True, "message": f"Bringing in who {handle} follows; a summary will follow in the room."})
@@ -429,11 +429,11 @@ async def rename(request: Request) -> JSONResponse:
     from bridge.commands import _handle_rename
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user, room_id = await _room(request, body)
     new_name = str(body.get("new_name") or "").strip()
     if not new_name or " " in new_name:
         raise HTTPException(400, "Give the new name, without spaces.")
-    await _handle_rename(request.app, body["room_id"], user, f"{body.get('id', '')} {new_name}")
+    await _handle_rename(request.app, room_id, user, f"{body.get('id', '')} {new_name}")
     return JSONResponse({"ok": True})
 
 
@@ -442,8 +442,8 @@ async def unlink(request: Request) -> JSONResponse:
     from bridge.room_links import handle_unlink
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
-    await handle_unlink(request.app, body["room_id"], user, str(body.get("id") or ""))
+    user, room_id = await _room(request, body)
+    await handle_unlink(request.app, room_id, user, str(body.get("id") or ""))
     return JSONResponse({"ok": True})
 
 
@@ -453,8 +453,8 @@ async def delete_profile(request: Request) -> JSONResponse:
     from bridge.id_deletion import handle_delete
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
-    await handle_delete(request.app, body["room_id"], user, f"profile {body.get('id') or ''}".strip())
+    user, room_id = await _room(request, body)
+    await handle_delete(request.app, room_id, user, f"profile {body.get('id') or ''}".strip())
     return JSONResponse({"ok": True})
 
 
@@ -477,10 +477,10 @@ async def _recovery_room(app, user: str, kind: str) -> str | None:
 
 
 @router.get("/widget/api/recovery_rooms")
-async def recovery_rooms(request: Request, room_id: str) -> JSONResponse:
+async def recovery_rooms(request: Request) -> JSONResponse:
     """The Active ID's Profile Room, the notifications room and the space:
     whether each exists, and whether the user is in it right now."""
-    user = await _member(request, room_id)
+    user = _session_user(request)
     app = request.app
     bot = bot_mxid(app.state.config)
     out = {}
@@ -501,7 +501,7 @@ async def recovery_rooms(request: Request, room_id: str) -> JSONResponse:
 async def rejoin_room(request: Request) -> JSONResponse:
     """Invite the user (only ever the caller) back into one of those rooms."""
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     app = request.app
     room = await _recovery_room(app, user, str(body.get("kind") or ""))
     if room is None:
@@ -514,10 +514,10 @@ async def rejoin_room(request: Request) -> JSONResponse:
 
 
 @router.get("/widget/api/dm_filters")
-async def get_dm_filters(request: Request, room_id: str) -> JSONResponse:
+async def get_dm_filters(request: Request) -> JSONResponse:
     from bridge import dm_filters
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     settings = await dm_filters.load(request.app, user)
     return _json({"keywords": list(settings.keywords), "languages": list(settings.languages),
                   "require_name": settings.require_name, "domains": list(settings.domains),
@@ -532,7 +532,7 @@ async def set_dm_filters(request: Request) -> JSONResponse:
     from bridge import dm_filters
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     current = await dm_filters.load(request.app, user)
 
     def strings(key: str) -> list[str]:
@@ -563,18 +563,18 @@ async def set_dm_filters(request: Request) -> JSONResponse:
 
 
 @router.get("/widget/api/communities")
-async def communities_list(request: Request, room_id: str) -> JSONResponse:
+async def communities_list(request: Request) -> JSONResponse:
     from bridge import communities
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     return _json(await communities.list_for(request.app, user))
 
 
 @router.get("/widget/api/communities/image")
-async def communities_image(request: Request, room_id: str, community: str, which: str) -> Response:
+async def communities_image(request: Request, community: str, which: str) -> Response:
     from bridge import communities
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     try:
         media = await communities.community_image(request.app, user, community, which)
     except HomeserverError:
@@ -588,19 +588,19 @@ async def communities_image(request: Request, room_id: str, community: str, whic
 @router.post("/widget/api/communities/join")
 async def communities_join(request: Request) -> JSONResponse:
     """As "[join": a Concord invite link (or a Direct Invite's community
-    name), or a NIP-29 group reference. Answers in the room."""
+    name), or a NIP-29 group reference."""
     from bridge import concord, groups
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     link = str(body.get("link") or "").strip()
     if not link:
         raise HTTPException(400, "Paste an invite link or a group reference.")
     reference = groups.parse_reference(link)
     if reference is not None:
-        await groups.handle_join(request.app, body["room_id"], user, reference)
+        await groups.handle_join(request.app, "", user, reference)
     else:
-        await concord.handle_join(request.app, body["room_id"], user, link)
+        await concord.handle_join(request.app, "", user, link)
     return JSONResponse({"ok": True})
 
 
@@ -609,11 +609,11 @@ async def communities_create(request: Request) -> JSONResponse:
     from bridge.concord_owner import create
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     name = str(body.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "Give the community a name.")
-    await create(request.app, body["room_id"], user, name)
+    await create(request.app, "", user, name)
     return JSONResponse({"ok": True})
 
 
@@ -624,7 +624,7 @@ async def communities_leave(request: Request) -> JSONResponse:
     from bridge import communities, concord
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     target_id = str(body.get("id") or "")
     found = await communities.find(request.app, user, target_id) if target_id else None
     if found is None or found[0] != body.get("type"):
@@ -636,13 +636,14 @@ async def communities_leave(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "message": message})
 
 
-async def _owner_action(request: Request, action, argument_key: str) -> JSONResponse:
+async def _owner_action(request: Request, action, argument_key: str, *, in_room: bool = False) -> JSONResponse:
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    # A channel is made of a room, which the user chose.
+    user, room_id = await _room(request, body) if in_room else (_session_user(request), "")
     community_id = str(body.get("community") or "")
     if not community_id:
         raise HTTPException(400, "Which community?")
-    await action(request.app, body["room_id"], user, str(body.get(argument_key) or "").strip(), community_id=community_id)
+    await action(request.app, room_id, user, str(body.get(argument_key) or "").strip(), community_id=community_id)
     return JSONResponse({"ok": True})
 
 
@@ -662,11 +663,11 @@ async def concord_revoke(request: Request) -> JSONResponse:
 
 @router.post("/widget/api/communities/concord/channel")
 async def concord_channel(request: Request) -> JSONResponse:
-    """Make the room the widget is in a channel of the community, as
+    """Make a room the user chose a channel of the community, as
     "[concord channel" run there does."""
     from bridge.concord_owner import add_channel
 
-    return await _owner_action(request, add_channel, "name")
+    return await _owner_action(request, add_channel, "name", in_room=True)
 
 
 @router.post("/widget/api/communities/concord/invite")
@@ -680,11 +681,11 @@ async def concord_invite(request: Request) -> JSONResponse:
 
 
 @router.get("/widget/api/admin/identities")
-async def admin_identities(request: Request, room_id: str) -> JSONResponse:
+async def admin_identities(request: Request) -> JSONResponse:
     """Every Nostr ID on this bridge. Never includes key material."""
     from bridge.shadow_ids import effective_tier
 
-    await _admin(request, room_id)
+    await _admin(request)
     app = request.app
     domain = app.state.config.bridge.domain
     out = []
@@ -700,11 +701,11 @@ async def admin_identities(request: Request, room_id: str) -> JSONResponse:
 
 
 @router.get("/widget/api/admin/rooms")
-async def admin_rooms(request: Request, room_id: str) -> JSONResponse:
+async def admin_rooms(request: Request) -> JSONResponse:
     """Every Matrix room the bridge keeps for something on Nostr."""
     from bridge import concord, groups
 
-    await _admin(request, room_id)
+    await _admin(request)
     app = request.app
     repository = app.state.repository
     domain = app.state.config.bridge.domain
@@ -745,12 +746,12 @@ async def admin_rooms(request: Request, room_id: str) -> JSONResponse:
 
 
 @router.get("/widget/api/admin/backstage_space")
-async def admin_backstage_space(request: Request, room_id: str) -> JSONResponse:
+async def admin_backstage_space(request: Request) -> JSONResponse:
     """The backstage space (``bridge.backstage_space``): made on first look
     while the feature is on."""
     from bridge.backstage_space import _STATE_KEY, ensure_backstage_space
 
-    await _admin(request, room_id)
+    await _admin(request)
     app = request.app
     enabled = app.state.config.bridge.backstage_space_enabled
     space = await ensure_backstage_space(app) if enabled else await app.state.repository.get_state(_STATE_KEY)
@@ -763,8 +764,7 @@ async def admin_backstage_space_invite(request: Request) -> JSONResponse:
     being in it lets one join every room that trusts it."""
     from bridge.backstage_space import _STATE_KEY, ensure_backstage_space
 
-    body = await _body(request)
-    user = await _admin(request, body["room_id"])
+    user = await _admin(request)
     app = request.app
     if app.state.config.bridge.backstage_space_enabled:
         space = await ensure_backstage_space(app)
@@ -780,8 +780,8 @@ async def admin_backstage_space_invite(request: Request) -> JSONResponse:
 
 
 @router.get("/widget/api/admin/bans")
-async def admin_bans(request: Request, room_id: str) -> JSONResponse:
-    await _admin(request, room_id)
+async def admin_bans(request: Request) -> JSONResponse:
+    await _admin(request)
     guard = getattr(request.app.state, "spam", None)
     bans = await guard.list_bans() if guard is not None else []
     return _json({"bans": [{"kind": b.kind, "key": b.key, "npub": nip19.npub_encode(b.key) if b.kind == "pubkey" else None,
@@ -815,7 +815,7 @@ async def admin_ban(request: Request) -> JSONResponse:
     from datetime import timedelta
 
     body = await _body(request)
-    user = await _admin(request, body["room_id"])
+    user = await _admin(request)
     kind, key = _ban_target(body)
     duration = str(body.get("duration") or "7d")
     if duration not in _BAN_DURATIONS:
@@ -829,7 +829,7 @@ async def admin_ban(request: Request) -> JSONResponse:
 @router.post("/widget/api/admin/unban")
 async def admin_unban(request: Request) -> JSONResponse:
     body = await _body(request)
-    await _admin(request, body["room_id"])
+    await _admin(request)
     kind, key = _ban_target(body)
     await request.app.state.spam.unban(kind, key)
     return JSONResponse({"ok": True})
@@ -840,12 +840,12 @@ def _overrides_off() -> HTTPException:
 
 
 @router.get("/widget/api/admin/settings")
-async def admin_settings(request: Request, room_id: str) -> JSONResponse:
+async def admin_settings(request: Request) -> JSONResponse:
     """Every setting, editable or not, so the page documents them all. A
     secret's value is never sent."""
     from bridge.bridge_settings import known_settings, stored_overrides, value_of
 
-    await _admin(request, room_id)
+    await _admin(request)
     app = request.app
     enabled = app.state.base_config.bridge.allow_db_setting_overrides
     stored = await stored_overrides(app.state.repository) if enabled else {}
@@ -868,7 +868,7 @@ async def admin_set_setting(request: Request, key: str) -> JSONResponse:
     from bridge.bridge_settings import SettingError, apply_override, definition_of, refresh, value_of
 
     body = await _body(request)
-    user = await _admin(request, body["room_id"])
+    user = await _admin(request)
     app = request.app
     if not app.state.base_config.bridge.allow_db_setting_overrides:
         raise _overrides_off()
@@ -888,8 +888,7 @@ async def admin_set_setting(request: Request, key: str) -> JSONResponse:
 async def admin_reset_setting(request: Request, key: str) -> JSONResponse:
     from bridge.bridge_settings import SettingError, clear_override, definition_of, refresh, value_of
 
-    body = await _body(request)
-    user = await _admin(request, body["room_id"])
+    user = await _admin(request)
     app = request.app
     if not app.state.base_config.bridge.allow_db_setting_overrides:
         raise _overrides_off()

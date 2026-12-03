@@ -15,11 +15,10 @@ sibling bridges' widgets (the page itself is ``bridge.widget_page``):
 
 Nothing the page's URL says is trusted. The page asks its client for a
 Matrix OpenID token, which the homeserver itself vouches for, and trades
-it for a session. Every call needs that session and works only for
-someone joined to the room the widget is in (any room: Home, Profile,
-Communities and Admin aren't about the room). Actions run the same
-handlers as the commands, which answer in the room as usual. Admin calls
-check admin status on every request.
+it for a session, which every call needs. The page is the same wherever
+it is opened; what is about a room asks the user to choose one, which they
+have to be joined to. Actions run the same handlers as the commands, whose
+answers the page shows. Admin calls check admin status on every request.
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
 from bridge.users import bot_mxid
 from bridge import widget_outsiders
-from bridge.widget_answers import AnsweringRoute, asked_by, needs_room
+from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
 from bridge.widget_ui import font_response
@@ -81,8 +80,8 @@ async def require_grant(request: Request) -> None:
         raise HTTPException(403, "Your access to this bridge doesn't include that.")
 
 
-# About the room they are run in, or asked to be confirmed there.
-_ROOM_ACTIONS = frozenset(f"/widget/api/{name}" for name in ("backfill", "rename", "unlink", "delete_profile"))
+# About the room they name, which the user chose, or asked to be confirmed there.
+_ROOM_ACTIONS = frozenset(f"/widget/api/{name}" for name in ("backfill", "rename", "unlink", "delete_profile", "communities/concord/channel"))
 
 
 async def require_room(request: Request) -> None:
@@ -226,11 +225,11 @@ def _is_outsider(request: Request) -> bool:
 
 
 async def _member(request: Request, room_id: str) -> str:
-    """The session's user, provided they are joined to ``room_id``, if
-    there is one: a widget opened on its own has none."""
+    """The session's user, provided they are joined to ``room_id``, the
+    room they chose."""
     user = _session_user(request)
-    if not room_id:
-        return user
+    if room_in(room_id) != room_id:
+        raise HTTPException(400, "That isn't a room.")
     try:
         member = await request.app.state.homeserver.get_room_state(
             room_id, "m.room.member", user, as_user_id=bot_mxid(request.app.state.config)
@@ -238,7 +237,7 @@ async def _member(request: Request, room_id: str) -> str:
     except HomeserverError:
         member = None
     if (member or {}).get("membership") != "join":
-        raise HTTPException(403, "You need to be in this room to use the widget here.")
+        raise HTTPException(403, f"You and {bot_mxid(request.app.state.config)} both need to be in that room.")
     return user
 
 
@@ -247,8 +246,8 @@ async def _body(request: Request) -> dict[str, Any]:
         body = await request.json()
     except ValueError:
         body = None
-    if not isinstance(body, dict) or not isinstance(body.get("room_id"), str):
-        raise HTTPException(400, "room_id is required")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "That isn't a request.")
     return body
 
 
@@ -344,10 +343,7 @@ def _https(url: str | None) -> str | None:
 
 
 async def _room_kind(app, user: str, room_id: str, owned) -> dict[str, Any]:
-    """What the room the widget is in is, for the Settings section's "This
-    room" card."""
-    if not room_id:
-        return {"kind": "none"}
+    """What a room is to the bridge, for the actions there are for it."""
     from bridge import communities
 
     repository = app.state.repository
@@ -430,11 +426,11 @@ async def my_avatar(request: Request) -> Response:
 
 
 @router.get("/widget/api/context")
-async def context(request: Request, room_id: str) -> JSONResponse:
+async def context(request: Request) -> JSONResponse:
     from bridge.importing import may_import
     from bridge.shadow_ids import effective_tier
 
-    user = await _member(request, room_id)
+    user = _session_user(request)
     app = request.app
     repository = app.state.repository
     config = app.state.config
@@ -462,7 +458,7 @@ async def context(request: Request, room_id: str) -> JSONResponse:
     admin = not _is_outsider(request) and await is_admin(config, app.state.homeserver, user)
     return JSONResponse({
         "user": user, "domain": config.bridge.domain, "prefix": config.appservice.command_prefix,
-        "ids": id_list, "room": await _room_kind(app, user, room_id, owned), "admin": admin, "is_admin": admin,
+        "ids": id_list, "admin": admin, "is_admin": admin,
         "has_profile": bool(owned), "can_import": await may_import(app, user),
         "profile": await _default_profile(app, user, owned), "max_ids": config.bridge.max_ids_per_user,
         "web_viewer_url": config.nostr.web_viewer_url,
@@ -473,13 +469,69 @@ async def context(request: Request, room_id: str) -> JSONResponse:
     }, headers={"Cache-Control": "no-store"})
 
 
-# -- ordinary actions (the command handlers answer in the room) -----------------------
+# -- rooms ---------------------------------------------------------------------------
+
+
+@router.get("/widget/api/rooms")
+async def rooms_to_choose(request: Request) -> JSONResponse:
+    """The bridged rooms the user can choose from, for what is about one.
+    Whether they are in it is checked once it is chosen."""
+    user = _session_user(request)
+    repository = request.app.state.repository
+    domain = request.app.state.config.bridge.domain
+    rooms: list[dict[str, str]] = []
+    followed: dict[str, None] = {}
+    for nostr_id in await repository.list_ids_for_user(user):
+        if nostr_id.profile_room_id:
+            rooms.append({"room_id": nostr_id.profile_room_id, "name": f"{nostr_id.name}@{domain}", "kind": "Your profile"})
+        followed.update(dict.fromkeys(await repository.list_follows(nostr_id.id)))
+    for pubkey in followed:
+        remote = await repository.get_remote_account(pubkey)
+        if remote is not None and remote.room_id:
+            rooms.append({"room_id": remote.room_id, "name": remote.nip05 or nip19.npub_encode(pubkey)[:16] + "…",
+                          "kind": "Account you follow"})
+    return JSONResponse({"rooms": rooms}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/widget/api/room")
+async def room_chosen(request: Request, room: str) -> JSONResponse:
+    """A room the user chose, by its ID, address or a link to it."""
+    _session_user(request)
+    homeserver = request.app.state.homeserver
+    room_id = room_in(room)
+    if room_id is None:
+        raise HTTPException(400, "That isn't a room's ID, address or link.")
+    if room_id.startswith("#"):
+        try:
+            room_id = await homeserver.resolve_room_alias(room_id)
+        except HomeserverError as exc:
+            raise HTTPException(404, "There is no room with that address.") from exc
+    user = await _member(request, room_id)
+    try:
+        named = await homeserver.get_room_state(room_id, "m.room.name", as_user_id=bot_mxid(request.app.state.config))
+    except HomeserverError:
+        named = None
+    owned = await request.app.state.repository.list_ids_for_user(user)
+    details = await _room_kind(request.app, user, room_id, owned)
+    return JSONResponse({**details, "room_id": room_id, "name": str((named or {}).get("name") or "") or details.get("name") or room_id},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _room(request: Request, body: dict[str, Any]) -> tuple[str, str]:
+    """The session's user, and the room they chose, for what is about one."""
+    room_id = body.get("room_id")
+    if not isinstance(room_id, str) or not room_id:
+        raise HTTPException(400, "Choose the room this is about.")
+    return await _member(request, room_id), room_id
+
+
+# -- ordinary actions (what the command handlers answer is shown by the page) -----------------------
 
 
 async def _command(request: Request, handler, arguments) -> JSONResponse:
     body = await _body(request)
-    user = await _member(request, body["room_id"])
-    await handler(request.app, body["room_id"], user, *arguments(body))
+    user = _session_user(request)
+    await handler(request.app, "", user, *arguments(body))
     return JSONResponse({"ok": True})
 
 
@@ -516,8 +568,8 @@ async def block(request: Request) -> JSONResponse:
     from bridge.commands import _handle_block
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
-    await _handle_block(request.app, body["room_id"], user, str(body.get("account", "")), blocked=bool(body.get("block", True)))
+    user = _session_user(request)
+    await _handle_block(request.app, "", user, str(body.get("account", "")), blocked=bool(body.get("block", True)))
     return JSONResponse({"ok": True})
 
 
@@ -525,7 +577,10 @@ async def block(request: Request) -> JSONResponse:
 async def backfill(request: Request) -> JSONResponse:
     from bridge.commands import _handle_backfill
 
-    return await _command(request, _handle_backfill, lambda b: [str(b.get("count", "20"))])
+    body = await _body(request)
+    user, room_id = await _room(request, body)
+    await _handle_backfill(request.app, room_id, user, str(body.get("count", "20")))
+    return JSONResponse({"ok": True})
 
 
 @router.post("/widget/api/dm")
@@ -538,20 +593,20 @@ async def dm(request: Request) -> JSONResponse:
 # -- admin: third-party access (as matrix-appservice-activitypub's Access tab) ---------
 
 
-async def _admin(request: Request, room_id: str) -> str:
+async def _admin(request: Request) -> str:
     """Checked on every admin call, not only by hiding the section: nothing
     stops a request straight at an endpoint."""
-    user = await _member(request, room_id)
+    user = _session_user(request)
     if not await is_admin(request.app.state.config, request.app.state.homeserver, user):
         raise HTTPException(403, "Only a bridge admin can do that.")
     return user
 
 
 @router.get("/widget/api/admin/grants")
-async def admin_grants(request: Request, room_id: str) -> JSONResponse:
+async def admin_grants(request: Request) -> JSONResponse:
     """Every grant, as "[allowed" lists them. Checked here as well as by
     hiding the card: nothing stops a request straight at this endpoint."""
-    await _admin(request, room_id)
+    await _admin(request)
     grants = await request.app.state.repository.list_third_party_allows()
     return JSONResponse({
         "third_party_access": request.app.state.config.bridge.third_party_access,
@@ -574,13 +629,13 @@ def _grant_argument(body: dict[str, Any], *, with_tier: bool) -> str:
 
 @router.post("/widget/api/admin/allow")
 async def admin_allow(request: Request) -> JSONResponse:
-    """The same as "[allow" (it answers in the room, a homeserver asking
-    for its confirm there)."""
+    """The same as "[allow" (a homeserver asks for its confirm in the
+    notifications room)."""
     from bridge.commands import _handle_allow
 
     body = await _body(request)
-    user = await _admin(request, body["room_id"])
-    await _handle_allow(request.app, body["room_id"], user, _grant_argument(body, with_tier=True))
+    user = await _admin(request)
+    await _handle_allow(request.app, "", user, _grant_argument(body, with_tier=True))
     return JSONResponse({"ok": True})
 
 
@@ -589,8 +644,8 @@ async def admin_disallow(request: Request) -> JSONResponse:
     from bridge.commands import _handle_disallow
 
     body = await _body(request)
-    user = await _admin(request, body["room_id"])
-    await _handle_disallow(request.app, body["room_id"], user, _grant_argument(body, with_tier=False))
+    user = await _admin(request)
+    await _handle_disallow(request.app, "", user, _grant_argument(body, with_tier=False))
     return JSONResponse({"ok": True})
 
 
@@ -624,7 +679,7 @@ async def import_key(request: Request) -> JSONResponse:
     from bridge.commands import _finish_creating
 
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     _rate_limit_keys(request, user)
     app = request.app
     config = app.state.config
@@ -658,7 +713,7 @@ async def import_key(request: Request) -> JSONResponse:
         except (ids.IdRejected, keys.KeyProblem) as exc:
             raise HTTPException(400, str(exc)) from exc
         profile_event = await keys.existing_profile(app, material.pubkey)
-        await _finish_creating(app, body["room_id"], user, created, profile_event=profile_event)
+        await _finish_creating(app, "", user, created, profile_event=profile_event)
         updated = await app.state.repository.get_id(created.id) or created
         message = f"Created {updated.name}@{config.bridge.domain} with your key."
     follows = bool(body.get("import_follows"))
@@ -669,7 +724,7 @@ async def import_key(request: Request) -> JSONResponse:
 
         async def bring_in() -> None:
             summary = await keys.import_history(app, updated, follows=follows, posts=posts)
-            await notice(app, body["room_id"], f"{updated.name}@{config.bridge.domain}: {summary}.")
+            await notice(app, "", f"{updated.name}@{config.bridge.domain}: {summary}.")
 
         run_in_background(app, bring_in(), name=f"import history {updated.id}")
         message += " Bringing in your follows and posts in the background."
@@ -679,7 +734,7 @@ async def import_key(request: Request) -> JSONResponse:
 @router.post("/widget/api/key/export")
 async def export_key(request: Request) -> JSONResponse:
     body = await _body(request)
-    user = await _member(request, body["room_id"])
+    user = _session_user(request)
     _rate_limit_keys(request, user)
     target = await _own_id(request, user, body.get("id"))
     password = str(body.get("password") or "") or None

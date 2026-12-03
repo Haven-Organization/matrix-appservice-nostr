@@ -35,7 +35,7 @@ async def add_bridge_widget(app: FastAPI, room_id: str) -> bool:
         "type": "m.custom",
         "url": (
             f"{config.nostr.relay_http_base}/widget"
-            f"?matrix_user_id=$matrix_user_id&matrix_room_id=$matrix_room_id&theme=$theme&widgetId={widget_id}"
+            f"?matrix_user_id=$matrix_user_id&theme=$theme&widgetId={widget_id}"
         ),
         "name": WIDGET_NAME,
         "data": {"title": WIDGET_NAME},

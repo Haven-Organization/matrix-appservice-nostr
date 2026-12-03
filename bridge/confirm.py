@@ -77,9 +77,12 @@ async def ask(
     what will happen; the instruction to reply is added here unless the
     text already says it (``add_instruction``). ``extra``: more content
     fields (a thread, say)."""
-    if not room_id:  # the widget, opened on its own
-        await notice(app, room_id, "That has to be confirmed in a room: open the widget in one, or use the command.")
-        return None
+    if not room_id:  # the widget
+        room_id = (await app.state.repository.get_user_rooms(user)).notifications_room_id or ""
+        if not room_id:
+            await notice(app, "", "That has to be confirmed in a room, and you have no notifications room: use the command.")
+            return None
+        await notice(app, "", "Reply to the bot's message in your notifications room to confirm.")
     instruction = 'Reply "confirm" to THIS message to go ahead.'
     if add_instruction:
         plain = f"{plain}\n\n{instruction}"

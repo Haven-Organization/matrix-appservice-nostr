@@ -453,6 +453,9 @@ async def _offer_suggestion(app: FastAPI, room_id: str, sender: str, wanted: str
         "<strong>confirm</strong> to this message.</li>"
         f"<li>Or pick any ID you like: <code>{html.escape(create_any)}</code></li></ol>"
     )
+    if not room_id:  # the widget, where another name is as easily given
+        await notice(app, room_id, f"{headline} {suggestion}@{domain} is free.")
+        return
     await confirm.ask(
         app, room_id, action=CREATE_ID_ACTION, user=sender, args={"name": suggestion}, plain=plain, rich=rich,
         add_instruction=False,
