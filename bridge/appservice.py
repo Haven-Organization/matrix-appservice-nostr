@@ -21,11 +21,17 @@ from typing import Any
 import yaml
 
 from bridge.config import BridgeConfig, load_config
+from bridge.domain_bots import all_bots
 
 
 def build_registration(config: BridgeConfig) -> dict[str, Any]:
     """The registration document as a plain dict, ready to dump as YAML."""
     section = config.appservice
+    # With an additional domain's own bot (a second registration, see
+    # INSTALL.md), this registration must claim only its own server name.
+    server = re.escape(config.homeserver.server_name) if all_bots(config) else None
+    ghosts = f"@{re.escape(section.user_prefix)}.*" + (f":{server}" if server else "")
+    bot = f"@{re.escape(section.bot_localpart)}:" + (server or ".*")
     return {
         "id": section.id,
         "url": config.bridge.resolved_internal_base_url(),
@@ -38,8 +44,8 @@ def build_registration(config: BridgeConfig) -> dict[str, Any]:
             # pattern ends at the colon so it can't also claim real users
             # whose names merely begin with the bot's (@nostrbotfan).
             "users": [
-                {"exclusive": True, "regex": f"@{re.escape(section.user_prefix)}.*"},
-                {"exclusive": True, "regex": f"@{re.escape(section.bot_localpart)}:.*"},
+                {"exclusive": True, "regex": ghosts},
+                {"exclusive": True, "regex": bot},
             ],
             "aliases": [],
             "rooms": [],

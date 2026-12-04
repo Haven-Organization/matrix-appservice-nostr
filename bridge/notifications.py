@@ -5,7 +5,9 @@ per ID: once a user has several IDs, each notification names the ID it
 is for.
 
 It is kept apart from Profile Rooms so that anyone else invited into a
-Profile Room can't see who is interacting with its owner.
+Profile Room can't see who is interacting with its owner. A user of an
+additional domain with a bot of its own gets it from that bot
+(``bridge.domain_bots``).
 """
 
 from __future__ import annotations
@@ -47,14 +49,20 @@ async def _create_notifications_room(app: FastAPI, matrix_user_id: str) -> str:
     ``HomeserverError`` if it can't be made."""
     repository = app.state.repository
     config = app.state.config
+    from bridge import domain_bots
+
+    domain_bot = domain_bots.bot_for_user(config, matrix_user_id)
     room_id = await app.state.homeserver.create_room(
-        as_user_id=bot_mxid(config),
+        as_user_id=domain_bot or bot_mxid(config),
         name=config.bridge.notifications_room_name,
         invite=[matrix_user_id],
         is_direct=True,
         preset="trusted_private_chat",
         avatar_mxc=config.bridge.notifications_room_avatar_mxc or config.appservice.bot_avatar_mxc,
     )
+    if domain_bot is not None:
+        # Before anything else is done in it as the bot.
+        await domain_bots.record_room(app, room_id, domain_bot)
     await repository.set_user_notifications_room(matrix_user_id, room_id)
     from bridge.room_widget import add_widget_once
 

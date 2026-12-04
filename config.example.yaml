@@ -19,6 +19,11 @@ bridge:
   #   - domain: example.com
   #     public_base_url: https://nostr.example.com
   #     matrix_server_name: example.com
+  #     # Optional: the tokens of a second registration for this domain's own
+  #     # bot (@<bot_localpart>:<matrix_server_name>), which then greets and
+  #     # answers its users. See INSTALL.md.
+  #     as_token: <a long random string>
+  #     hs_token: <another long random string>
 
   # Host/port the bridge's own HTTP server binds to.
   listen_host: 127.0.0.1

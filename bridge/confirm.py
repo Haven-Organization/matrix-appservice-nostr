@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 
 from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice
-from bridge.users import bot_mxid
+from bridge.users import bot_mxid, is_bot
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +125,7 @@ async def maybe_handle_confirmation(request: Request, event: dict) -> bool:
     except HomeserverError:
         return False
     pending = ((pending_event or {}).get("content") or {}).get(CONFIRM_FIELD)
-    if (pending_event or {}).get("sender") != bot or not isinstance(pending, dict):
+    if not is_bot(app.state.config, (pending_event or {}).get("sender", "")) or not isinstance(pending, dict):
         return False
     if reaction and not pending.get("reactions"):
         return False  # a 👍 on a warning about something drastic is just a reaction

@@ -105,6 +105,31 @@ Then register it. How depends on the homeserver:
 
 The registration's `url` is where the homeserver pushes events: `http://<listen_host>:<listen_port>` by default. If the homeserver can't reach that address (it runs in another container, say), set `bridge.internal_base_url` and generate the file again.
 
+### An additional domain's own bot
+
+A homeserver that serves more than one server name can give an additional domain (`bridge.additional_domains`) a bot of its own, `@nostrbot:example.com` next to `@nostrbot:example.org`. Its users then get their notifications room from it, and it greets and answers them in the chats they start with it. Profile Rooms, ghosts and spaces stay with the bridge's bot.
+
+It takes a second registration, for that bot alone. Make up two new random tokens, put them in the domain's entry as `as_token` and `hs_token`, and register a file like this one next to the first (same `url`, the bridge's own `sender_localpart`):
+
+```yaml
+id: nostr-example-com
+url: http://127.0.0.1:8092
+as_token: <the entry's as_token>
+hs_token: <the entry's hs_token>
+sender_localpart: nostrbot
+rate_limited: false
+namespaces:
+  users:
+    - exclusive: true
+      regex: '@nostrbot:example\.com'
+  aliases: []
+  rooms: []
+```
+
+How a registration is placed on one of the homeserver's other server names depends on the homeserver: a key in the registration file such as `synaxis_server_name: example.com`. See its documentation.
+
+The bridge's own registration must then claim only its own server name, or it would also cover the second bot: its regexes become `'@nostr_.*:example\.org'` and `'@nostrbot:example\.org'`. `python -m bridge.appservice` writes them that way once an entry has its tokens, so generate the first file again too, and restart the homeserver.
+
 ## 5. Run the bridge
 
 ```

@@ -11,10 +11,22 @@ def bot_mxid(config: Any) -> str:
     return f"@{config.appservice.bot_localpart}:{config.homeserver.server_name}"
 
 
+def all_bot_mxids(config: Any) -> list[str]:
+    """The bot and every additional domain's own bot (``bridge.domain_bots``)."""
+    from bridge.domain_bots import all_bots
+
+    return [bot_mxid(config), *all_bots(config)]
+
+
+def is_bot(config: Any, user_id: str) -> bool:
+    """The bot, or an additional domain's own bot."""
+    return user_id in all_bot_mxids(config)
+
+
 def is_bridge_user(config: Any, user_id: str) -> bool:
-    """Whether ``user_id`` is the bot or one of the bridge's ghosts, whose
-    own messages must never be acted on."""
-    return user_id == bot_mxid(config) or user_id.startswith(f"@{config.appservice.user_prefix}")
+    """Whether ``user_id`` is the bot (or a domain's own bot) or one of the
+    bridge's ghosts, whose own messages must never be acted on."""
+    return is_bot(config, user_id) or user_id.startswith(f"@{config.appservice.user_prefix}")
 
 
 @lru_cache(maxsize=32)

@@ -52,7 +52,7 @@ from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice
 from bridge.tasks import run_in_background
 from bridge.user_settings import get_setting, set_setting
-from bridge.users import bot_mxid
+from bridge.users import bot_mxid, is_bot
 
 logger = logging.getLogger(__name__)
 
@@ -394,7 +394,7 @@ async def on_announce(app: FastAPI, event: dict[str, Any]) -> None:
     from bridge.repository import MediaCopy
 
     sender = event.get("sender", "")
-    if sender not in _bridges(app) or sender == bot_mxid(app.state.config):
+    if sender not in _bridges(app) or is_bot(app.state.config, sender):
         return
     content = event.get("content") or {}
     relation = content.get("m.relates_to") or {}

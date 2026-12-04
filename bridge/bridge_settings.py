@@ -587,9 +587,12 @@ async def reapply(app: Any, old: BridgeConfig, new: BridgeConfig) -> None:
             run_in_background(app, publish_handler(app), name="app announcement")
     if (old.appservice.bot_display_name, old.appservice.bot_avatar_mxc) != (
             new.appservice.bot_display_name, new.appservice.bot_avatar_mxc):
+        from bridge.domain_bots import all_bots
         from bridge.server import sync_bot_profile
 
         await sync_bot_profile(state.homeserver, new)
+        for domain_bot in all_bots(new):
+            await sync_bot_profile(state.homeserver, new, domain_bot)
     feeds = getattr(state, "feeds", None)
     if feeds is not None:
         if (old.nostr.publish_relays, old.nostr.fallback_relays, old.webxdc.enabled, old.webxdc.catalog_relays) != (

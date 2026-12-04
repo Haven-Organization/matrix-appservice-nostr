@@ -39,7 +39,7 @@ from bridge.messages import notice, room_link_html
 from bridge.nostr import nip19
 from bridge.profile_rooms import create_profile_room, ensure_user_rooms
 from bridge.repository import NostrId
-from bridge.users import bot_mxid, is_bridge_user
+from bridge.users import all_bot_mxids, bot_mxid, is_bridge_user
 
 logger = logging.getLogger(__name__)
 
@@ -91,9 +91,9 @@ def _extract_prefixed_command(content: dict, config: Any) -> tuple[str, str] | N
 def _tags_bot(content: dict, config: Any) -> bool:
     """A proper Matrix mention of the bot, or its bare MXID in the text
     (some clients never send intentional mentions)."""
-    mxid = bot_mxid(config)
     mentioned = (content.get("m.mentions") or {}).get("user_ids") or []
-    return mxid in mentioned or mxid in first_line(content)
+    line = first_line(content)
+    return any(mxid in mentioned or mxid in line for mxid in all_bot_mxids(config))
 
 
 def message_addresses_bot(content: dict, config: Any) -> bool:
@@ -1297,7 +1297,9 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
         match = _COMMAND_RE.search(first_line(content))
         parsed = (match.group(1).lower(), match.group(2).strip()) if match else None
     if parsed is None:
-        residue = first_line(content).replace(bot_mxid(config), "")
+        residue = first_line(content)
+        for mxid in all_bot_mxids(config):
+            residue = residue.replace(mxid, "")
         for name in (config.appservice.bot_display_name, config.appservice.bot_localpart):
             if name:
                 residue = residue.replace(name, "")

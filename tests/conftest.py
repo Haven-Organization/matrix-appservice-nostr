@@ -59,6 +59,8 @@ class FakeHomeserver(HomeserverClient):
         self.sent: list[tuple[str, dict[str, Any], str]] = []
         self.joined: list[tuple[str, str]] = []
         self.invites: list[tuple[str, str]] = []
+        # (room, invitee, who invited them), after any domain bot swap.
+        self.invited_by: list[tuple[str, str, str]] = []
         self.created: list[dict[str, Any]] = []
         self.redactions: list[tuple[str, str, str]] = []
         self.kicked: list[tuple[str, str]] = []
@@ -114,8 +116,10 @@ class FakeHomeserver(HomeserverClient):
 
     async def invite_user(self, room_id, user_id, *, as_user_id, is_direct=False):
         self.invites.append((room_id, user_id))
+        self.invited_by.append((room_id, user_id, await self.acting_user(room_id, as_user_id)))
 
     async def join_room(self, room_id, *, as_user_id):
+        as_user_id = await self.acting_user(room_id, as_user_id)
         self.joined.append((room_id, as_user_id))
         self._room(room_id)["members"].add(as_user_id)
 
@@ -123,10 +127,12 @@ class FakeHomeserver(HomeserverClient):
         return sorted(self._room(room_id)["members"])
 
     async def send_message_event(self, room_id, content, *, as_user_id, ts=None, event_type="m.room.message"):
+        as_user_id = await self.acting_user(room_id, as_user_id)
         self.sent.append((room_id, content, as_user_id))
         return self._store(room_id, event_type, content, as_user_id)["event_id"]
 
     async def send_state_event(self, room_id, event_type, content, *, as_user_id, state_key=""):
+        as_user_id = await self.acting_user(room_id, as_user_id)
         return self._store(room_id, event_type, content, as_user_id, state_key)["event_id"]
 
     async def get_room_state(self, room_id, event_type, state_key="", *, as_user_id):
@@ -180,7 +186,7 @@ class FakeHomeserver(HomeserverClient):
         data, content_type = self.media[mxc]
         return MediaDownload(content=data, content_type=content_type)
 
-    async def register_appservice_user(self, localpart):
+    async def register_appservice_user(self, localpart, *, registration_of=None):
         user = f"@{localpart}:example.org"
         self.profiles.setdefault(user, {})
         return user
@@ -198,6 +204,7 @@ class FakeHomeserver(HomeserverClient):
         self.profiles.setdefault(user_id, {}).pop(key, None)
 
     async def redact_event(self, room_id, event_id, *, as_user_id, reason=None):
+        as_user_id = await self.acting_user(room_id, as_user_id)
         self.redactions.append((room_id, event_id, as_user_id))
         event = self._room(room_id)["events"].get(event_id)
         if event is not None:

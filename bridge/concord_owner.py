@@ -66,7 +66,7 @@ from bridge.messages import notice, room_link_html
 from bridge.nostr import event as nostr_event
 from bridge.nostr import nip19, nip44, secp256k1
 from bridge.nostr.relay_pool import normalize_relay_url
-from bridge.users import bot_mxid
+from bridge.users import bot_mxid, is_bot
 
 logger = logging.getLogger(__name__)
 
@@ -858,7 +858,7 @@ async def maybe_sync_topic(request: Any, event: dict[str, Any]) -> bool:
     app = request.app
     room_id, sender = event.get("room_id", ""), event.get("sender", "")
     mapped = await app.state.repository.get_state(concord._ROOM.format(room_id))
-    if not mapped or sender == bot_mxid(app.state.config):
+    if not mapped or is_bot(app.state.config, sender):
         return False
     cid, _, channel_id = mapped.partition("|")
     found = next(((c, m) for c, m in await managed(app, sender) if c.id == cid), None)

@@ -89,10 +89,26 @@ async def _ensure_bot_user(homeserver: HomeserverClient, config: BridgeConfig) -
     await sync_bot_profile(homeserver, config)
 
 
-async def sync_bot_profile(homeserver: HomeserverClient, config: BridgeConfig) -> None:
+async def _ensure_domain_bots(homeserver: HomeserverClient, config: BridgeConfig) -> None:
+    """Register each additional domain's own bot with its registration, and
+    give it the bot's profile."""
+    from bridge import domain_bots
+
+    for mxid in domain_bots.all_bots(config):
+        try:
+            await homeserver.register_appservice_user(config.appservice.bot_localpart, registration_of=mxid)
+        except HomeserverError as exc:
+            if exc.errcode != "M_USER_IN_USE":
+                logger.error("Could not register the domain bot %s: %s. Is its registration loaded?", mxid, exc)
+                continue
+        await sync_bot_profile(homeserver, config, mxid)
+
+
+async def sync_bot_profile(homeserver: HomeserverClient, config: BridgeConfig, mxid: str | None = None) -> None:
     """Apply the configured bot name and avatar, only where they differ.
-    Unset ones are left as they are. Also run when an admin changes them."""
-    mxid = bot_mxid(config)
+    Unset ones are left as they are. Also run when an admin changes them.
+    ``mxid``: a domain bot's, instead of the primary bot."""
+    mxid = mxid or bot_mxid(config)
     try:
         profile = await homeserver.get_profile(mxid)
     except HomeserverError:
@@ -310,11 +326,15 @@ def create_app(
 
             # Reads app.state.config at each join, for live settings changes.
             app.state.homeserver.join_content = lambda ghost: join_content(app, ghost)
+        from bridge import domain_bots
+
+        domain_bots.install(app)
         tasks: list[asyncio.Task[None]] = []
         try:
             if run_startup_checks:
                 await _wait_for_homeserver(app.state.homeserver, config.homeserver.base_url)
                 await _ensure_bot_user(app.state.homeserver, settings)
+                await _ensure_domain_bots(app.state.homeserver, settings)
                 tasks.append(asyncio.create_task(_ping_soon(app.state.homeserver, config.appservice.id)))
                 tasks.append(asyncio.create_task(self_check_soon(app)))
                 # Catches a changed bridge.domain, relay or media URL, and

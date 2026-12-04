@@ -2,13 +2,16 @@
 
 The homeserver PUTs batches of events here whenever something happens in a
 room one of the bridge's users is in, authenticating with the shared
-``hs_token``. Implemented per the spec, so any homeserver works:
+``hs_token``: the bridge's own, or that of an additional domain's own bot
+(``bridge.domain_bots``), whose registration sends its rooms' events here
+too. Implemented per the spec, so any homeserver works:
 
 - ``PUT /_matrix/app/v1/transactions/{txnId}``: events. Homeservers retry
   a transaction until it's acknowledged, so events are deduplicated, by
   event ID rather than transaction ID: Synapse on SQLite starts numbering
   transactions from 1 again after a restart, and dropping a reused ID would
-  silently lose new events.
+  silently lose new events. A room both the bot and a domain's bot are in
+  comes from both registrations; its events are still handled once.
 - ``POST /_matrix/app/v1/ping``: the homeserver checking it can reach us.
 - ``GET /_matrix/app/v1/users/{userId}`` and ``.../rooms/{alias}``: the
   homeserver asking whether we want to create a user or room it was asked
@@ -45,7 +48,8 @@ from bridge.git_rooms import maybe_open_issue
 from bridge.concord_owner import maybe_invite_ghost, maybe_sync_topic
 from bridge.games_room import maybe_handle_card_reaction
 from bridge.groups import maybe_publish as maybe_publish_group
-from bridge.users import bot_mxid, is_local_user, is_other_bot
+from bridge import domain_bots
+from bridge.users import bot_mxid, is_bot, is_local_user, is_other_bot
 from bridge.homeserver_client import HomeserverError
 
 logger = logging.getLogger(__name__)
@@ -62,8 +66,10 @@ def _now() -> str:
 def _check_hs_token(request: Request, authorization: str | None, access_token: str | None) -> None:
     """Verify the request is from our homeserver: ``hs_token`` as a Bearer
     header (spec v1.4+) or, from older homeservers, an ``access_token``
-    query parameter."""
-    expected = request.app.state.config.appservice.hs_token
+    query parameter. Either registration's: the bridge's own, or a
+    domain bot's."""
+    config = request.app.state.config
+    expected = [config.appservice.hs_token, *domain_bots.hs_tokens(config)]
     presented = ""
     if authorization and authorization.lower().startswith("bearer "):
         presented = authorization[len("bearer ") :]
@@ -71,30 +77,54 @@ def _check_hs_token(request: Request, authorization: str | None, access_token: s
         presented = access_token
     if not presented:
         raise HTTPException(status_code=401, detail={"errcode": "M_UNAUTHORIZED", "error": "Missing hs_token"})
-    if not hmac.compare_digest(presented.encode(), expected.encode()):
+    # Every token is compared, so the time taken doesn't say which matched.
+    matches = [hmac.compare_digest(presented.encode(), token.encode()) for token in expected if token]
+    if not any(matches):
         raise HTTPException(status_code=403, detail={"errcode": "M_FORBIDDEN", "error": "Invalid hs_token"})
 
 
+async def _primary_bot_in(request: Request, room_id: str, as_user_id: str) -> bool:
+    try:
+        members = await request.app.state.homeserver.get_joined_members(room_id, as_user_id=as_user_id)
+    except HomeserverError:
+        return False
+    return bot_mxid(request.app.state.config) in members
+
+
 async def maybe_accept_invite(request: Request, event: dict) -> bool:
-    """An invite to the bot: join, so the homeserver sends us the room's
-    events. Returns True if this was one."""
+    """An invite to the bot (or a domain's own bot): join, so the homeserver
+    sends us the room's events. Returns True if this was one.
+
+    A domain bot's room is recorded as its own (``bridge.domain_bots``)
+    unless the primary bot is in it too, so the bot's answers there come
+    from it; the primary bot invited into such a room takes it over."""
     if event.get("type") != "m.room.member":
         return False
     content = event.get("content") or {}
     config = request.app.state.config
-    bot = bot_mxid(config)
-    if content.get("membership") != "invite" or event.get("state_key") != bot:
+    invited = event.get("state_key", "")
+    if content.get("membership") != "invite" or not is_bot(config, invited):
         return False
     room_id = event.get("room_id", "")
     inviter = event.get("sender", "")
     homeserver = request.app.state.homeserver
+    domain = domain_bots.all_bots(config).get(invited)
+    if domain is None and await domain_bots.room_bot(request.app, room_id) is not None:
+        await request.app.state.room_bots.forget(room_id)
     try:
-        await homeserver.join_room(room_id, as_user_id=bot)
+        await homeserver.join_room(room_id, as_user_id=invited)
     except HomeserverError:
         logger.warning("Could not join %s on invite from %s", room_id, inviter, exc_info=True)
         return True
+    if domain is not None:
+        if await _primary_bot_in(request, room_id, invited):
+            return True  # the bot answers there
+        await domain_bots.record_room(request.app, room_id, invited)
+        ours = inviter.partition(":")[2].lower() == domain.matrix_server_name
+    else:
+        ours = is_local_user(config, inviter)
     try:
-        encrypted = await homeserver.get_room_state(room_id, "m.room.encryption", as_user_id=bot) is not None
+        encrypted = await homeserver.get_room_state(room_id, "m.room.encryption", as_user_id=invited) is not None
     except HomeserverError:
         encrypted = False
     if encrypted:
@@ -106,7 +136,7 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
             "This room is encrypted, so I can't read anything said in it. "
             "Please invite me to a new room with encryption turned off.",
         )
-    elif content.get("is_direct") and is_local_user(config, inviter):
+    elif content.get("is_direct") and ours:
         prefix = config.appservice.command_prefix
         await notice(
             request.app,
@@ -116,8 +146,22 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
     return True
 
 
+async def maybe_domain_bot_left(request: Request, event: dict) -> bool:
+    """A domain's own bot left (or was removed from) a room: the room is no
+    longer its. Returns True if this was that."""
+    if event.get("type") != "m.room.member" or (event.get("content") or {}).get("membership") not in ("leave", "ban"):
+        return False
+    if not domain_bots.is_domain_bot(request.app.state.config, event.get("state_key", "")):
+        return False
+    room_id = event.get("room_id", "")
+    if await domain_bots.room_bot(request.app, room_id) == event.get("state_key"):
+        await request.app.state.room_bots.forget(room_id)
+    return True
+
+
 _HANDLERS = (
     maybe_accept_invite,
+    maybe_domain_bot_left,
     # A Nostr account's ghost invited to a Concord community's rooms: a
     # Direct Invite on Nostr.
     maybe_invite_ghost,

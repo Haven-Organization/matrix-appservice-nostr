@@ -3,8 +3,10 @@
 Every interaction this bridge has with Matrix goes through this client,
 authenticated with the AppService's ``as_token`` and acting as the bot or
 a ghost via ``user_id=`` impersonation (the AppService API's identity
-assertion). It uses only endpoints in the Matrix spec, so it works with
-any spec-compliant homeserver. The one Synapse-only call the bridge can
+assertion). An additional domain's own bot acts with its own
+registration's token, and stands in for the primary bot in its rooms
+(``use_domain_bots``, see ``bridge.domain_bots``). It uses only endpoints
+in the Matrix spec, so it works with any spec-compliant homeserver. The one Synapse-only call the bridge can
 make lives apart from it, in ``bridge.admins``.
 
 It is a thin, typed wrapper: it knows nothing about Nostr or Profile Rooms.
@@ -58,6 +60,31 @@ class HomeserverClient:
         self._default_room_version: str | None = None
         # Extra content for a user's join event (see bridge.remote.join_content).
         self.join_content: Callable[[str], Awaitable[dict[str, Any]]] | None = None
+        # Additional domains' own bots (bridge.domain_bots): each acts with
+        # its own registration's as_token, and in its rooms stands in for
+        # the primary bot.
+        self._primary_bot: str | None = None
+        self._user_tokens: dict[str, str] = {}
+        self._room_bot: Callable[[str], Awaitable[str | None]] | None = None
+
+    def use_domain_bots(
+        self, primary_bot: str, tokens: dict[str, str], room_bot: Callable[[str], Awaitable[str | None]]
+    ) -> None:
+        """``tokens``: each domain bot's MXID with its as_token. ``room_bot``:
+        the domain bot acting in a room, or None for the primary bot."""
+        self._primary_bot = primary_bot
+        self._user_tokens = dict(tokens)
+        self._room_bot = room_bot
+
+    async def acting_user(self, room_id: str | None, as_user_id: str | None) -> str | None:
+        """Who a request ``as_user_id`` in ``room_id`` is made as: the room's
+        domain bot in place of the primary bot, otherwise unchanged."""
+        if room_id and as_user_id and as_user_id == self._primary_bot and self._room_bot is not None:
+            return await self._room_bot(room_id) or as_user_id
+        return as_user_id
+
+    def _token_for(self, as_user_id: str | None) -> str:
+        return self._user_tokens.get(as_user_id or "", self._as_token)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -77,8 +104,15 @@ class HomeserverClient:
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         as_user_id: str | None = None,
+        room_id: str | None = None,
+        token_user: str | None = None,
     ) -> Any:
-        headers = {"Authorization": f"Bearer {self._as_token}"} if authenticated else {}
+        """``room_id``: the room the request acts in, for ``acting_user``.
+        ``token_user``: whose registration's token to use when the request
+        isn't made as anyone (``as_user_id`` decides otherwise)."""
+        as_user_id = await self.acting_user(room_id, as_user_id)
+        token = self._token_for(as_user_id or token_user)
+        headers = {"Authorization": f"Bearer {token}"} if authenticated else {}
         request_params = dict(params or {})
         if as_user_id:
             request_params["user_id"] = as_user_id
@@ -128,12 +162,15 @@ class HomeserverClient:
 
     # -- users and profiles --------------------------------------------------
 
-    async def register_appservice_user(self, localpart: str) -> str:
-        """Provision a user in the AppService's namespace. Returns the full MXID."""
+    async def register_appservice_user(self, localpart: str, *, registration_of: str | None = None) -> str:
+        """Provision a user in the AppService's namespace. Returns the full
+        MXID. ``registration_of``: a domain bot's MXID, to register it with
+        its own registration."""
         body = await self._request(
             "POST",
             "/_matrix/client/v3/register",
             json_body={"type": "m.login.application_service", "username": localpart},
+            token_user=registration_of,
         )
         return body["user_id"]
 
@@ -244,27 +281,31 @@ class HomeserverClient:
         if is_direct:
             body["is_direct"] = True
         await self._request(
-            "POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/invite", json_body=body, as_user_id=as_user_id
+            "POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/invite", json_body=body, as_user_id=as_user_id,
+            room_id=room_id,
         )
 
     async def join_room(self, room_id: str, *, as_user_id: str) -> None:
         extra = await self.join_content(as_user_id) if self.join_content else {}
         await self._request(
-            "POST", f"/_matrix/client/v3/join/{quote(room_id, safe='')}", as_user_id=as_user_id, json_body=extra or None
+            "POST", f"/_matrix/client/v3/join/{quote(room_id, safe='')}", as_user_id=as_user_id, json_body=extra or None,
+            room_id=room_id,
         )
 
     async def leave_room(self, room_id: str, *, as_user_id: str) -> None:
-        await self._request("POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/leave", as_user_id=as_user_id)
+        await self._request("POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/leave", as_user_id=as_user_id,
+                            room_id=room_id)
 
     async def kick_user(self, room_id: str, user_id: str, *, as_user_id: str, reason: str | None = None) -> None:
         body: dict[str, Any] = {"user_id": user_id}
         if reason:
             body["reason"] = reason
-        await self._request("POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/kick", as_user_id=as_user_id, json_body=body)
+        await self._request("POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/kick", as_user_id=as_user_id, json_body=body,
+                            room_id=room_id)
 
     async def get_joined_members(self, room_id: str, *, as_user_id: str) -> list[str]:
         result = await self._request(
-            "GET", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/joined_members", as_user_id=as_user_id
+            "GET", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/joined_members", as_user_id=as_user_id, room_id=room_id
         )
         return list(result.get("joined", {}).keys())
 
@@ -290,6 +331,7 @@ class HomeserverClient:
             json_body=content,
             params={"ts": ts} if ts is not None else None,
             as_user_id=as_user_id,
+            room_id=room_id,
         )
         return result["event_id"]
 
@@ -301,6 +343,7 @@ class HomeserverClient:
             f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/state/{quote(event_type, safe='')}/{quote(state_key, safe='')}",
             json_body=content,
             as_user_id=as_user_id,
+            room_id=room_id,
         )
         return result.get("event_id", "")
 
@@ -314,6 +357,7 @@ class HomeserverClient:
                 "GET",
                 f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/state/{quote(event_type, safe='')}/{quote(state_key, safe='')}",
                 as_user_id=as_user_id,
+                room_id=room_id,
             )
         except HomeserverError as exc:
             if exc.status_code == 404:
@@ -333,7 +377,7 @@ class HomeserverClient:
     async def get_full_state(self, room_id: str, *, as_user_id: str) -> list[dict[str, Any]]:
         """Every current state event in the room, with event IDs."""
         result = await self._request(
-            "GET", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/state", as_user_id=as_user_id
+            "GET", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/state", as_user_id=as_user_id, room_id=room_id
         )
         return [event for event in result if isinstance(event, dict)] if isinstance(result, list) else []
 
@@ -346,6 +390,7 @@ class HomeserverClient:
                 "GET",
                 f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/event/{quote(event_id, safe='')}",
                 as_user_id=as_user_id,
+                room_id=room_id,
             )
         except HomeserverError as exc:
             if exc.status_code == 404:
@@ -360,7 +405,7 @@ class HomeserverClient:
         if from_token:
             params["from"] = from_token
         return await self._request("GET", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/messages",
-                                   params=params, as_user_id=as_user_id)
+                                   params=params, as_user_id=as_user_id, room_id=room_id)
 
     async def get_relations(self, room_id: str, event_id: str, rel_type: str, *, as_user_id: str, limit: int = 100,
                             from_token: str | None = None) -> dict[str, Any]:
@@ -371,7 +416,7 @@ class HomeserverClient:
             params["from"] = from_token
         return await self._request(
             "GET", f"/_matrix/client/v1/rooms/{quote(room_id, safe='')}/relations/{quote(event_id, safe='')}/{quote(rel_type, safe='')}",
-            params=params, as_user_id=as_user_id)
+            params=params, as_user_id=as_user_id, room_id=room_id)
 
     async def redact_event(self, room_id: str, event_id: str, *, as_user_id: str, reason: str | None = None) -> None:
         await self._request(
@@ -379,6 +424,7 @@ class HomeserverClient:
             f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/redact/{quote(event_id, safe='')}/{uuid.uuid4().hex}",
             json_body={"reason": reason} if reason else {},
             as_user_id=as_user_id,
+            room_id=room_id,
         )
 
     # -- media ---------------------------------------------------------------
@@ -387,7 +433,7 @@ class HomeserverClient:
         """Upload to the homeserver's media repository. Returns the ``mxc://`` URI."""
         response = await self._client.post(
             "/_matrix/media/v3/upload",
-            headers={"Authorization": f"Bearer {self._as_token}", "Content-Type": content_type},
+            headers={"Authorization": f"Bearer {self._token_for(as_user_id)}", "Content-Type": content_type},
             params={"filename": filename, "user_id": as_user_id},
             content=data,
         )
