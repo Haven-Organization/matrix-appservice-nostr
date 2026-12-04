@@ -31,6 +31,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from bridge.additional_domains import AdditionalDomain
 from bridge.config import BridgeConfig, ConfigError, _relay_url
 
 logger = logging.getLogger(__name__)
@@ -349,6 +350,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.backstage_space_enabled", "bridge", "backstage_space_enabled", "Backstage space", "Keep one space every ghost joins, so ghosts can join bridge rooms themselves instead of being invited each time."),
         _int_field("bridge.widget_requests_per_minute", "bridge", "widget_requests_per_minute", "Widget requests per minute", "How many feed pages, searches and threads one user's widget may ask for each minute. 0: no limit.", minimum=0),
         _bool_field("bridge.widget_other_homeservers", "bridge", "widget_other_homeservers", "Widget for other homeservers", "Let users of other homeservers sign in to the widget. Without a grant they can only browse, loading everything from its source rather than through this server."),
+        _list_str_field("bridge.additional_domains", "bridge", "additional_domains", "Additional domains", "More domains this bridge serves at their own addresses, each for one homeserver's users. For now their addresses serve only the widget.", editable=False, container=tuple),
         _bool_field("bridge.set_msc4501_relates_to", "bridge", "set_msc4501_relates_to", "Set MSC4501 relates_to", "Set the MSC4501 relates_to field on mirrored reposts and quotes."),
         _bool_field("bridge.use_msc4501_content_inline", "bridge", "use_msc4501_content_inline", "MSC4501 content_inline", "For a mirrored repost, mark the reposted content as inline instead of repeating it."),
         _bool_field("bridge.use_msc4501_post_event_type", "bridge", "use_msc4501_post_event_type", "MSC4501 post event type", "Send mirrored posts as the MSC4501 event type. Clients that don't know it show nothing."),
@@ -470,6 +472,8 @@ def value_of(config: BridgeConfig, definition: BridgeSettingDefinition) -> Any:
     """``definition``'s value in ``config``. Callers must not send it
     anywhere for a ``sensitive`` definition."""
     value = _get_value(config, definition)
+    if isinstance(value, tuple) and value and isinstance(value[0], AdditionalDomain):
+        return [str(entry) for entry in value]  # shown as text, never edited
     return list(value) if isinstance(value, tuple) else value
 
 

@@ -16,6 +16,9 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from bridge import additional_domains
+from bridge.additional_domains import AdditionalDomain
+
 DEFAULT_CONFIG_PATH = "config.yaml"
 CONFIG_PATH_ENV_VAR = "BRIDGE_CONFIG"
 
@@ -124,6 +127,9 @@ class BridgeSection:
     # Let users of other homeservers sign in to the widget. Without a grant
     # they can only browse, loading everything from its source.
     widget_other_homeservers: bool = False
+    # More domains this bridge serves, each for one homeserver's users
+    # (bridge.additional_domains, see bridge.additional_domains).
+    additional_domains: tuple[AdditionalDomain, ...] = ()
     # MSC4501 (same settings and defaults as the sibling bridges).
     set_msc4501_relates_to: bool = True
     use_msc4501_content_inline: bool = True
@@ -451,6 +457,15 @@ _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[
 _MXID_RE = re.compile(r"^@[^:\s]+:[^\s]+$")
 
 
+def _additional_domains(bridge_raw: dict[str, Any], primary_domain: str, primary_base_url: str) -> tuple[AdditionalDomain, ...]:
+    try:
+        return additional_domains.parse(
+            bridge_raw.get("additional_domains"), primary_domain=str(primary_domain), primary_base_url=str(primary_base_url),
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     """Load and validate ``config.yaml``.
 
@@ -520,6 +535,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
         widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
         widget_other_homeservers=bool(bridge_raw.get("widget_other_homeservers", False)),
+        additional_domains=_additional_domains(bridge_raw, domain, str(nostr_raw.get("relay_url") or "").replace("wss://", "https://", 1)),
         set_msc4501_relates_to=bool(bridge_raw.get("set_msc4501_relates_to", True)),
         use_msc4501_content_inline=bool(bridge_raw.get("use_msc4501_content_inline", True)),
         use_msc4501_post_event_type=bool(bridge_raw.get("use_msc4501_post_event_type", False)),
