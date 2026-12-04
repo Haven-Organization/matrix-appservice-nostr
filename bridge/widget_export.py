@@ -1,12 +1,16 @@
 """Writes the widget as files an app can ship with (``widget_ui.export_bundle``):
 
-    python -m bridge.widget_export <empty folder>
+    python -m bridge.widget_export <empty folder> [--live https://bridge.example.org ...]
 
-See README.txt in the folder it writes for how an app uses them.
+--live names a bridge's origin whose current page the copy may run in
+place of its own, for the users its config.json "live" names (once per
+origin; nothing else can be used). See README.txt in the folder it writes
+for how an app uses them.
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -20,10 +24,23 @@ is the bridge's own default, as in config.example.json."""
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
-        print(__doc__.strip(), file=sys.stderr)
+    parser = argparse.ArgumentParser(
+        prog="python -m bridge.widget_export", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("folder", help="an empty folder to write the copy to")
+    parser.add_argument("--live", action="append", default=[], metavar="ORIGIN",
+                        help="a bridge origin whose current page the copy may run (repeatable)")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    try:
+        written = export_bundle(PAGE, Path(args.folder), name="Nostr", config=DEFAULT_SOURCES,
+                                config_notes=_NOTES, live=args.live)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
         return 2
-    for path in export_bundle(PAGE, Path(argv[0]), name="Nostr", config=DEFAULT_SOURCES, config_notes=_NOTES):
+    for path in written:
         print(path)
     return 0
 

@@ -43,7 +43,7 @@ from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
-from bridge.widget_ui import API_MIN, API_VERSION, font_response
+from bridge.widget_ui import API_MIN, API_VERSION, add_bundle_routes, font_response
 
 logger = logging.getLogger(__name__)
 
@@ -775,6 +775,10 @@ async def widget_file(request: Request, name: str) -> Response:
 @router.get("/widget/font/{name}")
 async def widget_font(name: str) -> FileResponse:
     return font_response(name)
+
+
+# What a bundled copy's loader gets the current page from (config.json "live").
+add_bundle_routes(router, _PAGE)
 
 
 from bridge.widget_api import router as _more  # noqa: E402  (the rest of the widget's API)
