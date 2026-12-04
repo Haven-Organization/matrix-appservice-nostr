@@ -16,6 +16,7 @@ Where a command takes an `<account>`, any of these work: `npub1â€¦`, `nprofile1â
   - [`[create profile <id>`](#create-profile-id)
   - [`[id [<number|id>]`](#id-numberid)
   - [`[create room <number or id>`](#create-room-number-or-id)
+  - [`[posters [add|remove <user>]`](#posters-addremove-user)
 - [General](#general)
   - [`[help [section]`](#help-section)
   - [`[ <message>`](#-message)
@@ -101,6 +102,14 @@ Switch with "[id <number|id>".
 ### `[create room <number or id>`
 
 Makes a new Profile Room for an ID that has none (after `[unlink`), starting from the ID's current profile, and invites you to it.
+
+### `[posters [add|remove <user>]`
+
+**Syntax:** `[posters`, `[posters add @user:example.org` or `[posters remove @user:example.org`, run in a Profile Room.
+
+Lets other Matrix users, from this homeserver or any other, post as the room's ID from that room. `[posters` lists them (anyone in the room can ask); `add` and `remove` are for the ID's owner or a bridge admin. Someone added who isn't in the room is invited. You can't add yourself (the owner already posts as the ID) or the bridge's bot or ghosts.
+
+An allowed poster's messages in that room are handled exactly like the owner's: posts, replies, polls, media, reactions, votes and reposts all go out signed as the room's ID, never as their own. They can edit or delete only what they posted; the owner can still delete anything there. Nothing changes for them anywhere else. Removing someone stops it at once, and what they already posted stays. If the owner's ID is parked (a user of another homeserver without full access), its posters are parked too. Deleting the ID forgets its list.
 
 ## General
 

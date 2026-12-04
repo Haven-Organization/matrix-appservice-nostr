@@ -838,7 +838,9 @@ the ID's handle. Public relays are then tried in the background:
 
 ### Profile Rooms: who posts
 
-As in the atproto bridge, only the owner's messages publish as the ID.
+As in the atproto bridge, only the owner's messages publish as the ID, and
+those of the users the owner allowed with `[posters` (kept per ID in
+`bridge_state` as `profile_posters:<id>`; see `bridge/profile_posters.py`).
 Messages from anyone else in the Profile Room aren't published, unless they
 reply to a post, which publishes a reply from *their* acting ID. An edit
 republishes the note it edits, as the identity that published it. When creating an ID, the bot reminds the user that everything

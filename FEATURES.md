@@ -89,6 +89,8 @@ A user of a **different** Matrix homeserver needs a bridge admin's grant to do a
 
 **Other people in your Profile Room:** someone who replies to one of your posts publishes that reply from *their own* active ID, as a reply to your post: a shadow ID is made for them if they have none (for a user of another homeserver, only with a grant). Anything else they say there is conversation and stays in Matrix.
 
+**Allowed posters:** the owner can let other Matrix users, from any homeserver, post as the room's ID from that room ([`[posters`](COMMANDS.md#posters-addremove-user)). Everything they post there goes out signed as the ID, and they can edit or delete only their own posts.
+
 **Your key in other Nostr apps:** if you brought your own key, or exported your ID's key (`[export key`), and use it in another Nostr app, what you do there shows here as if you'd done it in Matrix, sent by the bot under your ID's name and avatar (MSC4144). The bridge watches its publish and fallback relays for events signed by your IDs, as well as its own relay, so it doesn't depend on which relays the other app picks.
 
 - **Posts** go in the ID's Profile Room; **replies** go in the thread of the post they answer, in whichever room that post is shown in.

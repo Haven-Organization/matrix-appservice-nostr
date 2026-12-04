@@ -3,7 +3,9 @@ redacting one deletes the note.
 
 What gets published (DESIGN.md, "Profile Rooms: who posts"):
 
-- The owner's text, emote and media messages, as the room's ID. A reply
+- The owner's text, emote and media messages, as the room's ID (and
+  those of the users the owner allowed to post as it,
+  ``bridge.profile_posters``). A reply
   or thread message answering one of the ID's own posts becomes a NIP-10
   reply to it; a reply to anything else is simply a post.
 - Another local user's reply to a post here, as *their* active ID (they're
@@ -25,7 +27,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 
 from bridge import domains
-from bridge import ids, shadow_ids
+from bridge import ids, profile_posters, shadow_ids
 from bridge.commands import message_for_a_bot
 from bridge.media import EncryptedMedia, MediaProblem, publish_matrix_media
 from bridge.messages import notice
@@ -258,7 +260,7 @@ async def maybe_publish_message(request: Request, event: dict[str, Any]) -> bool
         row = await app.state.repository.get_event_by_matrix_event(social["event_id"])
         if row is not None and row.kind in REPLYABLE_KINDS:
             parent = row
-    if profile_id is not None and sender == profile_id.matrix_user_id:
+    if profile_id is not None and await profile_posters.posts_as(app, profile_id, sender):
         author: NostrId | None = profile_id
         if not await shadow_ids.may_post_from_profile_room(app, profile_id):
             return True  # a third party's parked room: stays in Matrix
@@ -405,6 +407,8 @@ async def maybe_handle_redaction(request: Request, event: dict[str, Any]) -> boo
     if is_other_bot(app.state.config, event.get("sender", "")) and json.loads(row.source).get("kind") != "share":
         return True  # another bridge may only undo the reposts made through it
     author = await repository.get_id_by_pubkey(row.pubkey)
+    if author is not None and not await _may_undo(app, author, row, event.get("sender", "")):
+        return True  # an allowed poster redacting someone else's post: it stays on Nostr
     if author is not None and row.kind in (6, 16):
         # A repost: its card and its 🔁, whichever wasn't the one redacted.
         others = await repository.list_mirrored_copies(row.id)
@@ -438,6 +442,30 @@ async def maybe_handle_redaction(request: Request, event: dict[str, Any]) -> boo
         return True
     await _send_deletion(app, author, row, event, also=companion)
     return True
+
+
+async def _matrix_sender(app: FastAPI, row: EventRow) -> str | None:
+    """Who sent the Matrix event ``row`` was made from."""
+    if not row.room_id or not row.matrix_event_id:
+        return None
+    try:
+        original = await app.state.homeserver.get_event(row.room_id, row.matrix_event_id,
+                                                        as_user_id=bot_mxid(app.state.config))
+    except HomeserverError:
+        return None
+    return (original or {}).get("sender")
+
+
+async def _may_undo(app: FastAPI, author: NostrId, row: EventRow, sender: str) -> bool:
+    """Whether ``sender`` removing ``row`` in Matrix deletes it on Nostr. An
+    allowed poster of the ID (``bridge.profile_posters``) only removes what
+    they posted themselves; for anyone else the room's own redaction rules
+    decide, as always."""
+    if sender == author.matrix_user_id or row.room_id != author.profile_room_id:
+        return True
+    if not await profile_posters.is_poster(app, author, sender):
+        return True
+    return await _matrix_sender(app, row) == sender
 
 
 async def _send_deletion(app: FastAPI, author: NostrId, row: EventRow, event: dict[str, Any],
@@ -483,7 +511,11 @@ async def maybe_handle_edit(request: Request, event: dict[str, Any]) -> bool:
     if row is None or (json.loads(row.source).get("kind") not in ("note", "comment", "file")):
         return False
     author = await repository.get_id_by_pubkey(row.pubkey)
-    if author is None or author.matrix_user_id != sender:
+    if author is None:
+        return False
+    if author.matrix_user_id != sender and not (
+        row.room_id == author.profile_room_id and await profile_posters.is_poster(app, author, sender)
+    ):
         return False
     room_id = event.get("room_id", "")
     if not await shadow_ids.still_allowed(app, author, room_id) or (
@@ -498,6 +530,8 @@ async def maybe_handle_edit(request: Request, event: dict[str, Any]) -> bool:
     edited = edited_view(event, target)
     if original is None or edited is None or is_redacted(original):
         return True
+    if original.get("sender") != sender:
+        return True  # only a message's own sender can edit it
     new = edited["content"]
     if new.get("msgtype") not in POSTABLE_MSGTYPES or message_for_a_bot(new, config):
         return True

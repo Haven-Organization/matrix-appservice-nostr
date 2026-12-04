@@ -27,7 +27,7 @@ from bridge import remote as remotes
 from bridge.event_sources import EMBED_FIELD, with_client
 from bridge.homeserver_client import HomeserverError
 from bridge.inbound import REJECTED, IngestResult, _store, event_url, index_tags
-from bridge import shadow_ids
+from bridge import profile_posters, shadow_ids
 from bridge.notes import POLL_RESPONSE_TYPES, POLL_START_TYPES, poll_v1, vote_v1
 from bridge.publishing import NotifyTarget, publish_in_background
 from bridge.repository import EventRow
@@ -63,7 +63,7 @@ async def maybe_publish_poll(request: Request, event: dict[str, Any]) -> bool:
     app = request.app
     room_id = event.get("room_id", "")
     profile = await app.state.repository.get_id_for_profile_room(room_id)
-    if profile is None or event.get("sender") != profile.matrix_user_id:
+    if profile is None or not await profile_posters.posts_as(app, profile, event.get("sender", "")):
         return False
     if not await shadow_ids.may_post_from_profile_room(app, profile) or not await shadow_ids.still_allowed(
         app, profile, room_id
@@ -95,7 +95,10 @@ async def maybe_handle_vote(request: Request, event: dict[str, Any]) -> bool:
     if poll is None or poll.kind != POLL_KIND:
         return False
     room_id = event.get("room_id", "")
-    voter = await shadow_ids.ensure_shadow_id_and_tell(app, sender, room_id)
+    voter = await profile_posters.room_id_for_poster(app, sender, room_id)
+    if voter is not None and not await shadow_ids.may_post_from_profile_room(app, voter):
+        return True  # the owner's room is parked, and so are its posters
+    voter = voter or await shadow_ids.ensure_shadow_id_and_tell(app, sender, room_id)
     if voter is None or not await shadow_ids.still_allowed(app, voter, room_id):
         return True
     recipe = {"kind": "vote", "v": 1, "room_id": room_id, "event_id": event.get("event_id", ""),

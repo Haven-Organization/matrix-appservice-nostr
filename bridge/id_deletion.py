@@ -167,6 +167,9 @@ async def _execute_delete(app: FastAPI, room_id: str, sender: str, args: dict[st
         name=target.name, matrix_user_id=sender, id_ref=target.id, reason="deleted",
         retired_at=datetime.now(timezone.utc).isoformat(), resolves_until=None,
     ))
+    from bridge.profile_posters import drop as drop_posters
+
+    await drop_posters(app, target.id)
     remaining = await repository.list_ids_for_user(sender)
     if was_active and remaining:
         await repository.set_active_id(sender, remaining[0].id)

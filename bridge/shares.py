@@ -71,14 +71,16 @@ async def maybe_publish_share(request: Request, event: dict[str, Any]) -> bool:
     owner_id = await repository.get_id_for_profile_room(room_id)
     if owner_id is None:
         return is_other_bot(config, sender)  # another bridge's card elsewhere: not ours
-    if sender != owner_id.matrix_user_id:
+    from bridge import profile_posters, shadow_ids
+
+    if not await profile_posters.posts_as(app, owner_id, sender):
         if not is_other_bot(config, sender):
             return False
-        # Another bridge's card: only for a repost by the room's owner.
+        # Another bridge's card: only for a repost by the room's owner (or
+        # one of its allowed posters).
         shown_as = (content.get(PER_MESSAGE_PROFILE_FIELD) or {}).get("id")
-        if shown_as is not None and shown_as != owner_id.matrix_user_id:
+        if shown_as is not None and not await profile_posters.posts_as(app, owner_id, shown_as):
             return True
-    from bridge import shadow_ids
 
     if not await shadow_ids.may_post_from_profile_room(app, owner_id) or not await shadow_ids.still_allowed(
         app, owner_id, room_id
@@ -97,7 +99,9 @@ async def maybe_publish_share(request: Request, event: dict[str, Any]) -> bool:
         logger.info("Repost %s: can't read the original %s", event.get("event_id"), original_event)
         return True
     original_content = original.get("content") or {}
-    if original.get("sender") == owner_id.matrix_user_id and not original_content.get("external_url"):
+    if await profile_posters.posts_as(app, owner_id, original.get("sender", "")) and not original_content.get(
+        "external_url"
+    ):
         return True  # reposting your own Matrix message: it's already yours
     recipe: dict[str, Any] = {
         "kind": "share",

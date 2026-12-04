@@ -2,8 +2,9 @@
 replies, in any room the post appears in.
 
 Which ID acts (DESIGN.md, "Which ID an action uses"): inside one of the
-user's own Profile Rooms, that room's ID; inside a DM room, that DM's ID;
-anywhere else, their active ID. An undo (redacting the reaction) is signed
+user's own Profile Rooms (or one whose owner allowed them to post as it,
+``bridge.profile_posters``), that room's ID; inside a DM room, that DM's
+ID; anywhere else, their active ID. An undo (redacting the reaction) is signed
 by whichever ID made it, since the index remembers its author.
 
 - Reacting with 🔁 reposts (kind 6, or 16 for anything but a note).
@@ -28,7 +29,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 
 from bridge import domains
-from bridge import ids, shadow_ids
+from bridge import ids, profile_posters, shadow_ids
 from bridge import remote as remotes
 from bridge.event_sources import rebuild, with_client
 from bridge.inbound import index_tags, reply_targets
@@ -129,7 +130,12 @@ async def maybe_handle_reaction(request: Request, event: dict[str, Any]) -> bool
         target = original
         if original.room_id and original.matrix_event_id:
             card_room, card_event = original.room_id, original.matrix_event_id
-    actor = await shadow_ids.ensure_shadow_id_and_tell(app, sender, room_id)
+    actor = await profile_posters.room_id_for_poster(app, sender, room_id)
+    if actor is not None:
+        if not await shadow_ids.may_post_from_profile_room(app, actor):
+            return True  # the owner's room is parked, and so are its posters
+    else:
+        actor = await shadow_ids.ensure_shadow_id_and_tell(app, sender, room_id)
     if actor is None or not await shadow_ids.still_allowed(app, actor, room_id):
         return True
     hint = domains.relay_url(config, actor.name)

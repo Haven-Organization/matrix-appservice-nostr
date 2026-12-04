@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
     "profiles|create|switch|rename|unlink|link|delete|play|join|leave|concord|id|unfollow|following|follow|unblock|block|backfill|dmfilter|dm|unban|bans|ban|"
-    "allowed|allow|disallow|widget|import|export|status|set|help"
+    "posters|allowed|allow|disallow|widget|import|export|status|set|help"
 )
 
 _COMMAND_RE = re.compile(rf"\b({_COMMAND_KEYWORDS})\b\s*(.*)", re.IGNORECASE)
@@ -180,6 +180,11 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                 (f"{p}create room <number|id>",
                  "Give an identity that has no Profile Room (after unlinking it) a new one, starting from its "
                  "current profile."),
+                (f"{p}posters [add|remove <user>]",
+                 "Run in a Profile Room: list who besides its owner may post as its identity there, or (owner or "
+                 "bridge admin only) allow or stop someone, from any homeserver, by their Matrix ID. Their posts, "
+                 "replies, polls, reactions and reposts in that room go out as its identity; they're invited if "
+                 "they aren't in it."),
             ],
         ),
         "general": (
@@ -1332,6 +1337,10 @@ async def _run_command(app: FastAPI, room_id: str, sender: str, keyword: str, ar
         await _handle_disallow(app, room_id, sender, argument)
     elif keyword == "allowed":
         await _handle_allowed(app, room_id, sender)
+    elif keyword == "posters":
+        from bridge.profile_posters import handle_command as handle_posters
+
+        await handle_posters(app, room_id, sender, argument)
     elif keyword == "set":
         from bridge.user_settings import SettingError, describe
 
