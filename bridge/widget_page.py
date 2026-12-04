@@ -450,6 +450,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       .then((data) => {
         toast(data.already ? "Already in Matrix." : "Imported.", true);
         post.already_imported = true;
+        post.just_imported = true;
         post.matrix_room_id = data.room_id;
         post.matrix_event_id = data.event_id;
         if (onDone) onDone();
@@ -506,9 +507,9 @@ PAGE = Page(build_page(r"""<!doctype html>
         { icon: "thumb-up", count: counts.reactions, title: "Reactions" },
       ],
       actions: [post.already_imported
-        ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
+        ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
-          ? postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))
+          ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange))
           : postActionLink("Open on the web", post.url)],
     });
   }
