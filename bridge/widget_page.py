@@ -169,7 +169,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // Someone of another homeserver without a grant here: the bridge loads
   // nothing for them, so only these are asked of it.
   let outsider = false;
-  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|direct_login\/)/;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|direct_login\/)/;
 
   async function establishSession() {
     const creds = await getOpenIdToken();
@@ -207,7 +207,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
     if (bridge.absent) throw new Error(NO_BRIDGE);
-    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load that for users of other homeservers.");
+    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("That needs a profile.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     let body;
@@ -572,7 +572,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (!usable.length && outsider) throw new Error(NOT_ALLOWED);
     return usable;
   }
-  const NOT_ALLOWED = "This server doesn't load posts for users of other homeservers. Allow loading from relays in Settings.";
+  const NOT_ALLOWED = "Posts load straight from the relays you allow. Allow some in Settings to see them.";
 
   // Which of posts are in Matrix isn't waited for: each card is told
   // (renderPostCard) if its post turns out to be.
@@ -1007,7 +1007,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
-      myAvatar = outsider ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_avatar"), { headers: { Authorization: "Bearer " + sessionId } })
+      myAvatar = bridge.absent ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_avatar"), { headers: { Authorization: "Bearer " + sessionId } })
         .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
     }
     return myAvatar;
@@ -1016,7 +1016,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const p = ctx.profile;
     app.appendChild(profileAd(Object.assign({
       network: "Nostr", name: p.display_name, handle: p.handle, avatar: loadMyAvatar(), access: p.access, problem: p.problem, custom: p.custom,
-      domain: ctx.domain, server: (ctx.matrix_user_id || ctx.user || "").replace(/^[^:]*:/, ""), repository: REPOSITORY,
+      domain: ctx.domain, server: (ctx.matrix_user_id || ctx.user || "").replace(/^[^:]*:/, ""), pitch: "With a Nostr bridge, you can post to Matrix and Nostr all with one account.", repository: REPOSITORY,
     }, options)));
   }
   function renderSectionAd(app, p) {

@@ -418,7 +418,7 @@ async def my_avatar(request: Request) -> Response:
     homeserver = request.app.state.homeserver
     try:
         mxc = str((await homeserver.get_profile(user)).get("avatar_url") or "")
-        download = await homeserver.download_media(mxc)
+        download = await homeserver.download_media(mxc) if mxc else None
     except HomeserverError:
         download = None
     if download is None or download.content_type.split(";", 1)[0].strip().lower() not in _AVATAR_TYPES:
