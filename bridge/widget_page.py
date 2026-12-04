@@ -1650,7 +1650,13 @@ PAGE = Page(build_page(r"""<!doctype html>
     const typeSelect = dropdown(RULE_TYPES, "mxid", () => syncTierVisibility(), "Rule type");
     const tierSelect = dropdown(["shadow", "full"], "shadow", null, "Tier");
     const valueInput = el("input", { type: "text", placeholder: "@user:example.org, example.org, !room:example.org, or #alias:example.org" });
-    function syncTierVisibility() { tierSelect.classList.toggle("hidden", typeSelect.value === "room"); }
+    // Filled in once the grants load, and only when the bridge has more than one domain.
+    const domainSlot = el("span", {});
+    let domainSelect = null;
+    function syncTierVisibility() {
+      tierSelect.classList.toggle("hidden", typeSelect.value === "room");
+      domainSlot.classList.toggle("hidden", typeSelect.value === "room");
+    }
     syncTierVisibility();
     const statusLine = el("div", { class: "sub", text: "" });
     const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
@@ -1658,6 +1664,11 @@ PAGE = Page(build_page(r"""<!doctype html>
     function loadGrants() {
       api("/widget/api/admin/grants").then((data) => {
         statusLine.textContent = "Third-party access is currently " + (data.third_party_access ? "ON" : "OFF") + ".";
+        if (!domainSelect && (data.domains || []).length > 1) {
+          domainSelect = dropdown([{ value: "", label: "domain: as before" }].concat(
+            data.domains.map((d) => ({ value: d, label: "new IDs on " + d }))), "", null, "Domain for new IDs");
+          domainSlot.appendChild(domainSelect);
+        }
         list.innerHTML = "";
         if (!data.grants.length) { list.appendChild(el("div", { class: "muted", text: "No grants yet." })); return; }
         data.grants.forEach((g) => {
@@ -1665,7 +1676,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           list.appendChild(el("div", { class: "list-item" }, [
             el("div", { class: "meta" }, [
               el("div", { class: "name", text: g.rule_type + ": " + g.value }),
-              el("div", { class: "note", text: "tier: " + g.tier + " · granted by " + g.granted_by }),
+              el("div", { class: "note", text: "tier: " + g.tier + (g.domain ? " · new IDs on " + g.domain : "") + " · granted by " + g.granted_by }),
             ]),
             small(banned
               ? plainButton("Unban", (e) => doAction("/widget/api/admin/allow", { rule_type: g.rule_type, value: g.value, tier: "shadow" }, e.currentTarget).then(loadGrants))
@@ -1679,13 +1690,14 @@ PAGE = Page(build_page(r"""<!doctype html>
       el("h2", { text: "Third-party access" }),
       el("div", { class: "sub", text: "Let a user, a homeserver, or a single already-bridged room's replies and reactions use this bridge. Mxid and homeserver grants are shadow (an identity made for them, mirroring their Matrix name and avatar) or full (their own profiles); a room is always shadow. A homeserver grant asks for a confirm reply in the room." }),
       statusLine,
-      el("div", { class: "row" }, [typeSelect, tierSelect]),
+      el("div", { class: "row" }, [typeSelect, tierSelect, domainSlot]),
       el("div", { class: "row" }, [
         valueInput,
         primaryButton("Grant", (e) => {
           if (!valueInput.value.trim()) return;
           const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };
           if (typeSelect.value !== "room") body.tier = tierSelect.value;
+          if (typeSelect.value !== "room" && domainSelect && domainSelect.value) body.domain = domainSelect.value;
           doAction("/widget/api/admin/allow", body, e.target).then(() => { valueInput.value = ""; loadGrants(); });
         }),
         dangerButton("Disallow", (e) => {

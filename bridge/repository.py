@@ -164,13 +164,19 @@ class ThirdPartyAllow:
     content only, never commands). ``tier`` is ``full`` or ``shadow``, or
     for an ``mxid`` row ``banned``; a ``room`` row is always ``shadow``.
     The most specific row wins: mxid (ban included), then homeserver, then
-    room. ``granted_by``/``granted_at`` are for the record only."""
+    room. ``granted_by``/``granted_at`` are for the record only.
+
+    ``domain``: on an ``mxid`` or ``homeserver`` row, the domain (one of
+    the bridge's, ``bridge.domains``) the granted users' new IDs go on.
+    None for the primary (or, on an mxid row, their homeserver grant's).
+    Never on a ``room`` row or a ban."""
 
     rule_type: str
     value: str
     tier: str
     granted_by: str
     granted_at: str
+    domain: str | None = None
 
 
 class BridgeRepository(Protocol):
@@ -265,15 +271,18 @@ class BridgeRepository(Protocol):
     async def put_relay_refusal(self, refusal: RelayRefusal) -> None: ...
 
     # -- third-party access ----------------------------------------------
-    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str) -> None:
+    async def add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str, domain: str | None = None
+    ) -> None:
         """Grant (or regrant, overwriting the tier: this is also how an mxid
-        ban is lifted)."""
+        ban is lifted). ``domain=None`` keeps a regranted row's domain."""
         ...
 
     async def remove_third_party_allow(self, rule_type: str, value: str) -> None: ...
 
     async def set_third_party_ban(self, mxid: str, *, granted_by: str, now: str) -> None:
-        """A stored ban for one user, outranking any homeserver or room grant."""
+        """A stored ban for one user, outranking any homeserver or room
+        grant. Clears the row's domain."""
         ...
 
     async def list_third_party_allows(self) -> list[ThirdPartyAllow]: ...

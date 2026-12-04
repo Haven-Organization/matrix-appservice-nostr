@@ -31,6 +31,8 @@ def _fields(obj, prefix=""):
 def test_every_config_field_is_registered(config) -> None:
     keys = {d.key for d in bridge_settings.known_settings()}
     for section in dataclasses.fields(BridgeConfig):
+        if section.metadata.get("runtime"):
+            continue  # kept by the bridge as it runs, not read from config.yaml
         value = getattr(config, section.name)
         for name in _fields(value):
             assert f"{section.name}.{name}" in keys, f"{section.name}.{name} isn't registered"

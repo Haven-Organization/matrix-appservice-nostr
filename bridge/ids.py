@@ -33,7 +33,6 @@ from bridge.homeserver_client import HomeserverError
 from bridge.nostr import secp256k1
 from bridge.repository import NostrId, RetiredName
 from bridge.signing import id_key_purpose
-from bridge.users import localpart
 
 logger = logging.getLogger(__name__)
 
@@ -130,13 +129,16 @@ def _reserved(config, name: str) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in config.bridge.reserved_ids)
 
 
-async def availability_problem(app: FastAPI, name: str, sender: str) -> Rejection | None:
+async def availability_problem(
+    app: FastAPI, name: str, sender: str, keep_domain: str | None = None
+) -> Rejection | None:
     """Whether ``sender`` may take ``name`` (a stored name, syntax already
-    checked)."""
+    checked). It must be on the domain their new IDs go on, or on
+    ``keep_domain`` (an ID renamed where it already is)."""
     config = app.state.config
     handle = domains.handle(config, name)
     local, domain = domains.split(config, name)
-    if domain != domains.user_domain(config, sender):
+    if domain != domains.user_domain(config, sender) and domain != keep_domain:
         return Rejection(RejectionKind.INVALID, f"Your Nostr IDs are @{domains.user_domain(config, sender)}.")
     if _reserved(config, local):
         return Rejection(RejectionKind.RESERVED, f"{handle} is reserved.")
@@ -149,11 +151,12 @@ async def availability_problem(app: FastAPI, name: str, sender: str) -> Rejectio
     retired = await repository.get_retired_name(name)
     if retired is not None and retired.matrix_user_id != sender:
         return Rejection(RejectionKind.TAKEN, f"{handle} is already taken.")
-    if local != localpart(sender):
-        # Someone else's Matrix username is theirs on Nostr too, on the
-        # domain of their homeserver.
-        found = domains.entry(config, domain)
-        mxid = f"@{local}:{found.matrix_server_name if found is not None else config.homeserver.server_name}"
+    # Someone else's Matrix username is theirs on Nostr too, on the domain
+    # of their homeserver (a user of another homeserver with the same
+    # localpart doesn't get it, granted that domain or not).
+    found = domains.entry(config, domain)
+    mxid = f"@{local}:{found.matrix_server_name if found is not None else config.homeserver.server_name}"
+    if mxid != sender:
         if await _user_exists(app, mxid):
             return Rejection(RejectionKind.TAKEN, f"{handle} is reserved for {mxid}.")
     return None
@@ -174,9 +177,11 @@ async def _user_exists(app: FastAPI, mxid: str) -> bool:
     return True
 
 
-async def check_new_name(app: FastAPI, name: str, sender: str) -> Rejection | None:
+async def check_new_name(app: FastAPI, name: str, sender: str, keep_domain: str | None = None) -> Rejection | None:
     """``name`` is a stored name (see ``bridge.domains``)."""
-    return syntax_problem(app.state.config, domains.local_part(name)) or await availability_problem(app, name, sender)
+    return syntax_problem(app.state.config, domains.local_part(name)) or await availability_problem(
+        app, name, sender, keep_domain
+    )
 
 
 async def suggest_available(app: FastAPI, text: str, sender: str) -> str | None:
@@ -265,8 +270,15 @@ async def find_own_id(app: FastAPI, matrix_user_id: str, reference: str) -> Nost
     if reference.isdigit():
         number = int(reference)
         return ids[number - 1] if 1 <= number <= len(ids) else None
-    name = domains.requested(app.state.config, matrix_user_id, reference)
-    return next((i for i in ids if i.name == name), None)
+    config = app.state.config
+    name = domains.requested(config, matrix_user_id, reference)
+    found = next((i for i in ids if i.name == name), None)
+    if found is None:
+        # One on another domain than their new IDs go on (made before a
+        # grant chose a domain for them): by its name on its own domain.
+        found = next((i for i in ids if domains.requested(
+            config, matrix_user_id, reference, domain=domains.domain_of(config, i.name)) == i.name), None)
+    return found
 
 
 def id_number(ids: list[NostrId], nostr_id: NostrId) -> int:
@@ -293,7 +305,9 @@ async def rename_problem(app: FastAPI, nostr_id: NostrId, new_name: str) -> Reje
     config = app.state.config
     if new_name == nostr_id.name:
         return Rejection(RejectionKind.OWN, f"It's already called {domains.handle(config, new_name)}.")
-    return rename_cooldown_problem(config, nostr_id) or await check_new_name(app, new_name, nostr_id.matrix_user_id)
+    return rename_cooldown_problem(config, nostr_id) or await check_new_name(
+        app, new_name, nostr_id.matrix_user_id, keep_domain=domains.domain_of(config, nostr_id.name)
+    )
 
 
 async def rename_id(app: FastAPI, nostr_id: NostrId, new_name: str) -> NostrId:

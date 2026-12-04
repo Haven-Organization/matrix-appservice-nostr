@@ -615,11 +615,14 @@ async def admin_grants(request: Request) -> JSONResponse:
     return JSONResponse({
         "third_party_access": request.app.state.config.bridge.third_party_access,
         "grants": [{"rule_type": g.rule_type, "value": g.value, "tier": g.tier, "granted_by": g.granted_by,
-                    "granted_at": g.granted_at} for g in grants],
+                    "granted_at": g.granted_at, "domain": g.domain} for g in grants],
+        "domains": domains.all_domains(request.app.state.config),
     }, headers={"Cache-Control": "no-store"})
 
 
-def _grant_argument(body: dict[str, Any], *, with_tier: bool) -> str:
+def _grant_argument(body: dict[str, Any], *, with_tier: bool, config: Any = None) -> str:
+    """``config`` given: ``domain`` in the body is allowed (an mxid or
+    homeserver grant choosing where new IDs go) and checked."""
     from bridge.commands import _ALLOW_RULE_TYPES
 
     rule_type, value, tier = body.get("rule_type"), body.get("value"), body.get("tier")
@@ -628,6 +631,14 @@ def _grant_argument(body: dict[str, Any], *, with_tier: bool) -> str:
     argument = f"{rule_type} {value.strip()}"
     if with_tier and rule_type != "room" and isinstance(tier, str) and tier.strip():
         argument += f" {tier.strip()}"
+    domain = body.get("domain")
+    if config is not None and isinstance(domain, str) and domain.strip():
+        domain = domain.strip().lower().rstrip(".")
+        if rule_type == "room":
+            raise HTTPException(400, "A room grant can't choose a domain.")
+        if not domains.is_ours(config, domain):
+            raise HTTPException(400, f"{domain} isn't one of this bridge's domains ({', '.join(domains.all_domains(config))}).")
+        argument += f" domain {domain}"
     return argument
 
 
@@ -639,7 +650,7 @@ async def admin_allow(request: Request) -> JSONResponse:
 
     body = await _body(request)
     user = await _admin(request)
-    await _handle_allow(request.app, "", user, _grant_argument(body, with_tier=True))
+    await _handle_allow(request.app, "", user, _grant_argument(body, with_tier=True, config=request.app.state.config))
     return JSONResponse({"ok": True})
 
 

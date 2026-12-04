@@ -130,7 +130,7 @@ Every ID's handle is answered at `https://<bridge.domain>/.well-known/nostr.json
 
 The bridge itself is `_@<bridge.domain>`, shown by Nostr apps as just the domain.
 
-**More than one domain** (`bridge.additional_domains`): users of another homeserver can have their IDs on a domain of their own, `name@<their domain>`, with names separate per domain. That domain answers NIP-05 for its own IDs only, and its relay address (the same relay) is the one their profiles, relay lists and media links name.
+**More than one domain** (`bridge.additional_domains`): users of another homeserver can have their IDs on a domain of their own, `name@<their domain>`, with names separate per domain, and an admin's grant can put another homeserver's users' new IDs on any of the bridge's domains. That domain answers NIP-05 for its own IDs only, and its relay address (the same relay) is the one their profiles, relay lists and media links name.
 
 ## Following Nostr accounts
 

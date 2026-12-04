@@ -8,15 +8,21 @@ An ID's stored name says it: a name on the primary domain is stored bare
 goes through ``handle``; everything that takes one typed by a user goes
 through ``requested``.
 
-Whose IDs are on which domain: a Matrix user's homeserver decides. Users of
-an additional domain's ``matrix_server_name`` get their IDs there, everyone
-else on the primary domain. Who may have an ID at all is unchanged
-(grants for users of other homeservers).
+Whose IDs are on which domain: users of an additional domain's
+``matrix_server_name`` get their new IDs there. A user of another
+homeserver whose grant (``[allow ... domain <d>``) names a domain gets
+them on that one: their own mxid grant's domain if it names one, else
+their homeserver grant's. Everyone else gets them on the primary domain.
+That only decides where new IDs go: an existing ID stays where it is.
+Who may have an ID at all is unchanged (grants for users of other
+homeservers). The grants' domains are kept in memory
+(``set_grant_domains``), refreshed whenever a grant changes, since
+``user_domain`` is asked synchronously.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 from bridge.additional_domains import AdditionalDomain
 
@@ -40,15 +46,53 @@ def is_ours(config: Any, domain: str) -> bool:
     return domain.lower().rstrip(".") in all_domains(config)
 
 
+def _grant_map(config: Any) -> dict:
+    found = getattr(config, "grant_domains", None)
+    return found if isinstance(found, dict) else {}
+
+
+def set_grant_domains(config: Any, grants: Iterable[Any]) -> None:
+    """Remember the domain each grant (``ThirdPartyAllow`` rows) chose.
+    Changes the dict every config derived from the same file shares, in
+    place."""
+    found = getattr(config, "grant_domains", None)
+    if not isinstance(found, dict):
+        return
+    chosen = {(g.rule_type, g.value.lower()): g.domain for g in grants
+              if g.rule_type in ("mxid", "homeserver") and getattr(g, "domain", None)}
+    found.clear()
+    found.update(chosen)
+
+
+def granted_domain(config: Any, mxid: str) -> str | None:
+    """The domain ``mxid``'s grant chose: their own mxid grant's if it
+    names one, else their homeserver grant's. None for a user of this
+    bridge's own homeserver, with no grant naming a domain, or one naming
+    a domain this bridge no longer has."""
+    server = mxid.partition(":")[2].lower()
+    if not server or server == config.homeserver.server_name.lower():
+        return None
+    grants = _grant_map(config)
+    for key in (("mxid", mxid.lower()), ("homeserver", server)):
+        domain = grants.get(key)
+        if domain and is_ours(config, domain):
+            return domain.lower().rstrip(".")
+    return None
+
+
 def user_domain(config: Any, mxid: str) -> str:
-    """The domain ``mxid``'s IDs are on."""
+    """The domain ``mxid``'s new IDs go on: their homeserver's own
+    additional domain, else the one their grant chose, else the primary."""
     server = mxid.partition(":")[2].lower()
     found = next((d for d in _entries(config) if d.matrix_server_name == server), None)
-    return found.domain if found is not None else config.bridge.domain
+    if found is not None:
+        return found.domain
+    return granted_domain(config, mxid) or config.bridge.domain
 
 
 def has_own_domain(config: Any, mxid: str) -> bool:
-    """Whether ``mxid``'s homeserver has an additional domain of its own."""
+    """Whether ``mxid``'s new IDs go on an additional domain (their
+    homeserver's own, or one their grant chose)."""
     return user_domain(config, mxid) != config.bridge.domain
 
 
@@ -77,10 +121,12 @@ def handle(config: Any, name: str) -> str:
     return f"{local}@{domain}"
 
 
-def requested(config: Any, mxid: str, text: str) -> str | None:
+def requested(config: Any, mxid: str, text: str, domain: str | None = None) -> str | None:
     """What ``mxid`` typed as a name of theirs (``q``, ``Q``, ``q@<their
-    domain>``), as a stored name. None if it names another domain."""
-    domain = user_domain(config, mxid)
+    domain>``), as a stored name. None if it names another domain.
+    ``domain`` is the one a bare name is on (default: where ``mxid``'s new
+    IDs go)."""
+    domain = domain or user_domain(config, mxid)
     name = text.strip().lower().removeprefix("@")
     if "@" in name:
         name, _, at_domain = name.partition("@")

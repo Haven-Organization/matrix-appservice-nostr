@@ -285,6 +285,9 @@ def create_app(
         app.state.config = config
         app.state.repository = repository or open_repository(config)
         app.state.config = await effective_config(config, app.state.repository)
+        from bridge.shadow_ids import load_grant_domains
+
+        await load_grant_domains(app)  # before anything makes an ID (bridge.domains)
         settings = app.state.config
         app.state.vault = KeyVault(config.nostr.key_encryption_secret)
         app.state.signer = Signer(app.state.repository, app.state.vault)

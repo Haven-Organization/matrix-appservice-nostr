@@ -290,12 +290,14 @@ Lists the current bans, manual and automatic, with when each ends and why.
 
 ### `[allow mxid|homeserver|room <value> [full|shadow]`
 
-**Syntax:** `[allow mxid @user:example.org [full|shadow]`, `[allow homeserver example.org [full|shadow]` (the tier is `shadow` if you don't say), or `[allow room [!roomid:example.org|#alias:example.org]` (no tier: always `shadow`; the room is optional).
+**Syntax:** `[allow mxid @user:example.org [full|shadow] [domain <domain>]`, `[allow homeserver example.org [full|shadow] [domain <domain>]` (the tier is `shadow` if you don't say), or `[allow room [!roomid:example.org|#alias:example.org]` (no tier: always `shadow`; the room is optional).
 
 Lets users of another homeserver use the bridge:
 
 - `mxid`/`homeserver`: one Matrix user, or everyone on a homeserver, at `full` (their own Profile Rooms, DMs, every command) or `shadow` (a Nostr ID the bridge makes for them, mirroring their Matrix display name and avatar; `[follow`, `[join`, replying and reacting everywhere, but nothing that makes or changes a profile). An `mxid` grant takes effect at once. A `homeserver` grant (trusting everyone on a server you don't control) asks for a **confirm** reply first, which must come from a bridge admin.
 - `room`: anyone at all, from any homeserver, gets a shadow ID just by replying, reacting or voting in this one already-bridged room, with no vetting of who they are or where they're from. Always `shadow`, and **only** for that room and only for those passive things: it does **not** let them run commands, not even `[follow` (that would follow an account as this bridge, into a room the grant was never meant to cover). Getting in through one room's grant gives nothing in any other room. It's stored even if the bot isn't in the room yet (you're warned, and it applies once the bot is). Takes a room ID, a `#alias:example.org`, or nothing at all, meaning the room you're in, as long as the bridge already uses it for something (a Profile Room, an account's room, a DM, a Concord channel, a group, ...).
+
+- `domain <domain>` (`mxid` and `homeserver` only, one of the bridge's domains: `bridge.domain` or one of `bridge.additional_domains`): the domain the granted users' **new** Nostr IDs go on. Their default name keeps their homeserver in it wherever it is (`@alice:other.org` gets `alice_other.org@example.com`), so it is never the name of that domain's own users; that domain's names are separate from the primary's. Leave it out to keep the grant's current domain (none means the primary domain); name `bridge.domain` to go back to the primary. Their own `mxid` grant's domain counts first, then their homeserver grant's. Users of a homeserver that has an additional domain of its own always get that one. IDs they already have never move: `[rename` keeps an ID on its domain. A room grant can't take a domain, and a ban clears it. Re-running `[allow` to change only the domain still sets the tier, so say `full` again if it was.
 
 The most specific grant wins: an `mxid` grant (a ban included, see `[disallow`) over a `homeserver` grant, over a `room` grant for the room the action happens in (which only counts for passive things, never commands).
 
@@ -311,7 +313,7 @@ Either way, nothing they already have is deleted: their IDs, keys, followers, fo
 
 ### `[allowed`
 
-Lists every grant, by kind, with its tier (`banned` for a banned user) and who granted it, and whether `bridge.third_party_access` is on.
+Lists every grant, by kind, with its tier (`banned` for a banned user), the domain its new IDs go on where it names one, and who granted it, and whether `bridge.third_party_access` is on.
 
 The [widget](#widget) has the same for admins: a **Third-party access** card listing grants, with a form to add one and a button to revoke each.
 

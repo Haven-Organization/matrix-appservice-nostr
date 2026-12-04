@@ -354,6 +354,10 @@ class BridgeConfig:
     spam: Any = None
     webxdc: WebxdcSection = field(default_factory=WebxdcSection)
     encrypted_media: EncryptedMediaSection = field(default_factory=EncryptedMediaSection)
+    # Not from config.yaml: the domain each [allow grant chose, kept by
+    # bridge.domains.set_grant_domains. One dict, shared by every config
+    # derived from this one (dataclasses.replace carries it over).
+    grant_domains: dict = field(default_factory=dict, compare=False, repr=False, metadata={"runtime": True})
 
 
 def _encrypted_media_section(raw: dict[str, Any]) -> EncryptedMediaSection:

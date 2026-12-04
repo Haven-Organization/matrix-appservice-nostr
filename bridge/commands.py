@@ -258,17 +258,19 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
             "Admin",
             "Moderating the bridge's relay and who may use the bridge, gated to bridge admins.",
             [
-                (f"{p}allow mxid|homeserver|room <value> [full|shadow]",
+                (f"{p}allow mxid|homeserver|room <value> [full|shadow] [domain <domain>]",
                  "Let users of another homeserver use the bridge: one user (mxid) or a whole homeserver, at "
                  '"full" access (their own Profile Rooms, DMs, everything) or "shadow" (the default: a Nostr '
                  "identity made for them that mirrors their Matrix name and avatar; following, replying and "
-                 "reacting, but no profile of their own). A homeserver asks for a confirm first. room: anyone "
+                 "reacting, but no profile of their own). A homeserver asks for a confirm first. domain: which "
+                 "of the bridge's domains their new IDs go on (existing IDs stay put; leaving it out keeps the "
+                 "grant's current one). room: anyone "
                  "replying, reacting or voting in that one already-bridged room, always shadow, never covering "
                  "commands even there; takes a room ID or #alias, or nothing to mean this room."),
                 (f"{p}disallow mxid|homeserver|room <value>",
                  "Remove a homeserver or room grant. For an mxid, bans that user instead, overriding any "
                  f'homeserver or room grant; "{p}allow mxid" lifts it. Nothing they already have is deleted.'),
-                (f"{p}allowed", "List every grant, with its tier, and whether third-party access is on."),
+                (f"{p}allowed", "List every grant, with its tier and domain, and whether third-party access is on."),
                 (f"{p}ban <npub|handle|IP> [1h|6h|1d|7d|30d|forever] [purge] [reason]",
                  "Ban an account or address from the relay (7 days by default). purge also removes their "
                  "events from Matrix."),
@@ -581,9 +583,14 @@ async def _handle_rename(app: FastAPI, room_id: str, sender: str, argument: str)
     if target is None:
         await notice(app, room_id, f'You don\'t have an ID "{words[0]}". "{prefix}id" lists yours.')
         return
-    new_name = domains.requested(config, sender, words[1])
+    # A bare new name stays on the ID's own domain: renaming never moves
+    # an ID unless the new name says so (and then only to their domain).
+    current = domains.domain_of(config, target.name)
+    new_name = domains.requested(config, sender, words[1], domain=current) or domains.requested(config, sender, words[1])
     if new_name is None:
-        await notice(app, room_id, f"Your Nostr IDs are always @{domains.user_domain(config, sender)}.")
+        mine = domains.user_domain(config, sender)
+        where = f"@{mine}" if mine == current else f"@{current} or @{mine}"
+        await notice(app, room_id, f"Your Nostr IDs are always {where}.")
         return
     problem = await ids.rename_problem(app, target, new_name)
     if problem is not None:
@@ -1050,8 +1057,9 @@ ALLOW_HOMESERVER_ACTION = "allow_homeserver"
 
 def _allow_usage(p: str) -> str:
     return (
-        f"Usage: {p}allow mxid @user:example.org [full|shadow] | "
-        f"{p}allow homeserver example.org [full|shadow] (tier defaults to shadow if omitted) | "
+        f"Usage: {p}allow mxid @user:example.org [full|shadow] [domain <domain>] | "
+        f"{p}allow homeserver example.org [full|shadow] [domain <domain>] (tier defaults to shadow if omitted; "
+        "domain is where their new Nostr IDs go, one of this bridge's, and is kept if omitted) | "
         f"{p}allow room [!roomid:example.org|#alias:example.org] (always shadow -- passive content only, "
         "doesn't cover commands; room is optional if the CURRENT room is already bridged as something)"
     )
@@ -1128,6 +1136,23 @@ async def _handle_allow(app: FastAPI, room_id: str, sender: str, argument: str) 
         return
     rule_type = parts[0].lower()
     repository = app.state.repository
+    lowered = [part.lower() for part in parts]
+    if "domain" in lowered[1:] and rule_type == "room":
+        await notice(app, room_id, "A room grant can't choose a domain. Grant the user (mxid) or their "
+                                   "homeserver with one instead.")
+        return
+    domain = None
+    if "domain" in lowered[2:]:
+        at = lowered.index("domain", 2)
+        if at != len(parts) - 2:
+            await notice(app, room_id, _allow_usage(p))
+            return
+        domain = parts[at + 1].lower().rstrip(".")
+        parts = parts[:at]
+        if not domains.is_ours(config, domain):
+            await notice(app, room_id, f'"{domain}" isn\'t one of this bridge\'s domains '
+                                       f"({', '.join(domains.all_domains(config))}).")
+            return
     if rule_type == "room":
         if len(parts) > 2:
             await notice(app, room_id, _allow_usage(p))
@@ -1159,8 +1184,9 @@ async def _handle_allow(app: FastAPI, room_id: str, sender: str, argument: str) 
         if not _MXID_RE.match(value):
             await notice(app, room_id, f"{value} doesn't look like a valid MXID (e.g. @user:example.org).")
             return
-        await repository.add_third_party_allow("mxid", value, tier, granted_by=sender, now=_now_iso())
-        await notice(app, room_id, f"Allowed {value} to use this bridge at {tier} tier.")
+        await repository.add_third_party_allow("mxid", value, tier, granted_by=sender, now=_now_iso(), domain=domain)
+        await shadow_ids.load_grant_domains(app)
+        await notice(app, room_id, f"Allowed {value} to use this bridge at {tier} tier.{_domain_note(domain)}")
         return
     # A whole homeserver: everyone on a server you don't control, so confirmed first.
     if not _HOMESERVER_RE.match(value):
@@ -1172,28 +1198,39 @@ async def _handle_allow(app: FastAPI, room_id: str, sender: str, argument: str) 
         f"⚠️ This will let EVERY user on {value} use this bridge at {tier} tier -- that's every account on a "
         f'server you don\'t control, not just people you already trust. This can be undone later with "{undo}" '
         f'(though any identity already provisioned under it stays around until deleted -- see "{p}delete profile").'
+        f"{_domain_note(domain)}"
     )
     rich = (
         f"<p>⚠️ This will let EVERY user on <strong>{html.escape(value)}</strong> use this bridge at {tier} tier "
         "-- that's every account on a server you don't control, not just people you already trust. This can be "
         f"undone later with <code>{html.escape(undo)}</code> (though any identity already provisioned under it "
-        "stays around until deleted).</p>"
+        f"stays around until deleted).{html.escape(_domain_note(domain))}</p>"
     )
     await confirm.ask(app, room_id, action=ALLOW_HOMESERVER_ACTION, user=sender,
-                      args={"homeserver": value, "tier": tier}, plain=plain, rich=rich)
+                      args={"homeserver": value, "tier": tier, "domain": domain}, plain=plain, rich=rich)
+
+
+def _domain_note(domain: str | None) -> str:
+    return f" Their new Nostr IDs go on {domain}." if domain else ""
 
 
 async def _execute_allow_homeserver(app: FastAPI, room_id: str, sender: str, args: dict[str, Any]) -> None:
     """A "confirm" to "[allow homeserver": a bridge-wide admin action, so
     whoever confirms must (still) be an admin."""
-    homeserver, tier = args.get("homeserver"), args.get("tier")
+    homeserver, tier, domain = args.get("homeserver"), args.get("tier"), args.get("domain")
     if not isinstance(homeserver, str) or tier not in _ALLOW_TIERS:
+        return
+    if domain is not None and not (isinstance(domain, str) and domains.is_ours(app.state.config, domain)):
+        await notice(app, room_id, f"{domain} is no longer one of this bridge's domains; nothing was changed.")
         return
     if not await is_admin(app.state.config, app.state.homeserver, sender):
         await notice(app, room_id, "Only a bridge admin can confirm this.")
         return
-    await app.state.repository.add_third_party_allow("homeserver", homeserver, tier, granted_by=sender, now=_now_iso())
-    await notice(app, room_id, f"Allowed every user on {homeserver} to use this bridge at {tier} tier.")
+    await app.state.repository.add_third_party_allow(
+        "homeserver", homeserver, tier, granted_by=sender, now=_now_iso(), domain=domain
+    )
+    await shadow_ids.load_grant_domains(app)
+    await notice(app, room_id, f"Allowed every user on {homeserver} to use this bridge at {tier} tier.{_domain_note(domain)}")
 
 
 confirm.register(ALLOW_HOMESERVER_ACTION, _execute_allow_homeserver)
@@ -1237,6 +1274,7 @@ async def _handle_disallow(app: FastAPI, room_id: str, sender: str, argument: st
             await notice(app, room_id, f"{value} doesn't look like a valid MXID (e.g. @user:example.org).")
             return
         await repository.set_third_party_ban(value, granted_by=sender, now=_now_iso())
+        await shadow_ids.load_grant_domains(app)
         await notice(
             app, room_id,
             f"Banned {value} from this bridge. This overrides any homeserver- or room-level grant for them "
@@ -1245,6 +1283,7 @@ async def _handle_disallow(app: FastAPI, room_id: str, sender: str, argument: st
         return
     value = value.lower()
     await repository.remove_third_party_allow("homeserver", value)
+    await shadow_ids.load_grant_domains(app)
     await notice(
         app, room_id,
         f"Removed the homeserver grant for {value}. Any identity already provisioned under it stays around until "
@@ -1268,7 +1307,8 @@ async def _handle_allowed(app: FastAPI, room_id: str, sender: str) -> None:
         matching = [g for g in grants if g.rule_type == rule_type]
         if matching:
             lines.append(f"{rule_type}:")
-            lines.extend(f"- {g.value}: {g.tier} (by {g.granted_by})" for g in matching)
+            lines.extend(f"- {g.value}: {g.tier}{f', new IDs on {g.domain}' if g.domain else ''} (by {g.granted_by})"
+                         for g in matching)
     await notice(app, room_id, "\n".join(lines))
 
 

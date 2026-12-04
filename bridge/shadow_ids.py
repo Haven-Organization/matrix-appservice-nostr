@@ -91,11 +91,28 @@ def default_id_name(config, mxid: str) -> str:
     """The name a shadow ID is made with, and the one a bare
     ``[create profile`` uses: the same rule for both, so that creating a
     profile finds the shadow ID and upgrades it rather than making a
-    second one. A stored name: users of a homeserver with a domain of its
-    own (``bridge.additional_domains``) get their username on that domain."""
-    if domains.has_own_domain(config, mxid):
-        return domains.stored(config, localpart(mxid), domains.user_domain(config, mxid))
-    return third_party_name(mxid) if is_third_party(config, mxid) else localpart(mxid)
+    second one. A stored name, on the domain their new IDs go on (see
+    ``bridge.domains``): users of a homeserver with a domain of its own get
+    their username there; other users of other homeservers get
+    ``third_party_name`` wherever they are, the domain a grant chose
+    included, so it can never be the name of that domain's own users."""
+    domain = domains.user_domain(config, mxid)
+    own = next((d for d in config.bridge.additional_domains if d.matrix_server_name == mxid.partition(":")[2].lower()), None)
+    if own is not None or not is_third_party(config, mxid):
+        return domains.stored(config, localpart(mxid), domain)
+    return domains.stored(config, third_party_name(mxid), domain)
+
+
+async def load_grant_domains(app: FastAPI) -> None:
+    """Read the domain each grant chose into memory, for
+    ``domains.user_domain``: at startup, before anything makes an ID, and
+    after every change to a grant."""
+    grants = await app.state.repository.list_third_party_allows()
+    seen: set[int] = set()
+    for config in (getattr(app.state, "config", None), getattr(app.state, "base_config", None)):
+        if config is not None and id(config) not in seen:
+            seen.add(id(config))
+            domains.set_grant_domains(config, grants)
 
 
 def _is_generated(nostr_id: NostrId) -> bool:

@@ -239,13 +239,15 @@ CREATE TABLE IF NOT EXISTS processed_events (
 
 -- Admin grants letting users of other homeservers use the bridge
 -- ([allow). rule_type: mxid, homeserver or room; tier: full, shadow, or
--- banned (mxid rows only).
+-- banned (mxid rows only). domain: where the granted users' new IDs go
+-- (NULL: the primary domain).
 CREATE TABLE IF NOT EXISTS third_party_allowlist (
     rule_type TEXT NOT NULL,
     value TEXT NOT NULL,
     tier TEXT NOT NULL,
     granted_by TEXT NOT NULL,
     granted_at TEXT NOT NULL,
+    domain TEXT,
     PRIMARY KEY (rule_type, value)
 );
 
@@ -262,6 +264,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     # Set by [unlink: the ID has no Profile Room on purpose, so none is
     # created for it until [link or [create room.
     ("ids", "room_unlinked", "INTEGER NOT NULL DEFAULT 0"),
+    # The domain an [allow grant chose for new IDs (NULL: the primary).
+    ("third_party_allowlist", "domain", "TEXT"),
 )
 
 _INDEXES = """
@@ -1056,13 +1060,16 @@ class SqliteBridgeRepository:
 
     # -- third-party access ----------------------------------------------
 
-    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str) -> None:
+    async def add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, *, granted_by: str, now: str, domain: str | None = None
+    ) -> None:
         await self._run(
             lambda conn: conn.execute(
-                "INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at) VALUES (?, ?, ?, ?, ?) "
+                "INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at, domain) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (rule_type, value) DO UPDATE SET tier = excluded.tier, granted_by = excluded.granted_by, "
-                "granted_at = excluded.granted_at",
-                (rule_type, value, tier, granted_by, now),
+                "granted_at = excluded.granted_at, domain = COALESCE(excluded.domain, third_party_allowlist.domain)",
+                (rule_type, value, tier, granted_by, now, domain),
             )
         )
 
@@ -1074,12 +1081,21 @@ class SqliteBridgeRepository:
         )
 
     async def set_third_party_ban(self, mxid: str, *, granted_by: str, now: str) -> None:
-        await self.add_third_party_allow("mxid", mxid, "banned", granted_by=granted_by, now=now)
+        await self._run(
+            lambda conn: conn.execute(
+                "INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at, domain) "
+                "VALUES ('mxid', ?, 'banned', ?, ?, NULL) "
+                "ON CONFLICT (rule_type, value) DO UPDATE SET tier = excluded.tier, granted_by = excluded.granted_by, "
+                "granted_at = excluded.granted_at, domain = NULL",
+                (mxid, granted_by, now),
+            )
+        )
 
     async def list_third_party_allows(self) -> list[ThirdPartyAllow]:
         def query(conn: Any) -> list[ThirdPartyAllow]:
             rows = conn.execute(
-                "SELECT rule_type, value, tier, granted_by, granted_at FROM third_party_allowlist ORDER BY rule_type, value"
+                "SELECT rule_type, value, tier, granted_by, granted_at, domain FROM third_party_allowlist "
+                "ORDER BY rule_type, value"
             ).fetchall()
             return [ThirdPartyAllow(*row) for row in rows]
 
