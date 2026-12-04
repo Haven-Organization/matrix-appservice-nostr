@@ -42,7 +42,7 @@ from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
-from bridge.widget_ui import font_response
+from bridge.widget_ui import API_MIN, API_VERSION, font_response
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +308,10 @@ async def session(request: Request) -> JSONResponse:
     else:
         raise HTTPException(403, f"This widget only works for accounts on {config.homeserver.server_name}.")
     session_id = _new_session(user, foreign=foreign, outsider=outsider)
-    return JSONResponse({"session_id": session_id, "matrix_user_id": user, "outsider": outsider})
+    return JSONResponse({
+        "session_id": session_id, "matrix_user_id": user, "outsider": outsider,
+        "api": API_VERSION, "api_min": API_MIN,
+    })
 
 
 @router.get("/widget/api/ping")

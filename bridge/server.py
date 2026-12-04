@@ -35,6 +35,7 @@ from bridge.relay_server import RelayHub
 from bridge.relay_server import router as relay_router
 from bridge.spam import SpamGuard
 from bridge.widget import router as widget_router
+from bridge.widget_ui import WidgetCors
 from bridge.publishing import retry_loop
 from bridge.nip05_routes import self_check_soon
 from bridge.nostr.relay_pool import RelayPool
@@ -366,6 +367,7 @@ def create_app(
 
     app = FastAPI(title="matrix-appservice-nostr", description="Matrix <-> Nostr bridge and relay", lifespan=lifespan)
     app.add_middleware(PublicCors)
+    app.add_middleware(WidgetCors)
     # Outermost: the webxdc sandbox host never reaches the bridge's routes.
     from bridge.webxdc_routes import SandboxHost, router as webxdc_router
 

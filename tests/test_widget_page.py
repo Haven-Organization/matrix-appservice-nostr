@@ -67,3 +67,48 @@ def test_the_sidebar_shows_before_the_script_has_loaded(client) -> None:
     nav = re.search(r'<div id="sidebar-nav">(.*?)</div>', page, re.DOTALL).group(1)
     assert re.findall(r'<span class="label">([^<]+)</span>', nav) == ["Home", "Communities", "Profile", "Settings"]
     assert nav.count("<path d=") >= 4 and nav.count(' class="nav-item active"') == 1
+
+
+# -- bundled into an app (widget_ui.export_bundle) ------------------------------------------------
+
+
+def test_a_bundled_copy_names_only_its_own_files(tmp_path) -> None:
+    import json
+
+    from bridge.widget_export import main
+    from bridge.widget_page import DEFAULT_SOURCES
+
+    assert main([str(tmp_path)]) == 0
+    index = (tmp_path / "index.html").read_text()
+    names = re.findall(r'(?:src|href)="([^"]+)"', index)
+    assert names and all(not n.startswith("/") and (tmp_path / n).is_file() for n in names)
+    assert 'http-equiv="Content-Security-Policy"' in index and "/widget/" not in index
+    script = next((tmp_path / "page").glob("*.js")).read_text()
+    assert "const BUNDLED = true;" in script and "set by export_bundle" not in script
+    assert "/*DEFAULT_SOURCES*/" not in script and json.dumps(DEFAULT_SOURCES) in script
+    styles = next((tmp_path / "page").glob("*.css")).read_text()
+    fonts = re.findall(r'url\("\.\./(font/[^"]+)"\)', styles)
+    assert fonts and "/widget/font/" not in styles and all((tmp_path / f).is_file() for f in fonts)
+    example = json.loads((tmp_path / "config.example.json").read_text())
+    assert example["relays"] == DEFAULT_SOURCES["relays"] and example["bridge"]["servers"]
+    with pytest.raises(FileExistsError):
+        main([str(tmp_path)])
+
+
+def test_the_page_served_by_the_bridge_is_not_bundled(client) -> None:
+    script = next(name for name in _files(client) if name.endswith(".js"))
+    assert "const BUNDLED = false; // set by export_bundle" in client.get(f"/widget/page/{script}").text
+
+
+def test_a_bundled_copy_may_call_the_api_from_elsewhere() -> None:
+    from bridge.widget_ui import WidgetCors
+
+    app = FastAPI()
+    app.include_router(widget.router)
+    app.add_middleware(WidgetCors)
+    client = TestClient(app)
+    asked = {"Origin": "https://app.example", "Access-Control-Request-Method": "POST",
+             "Access-Control-Request-Headers": "authorization,content-type"}
+    answer = client.options("/widget/api/session", headers=asked)
+    assert answer.status_code == 200 and answer.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-origin" not in client.get("/widget", headers={"Origin": "https://app.example"}).headers

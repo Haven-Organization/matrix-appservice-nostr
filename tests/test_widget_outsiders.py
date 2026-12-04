@@ -176,3 +176,5 @@ def test_sign_in_is_off_unless_turned_on(client, monkeypatch):
     monkeypatch.setattr(client.app.state, "config", dataclasses.replace(config, bridge=dataclasses.replace(config.bridge, widget_other_homeservers=True)))
     answer = sign_in().json()
     assert answer["matrix_user_id"] == "@u:them.example" and answer["outsider"] is True
+    # What a bundled copy of the page checks it can still speak.
+    assert answer["api"] >= answer["api_min"] >= 1

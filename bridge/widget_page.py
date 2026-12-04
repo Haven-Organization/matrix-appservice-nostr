@@ -7,9 +7,20 @@ alike; only the accent color (purple here) and the sections that depend on
 the network differ.
 """
 
+import json
 from pathlib import Path
 
+from bridge.config import DEFAULT_DISCOVERY_RELAYS, DEFAULT_FALLBACK_RELAYS, DEFAULT_PUBLISH_RELAYS, DEFAULT_SEARCH_RELAYS
 from bridge.widget_ui import Page, build_page
+
+# Where the page reads from without a bridge, unless a bundled copy's
+# config.json says otherwise: as a bridge with nothing configured would.
+DEFAULT_SOURCES = {
+    "relays": list(dict.fromkeys(DEFAULT_PUBLISH_RELAYS + DEFAULT_FALLBACK_RELAYS)),
+    "discovery_relays": list(DEFAULT_DISCOVERY_RELAYS),
+    "search_relays": list(DEFAULT_SEARCH_RELAYS),
+    "web_viewer_url": "https://ditto.pub/",
+}
 
 PAGE = Page(build_page(r"""<!doctype html>
 <html lang="en">
@@ -166,7 +177,17 @@ PAGE = Page(build_page(r"""<!doctype html>
       method: "POST",
       body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
     });
+    if (tooOld(session)) throw new Error(NO_BRIDGE);
     sessionId = session.session_id; outsider = !!session.outsider;
+  }
+
+  // A bundled copy older than its bridge has to do without it.
+  function tooOld(session) {
+    if (!(session.api_min > WIDGET_API)) return false;
+    bridge.absent = true;
+    bridge.why = "old";
+    sessionId = null;
+    return true;
   }
 
   // One re-sign-in shared by every call that finds the session gone.
@@ -185,13 +206,14 @@ PAGE = Page(build_page(r"""<!doctype html>
   async function api(path, opts, _isRetry) {
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
+    if (bridge.absent) throw new Error(NO_BRIDGE);
     if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load that for users of other homeservers.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     let body;
     if (opts.raw) body = opts.raw;
     else if (opts.body) body = JSON.stringify(opts.body);
-    const res = await fetch(path, { method: opts.method || "GET", headers, body });
+    const res = await fetch(bridge.url(path), { method: opts.method || "GET", headers, body });
     if (res.status === 401 && !_isRetry && path !== "/widget/api/session") {
       try {
         await refreshSession();
@@ -248,6 +270,25 @@ PAGE = Page(build_page(r"""<!doctype html>
   const HINTS_STORAGE_KEY = "nostr-bridge-hints";
   const hints = recall(HINTS_STORAGE_KEY);
   function known() { return ctx || hints; }
+
+  const NO_BRIDGE = "That needs a Nostr bridge, and there's none for your homeserver here.";
+  // The bridge's own defaults (bridge.config), for where there is no bridge;
+  // a bundled copy's config.json can name others.
+  const DEFAULT_SOURCES = /*DEFAULT_SOURCES*/null;
+  // What the bridge would say of someone it doesn't serve, said by the page
+  // itself where there is no bridge.
+  function localContext() {
+    const user = userFromAddress(params);
+    const localpart = user.slice(1, user.indexOf(":"));
+    const or = (key, fallback) => { const named = bundleList(key); return named.length ? named : fallback; };
+    return {
+      user: user, domain: "", prefix: "[", ids: [], admin: false, is_admin: false, has_profile: false, can_import: false,
+      profile: { access: "none", handle: user ? localpart + "@" + user.slice(user.indexOf(":") + 1) : "", display_name: localpart, custom: false }, max_ids: 0,
+      web_viewer_url: typeof bundle.web_viewer_url === "string" && /^https:\/\//.test(bundle.web_viewer_url) ? bundle.web_viewer_url : DEFAULT_SOURCES.web_viewer_url,
+      relays: or("relays", DEFAULT_SOURCES.relays), discovery_relays: or("discovery_relays", DEFAULT_SOURCES.discovery_relays),
+      search_relays: or("search_relays", DEFAULT_SOURCES.search_relays), backfill_default: 0, no_bridge: bridge.why || "none",
+    };
+  }
   function rememberHints() {
     remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, has_profile: ctx.has_profile, can_import: ctx.can_import, relays: ctx.relays, discovery_relays: ctx.discovery_relays, search_relays: ctx.search_relays, web_viewer_url: ctx.web_viewer_url });
   }
@@ -773,7 +814,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading && !sessionId) nodes.push(connectingNode());
+      if (state.loading && !sessionId && !bridge.absent) nodes.push(connectingNode());
       else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
@@ -966,7 +1007,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
-      myAvatar = outsider ? Promise.resolve("") : fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+      myAvatar = outsider ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_avatar"), { headers: { Authorization: "Bearer " + sessionId } })
         .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
     }
     return myAvatar;
@@ -1215,7 +1256,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const key = id + " " + which;
     if (!communityImages[key]) {
       const path = "/widget/api/communities/image?community=" + encodeURIComponent(id) + "&which=" + which;
-      communityImages[key] = fetch(path, { headers: { "Authorization": "Bearer " + sessionId } })
+      communityImages[key] = fetch(bridge.url(path), { headers: { "Authorization": "Bearer " + sessionId } })
         .then((res) => {
           if (res.ok) return res.blob().then((data) => URL.createObjectURL(data));
           if (res.status !== 404) delete communityImages[key];
@@ -1947,7 +1988,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   async function loadContext() {
     const first = !ctx;
-    ctx = await api("/widget/api/context");
+    ctx = bridge.absent ? localContext() : await api("/widget/api/context");
     contextKnown();
     rememberHints();
     // Home is drawn already: leave its feed and search box alone.
@@ -1993,7 +2034,9 @@ PAGE = Page(build_page(r"""<!doctype html>
     homeState = null;
     connecting = null;
     connectError = "";
-    if (window.parent === window) {
+    await findBridge(params);
+    if (myGeneration !== startGeneration) return;
+    if (!bridge.absent && window.parent === window) {
       failConnecting("Open this from its room in your Matrix client: it signs in through the client, so it can't work in a window of its own.");
       return;
     }
@@ -2002,14 +2045,17 @@ PAGE = Page(build_page(r"""<!doctype html>
     signIn.done.catch(() => {});
     render();
     try {
-      const creds = await getOpenIdToken();
-      if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
-      const session = await api("/widget/api/session", {
-        method: "POST",
-        body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
-      });
-      if (myGeneration !== startGeneration) return;
-      sessionId = session.session_id; outsider = !!session.outsider;
+      if (!bridge.absent) {
+        const creds = await getOpenIdToken();
+        if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
+        const session = await api("/widget/api/session", {
+          method: "POST",
+          body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
+        });
+        if (myGeneration !== startGeneration) return;
+        if (!tooOld(session)) { sessionId = session.session_id; outsider = !!session.outsider; }
+      }
+      if (bridge.absent) outsider = true;
       signIn.ok();
       if (refreshHome) refreshHome();
       await loadContext();
@@ -2032,5 +2078,6 @@ PAGE = Page(build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-""").replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8")),
+""").replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8"))
+    .replace("/*DEFAULT_SOURCES*/null", json.dumps(DEFAULT_SOURCES)),
             nav=[("public", "Home"), ("group", "Communities"), ("user-profile-solid", "Profile"), ("settings", "Settings")])
