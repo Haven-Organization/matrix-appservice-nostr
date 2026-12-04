@@ -4,13 +4,20 @@ script are served as files of their own by ``bridge.widget``.
 Its shell, components, styles and helpers are ``bridge.widget_ui``, the
 same files as in the sibling bridges, so the three widgets look and behave
 alike; only the accent color (purple here) and the sections that depend on
-the network differ.
+the network differ. It imports only the standard library, so that
+``bridge.widget_export`` runs without the bridge's dependencies.
 """
 
 import json
 from pathlib import Path
 
-from bridge.config import DEFAULT_DISCOVERY_RELAYS, DEFAULT_FALLBACK_RELAYS, DEFAULT_PUBLISH_RELAYS, DEFAULT_SEARCH_RELAYS
+from bridge.defaults import (
+    DEFAULT_DISCOVERY_RELAYS,
+    DEFAULT_FALLBACK_RELAYS,
+    DEFAULT_PUBLISH_RELAYS,
+    DEFAULT_SEARCH_RELAYS,
+    DEFAULT_WEB_VIEWER_URL,
+)
 from bridge.widget_ui import Page, build_page
 
 # Where the page reads from without a bridge, unless a bundled copy's
@@ -19,7 +26,7 @@ DEFAULT_SOURCES = {
     "relays": list(dict.fromkeys(DEFAULT_PUBLISH_RELAYS + DEFAULT_FALLBACK_RELAYS)),
     "discovery_relays": list(DEFAULT_DISCOVERY_RELAYS),
     "search_relays": list(DEFAULT_SEARCH_RELAYS),
-    "web_viewer_url": "https://ditto.pub/",
+    "web_viewer_url": DEFAULT_WEB_VIEWER_URL,
 }
 
 PAGE = Page(build_page(r"""<!doctype html>

@@ -18,33 +18,17 @@ import yaml
 
 from bridge import additional_domains
 from bridge.additional_domains import AdditionalDomain
+from bridge.defaults import (
+    DEFAULT_DISCOVERY_RELAYS,
+    DEFAULT_FALLBACK_RELAYS,
+    DEFAULT_PUBLISH_RELAYS,
+    DEFAULT_SEARCH_RELAYS,
+    DEFAULT_SKIP_RELAYS,
+    DEFAULT_WEB_VIEWER_URL,
+)
 
 DEFAULT_CONFIG_PATH = "config.yaml"
 CONFIG_PATH_ENV_VAR = "BRIDGE_CONFIG"
-
-DEFAULT_PUBLISH_RELAYS = (
-    "wss://relay.damus.io",
-    "wss://nos.lol",
-    "wss://relay.primal.net",
-)
-# Relays that only take posts from paying members: never sent to, even when
-# they're the inbox of someone a post is aimed at.
-DEFAULT_SKIP_RELAYS = (
-    "wss://nostr.land",
-    "wss://eden.nostr.land",
-    "wss://nostr.wine",
-    "wss://inbox.nostr.wine",
-    "wss://filter.nostr.wine",
-    "wss://premium.primal.net",
-    "wss://nostr21.com",
-)
-# Not poster.place: it only takes posts from its own members now.
-DEFAULT_DISCOVERY_RELAYS = ("wss://purplepag.es", "wss://relay.damus.io")
-# For reading accounts that publish no relay list. Not poster.place: it
-# requires authentication even to read.
-DEFAULT_FALLBACK_RELAYS = ("wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net")
-# Relays that answer NIP-50 search, for the widget's search box.
-DEFAULT_SEARCH_RELAYS = ("wss://relay.nostr.band", "wss://search.nos.today")
 
 # Smallest secret accepted for encrypting keys at rest (see bridge.key_vault).
 _MIN_KEY_SECRET_LENGTH = 32
@@ -284,7 +268,7 @@ class NostrSection:
     shared_block_lists: list[str] = field(default_factory=list)
     # Web page a Nostr profile or event can be opened on, followed by its
     # NIP-19 identifier (npub1..., nevent1...).
-    web_viewer_url: str = "https://ditto.pub/"
+    web_viewer_url: str = DEFAULT_WEB_VIEWER_URL
     # Largest file (image, video, audio, document) published from Matrix,
     # and later the largest copied into Matrix, in MB.
     max_media_mb: int = 50
@@ -642,7 +626,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         discovery_relays=_relay_list(nostr_raw, "discovery_relays", DEFAULT_DISCOVERY_RELAYS),
         fallback_relays=_relay_list(nostr_raw, "fallback_relays", DEFAULT_FALLBACK_RELAYS),
         search_relays=_relay_list(nostr_raw, "search_relays", DEFAULT_SEARCH_RELAYS),
-        web_viewer_url=str(nostr_raw.get("web_viewer_url") or "https://ditto.pub/").rstrip("/") + "/",
+        web_viewer_url=str(nostr_raw.get("web_viewer_url") or DEFAULT_WEB_VIEWER_URL).rstrip("/") + "/",
         backfill_on_follow=int(nostr_raw.get("backfill_on_follow", 20)),
         shared_block_lists=_pubkeys(nostr_raw, "shared_block_lists"),
         serve_followed_to_local_clients=bool(nostr_raw.get("serve_followed_to_local_clients", False)),
