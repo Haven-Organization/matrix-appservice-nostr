@@ -25,6 +25,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge.bridge_info import send_bridge_info
 from bridge.event_sources import PROFILE_KIND, inline_source, profile_content_from_source
 from bridge.homeserver_client import HomeserverError
@@ -45,21 +46,23 @@ BLOSSOM_SERVER_LIST_KIND = 10063
 
 
 def handle(app: FastAPI, nostr_id: NostrId) -> str:
-    return f"{nostr_id.name}@{app.state.config.bridge.domain}"
+    return domains.handle(app.state.config, nostr_id.name)
 
 
 # -- what the events should be now ---------------------------------------------
 
 
-def relay_list_tags(app: FastAPI) -> list[list[str]]:
+def relay_list_tags(app: FastAPI, nostr_id: NostrId) -> list[list[str]]:
+    """NIP-65: the relay of the ID's own domain, then where it publishes."""
     nostr = app.state.config.nostr
-    tags = [["r", nostr.relay_url]]
-    tags += [["r", url, "write"] for url in nostr.publish_relays if url != nostr.relay_url]
+    own = domains.relay_url(app.state.config, nostr_id.name)
+    tags = [["r", own]]
+    tags += [["r", url, "write"] for url in nostr.publish_relays if url not in (own, nostr.relay_url)]
     return tags
 
 
-def dm_relay_tags(app: FastAPI) -> list[list[str]]:
-    return [["relay", app.state.config.nostr.relay_url]]
+def dm_relay_tags(app: FastAPI, nostr_id: NostrId) -> list[list[str]]:
+    return [["relay", domains.relay_url(app.state.config, nostr_id.name)]]
 
 
 PIN_LIST_KIND = 10001
@@ -86,8 +89,8 @@ async def pin_list_tags(app: FastAPI, nostr_id: NostrId) -> list[list[str]]:
     return tags
 
 
-def media_server_tags(app: FastAPI) -> list[list[str]]:
-    return [["server", app.state.config.nostr.relay_http_base]]
+def media_server_tags(app: FastAPI, nostr_id: NostrId) -> list[list[str]]:
+    return [["server", domains.http_base(app.state.config, nostr_id.name)]]
 
 
 async def _room_state(app: FastAPI, room_id: str) -> dict[str, dict[str, Any]]:
@@ -98,23 +101,25 @@ async def _room_state(app: FastAPI, room_id: str) -> dict[str, dict[str, Any]]:
     return {e["type"]: e for e in events if e.get("type") in wanted and e.get("state_key") == ""}
 
 
-async def _mxc_entry(app: FastAPI, mxc: Any, previous: dict[str, Any] | None) -> dict[str, Any] | None:
+async def _mxc_entry(app: FastAPI, mxc: Any, previous: dict[str, Any] | None, base: str = "") -> dict[str, Any] | None:
     """``{"mxc", "url"}`` for a profile image, reusing the previous URL
-    when the image is the same one."""
+    when the image is the same one. ``base``: the ID's media address."""
     if not isinstance(mxc, str) or not mxc.startswith("mxc://"):
         return None
-    if previous and previous.get("mxc") == mxc and previous.get("url"):
+    if previous and previous.get("mxc") == mxc and previous.get("url") and (not base or str(previous["url"]).startswith(base + "/")):
         return {"mxc": mxc, "url": previous["url"]}
-    published = await publish_matrix_image(app, mxc, max_bytes=PROFILE_IMAGE_MAX_BYTES)
+    published = await publish_matrix_image(app, mxc, max_bytes=PROFILE_IMAGE_MAX_BYTES, base=base)
     if published is None:
         logger.info("Profile image %s can't be used; leaving it out", mxc)
         return None
     return {"mxc": mxc, "url": published.url}
 
 
-async def _image_entry(app: FastAPI, event: dict[str, Any] | None, previous: dict[str, Any] | None) -> dict[str, Any] | None:
+async def _image_entry(
+    app: FastAPI, event: dict[str, Any] | None, previous: dict[str, Any] | None, base: str = "",
+) -> dict[str, Any] | None:
     """``{"event_id", "mxc", "url"}`` for an avatar/banner state event."""
-    entry = await _mxc_entry(app, ((event or {}).get("content") or {}).get("url"), previous)
+    entry = await _mxc_entry(app, ((event or {}).get("content") or {}).get("url"), previous, base)
     return {"event_id": event["event_id"], **entry} if entry is not None and event is not None else None
 
 
@@ -132,7 +137,8 @@ async def mirrored_profile_source(app: FastAPI, nostr_id: NostrId, previous: dic
         profile = await app.state.homeserver.get_profile(user)
     except HomeserverError:
         profile = {}
-    avatar = await _mxc_entry(app, profile.get("avatar_url"), (previous or {}).get("avatar_image"))
+    avatar = await _mxc_entry(app, profile.get("avatar_url"), (previous or {}).get("avatar_image"),
+                              domains.http_base(app.state.config, nostr_id.name))
     name = profile.get("displayname")
     return {
         "kind": "matrix_profile",
@@ -150,8 +156,9 @@ async def profile_source(app: FastAPI, nostr_id: NostrId, previous: dict[str, An
     assert nostr_id.profile_room_id is not None
     state = await _room_state(app, nostr_id.profile_room_id)
     previous = previous or {}
-    avatar = await _image_entry(app, state.get("m.room.avatar"), previous.get("avatar_image"))
-    banner = await _image_entry(app, state.get(PROFILE_BANNER_STATE_TYPE), previous.get("banner_image"))
+    base = domains.http_base(app.state.config, nostr_id.name)
+    avatar = await _image_entry(app, state.get("m.room.avatar"), previous.get("avatar_image"), base)
+    banner = await _image_entry(app, state.get(PROFILE_BANNER_STATE_TYPE), previous.get("banner_image"), base)
     extra = state.get(PROFILE_EXTRA_STATE_TYPE)
     return {
         "kind": "profile",
@@ -266,9 +273,9 @@ async def _sync_identity(app: FastAPI, nostr_id: NostrId) -> list[Event]:
             await send_bridge_info(app, room_id=nostr_id.profile_room_id, pubkey=nostr_id.pubkey)
 
     lists = [
-        (RELAY_LIST_KIND, relay_list_tags(app), "relay list"),
-        (DM_RELAY_LIST_KIND, dm_relay_tags(app), "DM relay list"),
-        (BLOSSOM_SERVER_LIST_KIND, media_server_tags(app), "media server list"),
+        (RELAY_LIST_KIND, relay_list_tags(app, nostr_id), "relay list"),
+        (DM_RELAY_LIST_KIND, dm_relay_tags(app, nostr_id), "DM relay list"),
+        (BLOSSOM_SERVER_LIST_KIND, media_server_tags(app, nostr_id), "media server list"),
     ]
     if nostr_id.profile_room_id:
         lists.append((PIN_LIST_KIND, await pin_list_tags(app, nostr_id), "pinned posts"))

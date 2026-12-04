@@ -171,7 +171,7 @@ class PublishedImage:
     mxc: str
 
 
-async def publish_matrix_image(app: FastAPI, mxc: str, *, max_bytes: int) -> PublishedImage | None:
+async def publish_matrix_image(app: FastAPI, mxc: str, *, max_bytes: int, base: str = "") -> PublishedImage | None:
     """Make the Matrix image at ``mxc`` publicly fetchable. Returns ``None``
     if it can't be downloaded or isn't a usable image."""
     homeserver = app.state.homeserver
@@ -200,7 +200,7 @@ async def publish_matrix_image(app: FastAPI, mxc: str, *, max_bytes: int) -> Pub
         Blob(sha256, stored_mxc, image.mime_type, len(image.data), datetime.now(timezone.utc).isoformat())
     )
     return PublishedImage(
-        url=blob_url(app.state.config.nostr.relay_http_base, sha256, image.mime_type),
+        url=blob_url(base or app.state.config.nostr.relay_http_base, sha256, image.mime_type),
         sha256=sha256,
         mime_type=image.mime_type,
         size=len(image.data),
@@ -235,7 +235,7 @@ def format_size(size: int) -> str:
     return f"{size} bytes"
 
 
-async def publish_matrix_media(app: FastAPI, content: dict) -> PublishedImage:
+async def publish_matrix_media(app: FastAPI, content: dict, base: str = "") -> PublishedImage:
     """Make the file a media message carries publicly fetchable. Images are
     cleaned (``publish_matrix_image``); video, audio and other files are
     served as they are. Raises ``MediaProblem``."""
@@ -255,7 +255,7 @@ async def publish_matrix_media(app: FastAPI, content: dict) -> PublishedImage:
         raise MediaProblem(f"it's {format_size(declared)}, more than the {format_size(limit)} this server allows")
 
     if content.get("msgtype") == "m.image":
-        image = await publish_matrix_image(app, mxc, max_bytes=min(POST_IMAGE_MAX_BYTES, limit))
+        image = await publish_matrix_image(app, mxc, max_bytes=min(POST_IMAGE_MAX_BYTES, limit), base=base)
         if image is not None:
             return image
         # Not an image Pillow can read (an SVG, say): publish it as a file.
@@ -278,7 +278,7 @@ async def publish_matrix_media(app: FastAPI, content: dict) -> PublishedImage:
     )
     width, height = info.get("w"), info.get("h")
     return PublishedImage(
-        url=blob_url(app.state.config.nostr.relay_http_base, sha256, mime_type),
+        url=blob_url(base or app.state.config.nostr.relay_http_base, sha256, mime_type),
         sha256=sha256,
         mime_type=mime_type,
         size=len(download.content),

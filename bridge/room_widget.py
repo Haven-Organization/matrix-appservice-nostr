@@ -15,6 +15,7 @@ import uuid
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.users import bot_mxid
 
@@ -28,14 +29,18 @@ def _mark_key(room_id: str) -> str:
     return f"widget_added:{room_id}"
 
 
-async def add_bridge_widget(app: FastAPI, room_id: str) -> bool:
-    """Add the widget to ``room_id`` as the bot. Never raises."""
+async def add_bridge_widget(app: FastAPI, room_id: str, owner: str = "") -> bool:
+    """Add the widget to ``room_id`` as the bot. Never raises. It is
+    loaded from the address of ``owner``'s domain (default: the primary)."""
     config = app.state.config
+    domain = domains.user_domain(config, owner) if owner else config.bridge.domain
+    found = domains.entry(config, domain)
+    base = found.public_base_url if found is not None else config.nostr.relay_http_base
     widget_id = f"nostr-bridge-{uuid.uuid4().hex[:12]}"
     content = {
         "type": "m.custom",
         "url": (
-            f"{config.nostr.relay_http_base}/widget"
+            f"{base}/widget"
             f"?matrix_user_id=$matrix_user_id&theme=$theme&widgetId={widget_id}"
         ),
         "name": WIDGET_NAME,
@@ -57,25 +62,25 @@ async def add_bridge_widget(app: FastAPI, room_id: str) -> bool:
     return ok
 
 
-async def add_widget_once(app: FastAPI, room_id: str) -> None:
+async def add_widget_once(app: FastAPI, room_id: str, owner: str = "") -> None:
     if await app.state.repository.get_state(_mark_key(room_id)) is None:
-        await add_bridge_widget(app, room_id)
+        await add_bridge_widget(app, room_id, owner)
 
 
 async def add_missing_widgets(app: FastAPI) -> None:
     """At startup: each local Profile Room and notifications room that
     never had the widget."""
     repository = app.state.repository
-    rooms: list[str] = []
+    rooms: dict[str, str] = {}
     for nostr_id in await repository.list_all_ids():
         if nostr_id.profile_room_id:
-            rooms.append(nostr_id.profile_room_id)
+            rooms.setdefault(nostr_id.profile_room_id, nostr_id.matrix_user_id)
         user_rooms = await repository.get_user_rooms(nostr_id.matrix_user_id)
         if user_rooms.notifications_room_id:
-            rooms.append(user_rooms.notifications_room_id)
+            rooms.setdefault(user_rooms.notifications_room_id, nostr_id.matrix_user_id)
     added = 0
-    for room_id in dict.fromkeys(rooms):
-        if await repository.get_state(_mark_key(room_id)) is None and await add_bridge_widget(app, room_id):
+    for room_id, owner in rooms.items():
+        if await repository.get_state(_mark_key(room_id)) is None and await add_bridge_widget(app, room_id, owner):
             added += 1
     if added:
         logger.info("Added the widget to %d room(s)", added)

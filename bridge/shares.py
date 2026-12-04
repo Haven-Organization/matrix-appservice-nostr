@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.media import MediaProblem, publish_matrix_media
 from bridge.notes import (
@@ -110,7 +111,7 @@ async def maybe_publish_share(request: Request, event: dict[str, Any]) -> bool:
     }
     if original_content.get("msgtype") in MEDIA_MSGTYPES:
         try:
-            media = await publish_matrix_media(app, original_content)
+            media = await publish_matrix_media(app, original_content, domains.http_base(app.state.config, owner_id.name))
         except MediaProblem as exc:
             logger.info("Repost %s: leaving the media out (%s)", event.get("event_id"), exc)
         else:
@@ -133,7 +134,7 @@ async def _quote_nostr_post(app: FastAPI, author, event: dict[str, Any], quoted)
     recipe: dict[str, Any] = {
         "kind": "note", "v": NOTE_VERSION, "room_id": event.get("room_id", ""), "event_id": event.get("event_id", ""),
         "mentions": [], "p": [quoted.pubkey] if quoted.pubkey != author.pubkey else [], "reply": None,
-        "relay_hint": app.state.config.nostr.relay_url, "media": None,
+        "relay_hint": domains.relay_url(app.state.config, author.name), "media": None,
         "quote": {"id": quoted.id, "pubkey": quoted.pubkey, "link": link.group(0) if link else ""},
     }
     text, tags = CONVERTERS[("note", NOTE_VERSION)](event, recipe)

@@ -33,6 +33,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
+from bridge import domains
 from bridge import ids, keys
 from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
@@ -402,7 +403,7 @@ async def _default_profile(app, user: str, owned) -> dict[str, Any]:
         except HomeserverError:
             pass
     return {
-        "access": access, "handle": f"{local}@{server}" if access == "none" else f"{name}@{config.bridge.domain}",
+        "access": access, "handle": f"{local}@{server}" if access == "none" else domains.handle(config, name),
         "display_name": shown or local, "custom": access == "eligible",
     }
 
@@ -444,8 +445,8 @@ async def context(request: Request) -> JSONResponse:
         fields = await _profile_fields(app, i)
         id_list.append({
             "number": n,
-            "name": i.name,
-            "handle": f"{i.name}@{config.bridge.domain}",
+            "name": domains.local_part(i.name),
+            "handle": domains.handle(config, i.name),
             "npub": nip19.npub_encode(i.pubkey),
             "pubkey": i.pubkey,
             "active": active is not None and active.id == i.id,
@@ -460,7 +461,7 @@ async def context(request: Request) -> JSONResponse:
         })
     admin = not _is_outsider(request) and await is_admin(config, app.state.homeserver, user)
     return JSONResponse({
-        "user": user, "domain": config.bridge.domain, "prefix": config.appservice.command_prefix,
+        "user": user, "domain": domains.user_domain(config, user), "prefix": config.appservice.command_prefix,
         "ids": id_list, "admin": admin, "is_admin": admin,
         "has_profile": bool(owned), "can_import": await may_import(app, user),
         "profile": await _default_profile(app, user, owned), "max_ids": config.bridge.max_ids_per_user,
@@ -481,12 +482,12 @@ async def rooms_to_choose(request: Request) -> JSONResponse:
     Whether they are in it is checked once it is chosen."""
     user = _session_user(request)
     repository = request.app.state.repository
-    domain = request.app.state.config.bridge.domain
+    config = request.app.state.config
     rooms: list[dict[str, str]] = []
     followed: dict[str, None] = {}
     for nostr_id in await repository.list_ids_for_user(user):
         if nostr_id.profile_room_id:
-            rooms.append({"room_id": nostr_id.profile_room_id, "name": f"{nostr_id.name}@{domain}", "kind": "Your profile"})
+            rooms.append({"room_id": nostr_id.profile_room_id, "name": domains.handle(config, nostr_id.name), "kind": "Your profile"})
         followed.update(dict.fromkeys(await repository.list_follows(nostr_id.id)))
     for pubkey in followed:
         remote = await repository.get_remote_account(pubkey)
@@ -697,15 +698,15 @@ async def import_key(request: Request) -> JSONResponse:
         raise HTTPException(400, str(exc)) from exc
     if body.get("mode") == "replace":
         target = await _own_id(request, user, body.get("id"))
-        if str(body.get("confirm", "")).strip().lower() != target.name:
-            raise HTTPException(400, f'Type "{target.name}" to confirm replacing its key.')
+        if str(body.get("confirm", "")).strip().lower() not in (target.name, domains.local_part(target.name)):
+            raise HTTPException(400, f'Type "{domains.local_part(target.name)}" to confirm replacing its key.')
         try:
             updated = await keys.replace_key(app, target, material)
         except keys.KeyProblem as exc:
             raise HTTPException(400, str(exc)) from exc
-        message = f"{updated.name}@{config.bridge.domain} now uses {nip19.npub_encode(updated.pubkey)}."
+        message = f"{domains.handle(config, updated.name)} now uses {nip19.npub_encode(updated.pubkey)}."
     else:
-        name = ids.normalize_requested(str(body.get("name") or ""), config.bridge.domain)
+        name = domains.requested(config, user, str(body.get("name") or ""))
         if not name:
             raise HTTPException(400, "Give the new ID a name.")
         limit = await ids.limit_problem(app, user, is_admin=await is_admin(config, app.state.homeserver, user))
@@ -718,7 +719,7 @@ async def import_key(request: Request) -> JSONResponse:
         profile_event = await keys.existing_profile(app, material.pubkey)
         await _finish_creating(app, "", user, created, profile_event=profile_event)
         updated = await app.state.repository.get_id(created.id) or created
-        message = f"Created {updated.name}@{config.bridge.domain} with your key."
+        message = f"Created {domains.handle(config, updated.name)} with your key."
     follows = bool(body.get("import_follows"))
     posts = min(int(body.get("import_posts") or 0), 100)
     if follows or posts:
@@ -727,7 +728,7 @@ async def import_key(request: Request) -> JSONResponse:
 
         async def bring_in() -> None:
             summary = await keys.import_history(app, updated, follows=follows, posts=posts)
-            await notice(app, "", f"{updated.name}@{config.bridge.domain}: {summary}.")
+            await notice(app, "", f"{domains.handle(config, updated.name)}: {summary}.")
 
         run_in_background(app, bring_in(), name=f"import history {updated.id}")
         message += " Bringing in your follows and posts in the background."

@@ -12,6 +12,10 @@ plus where that key's events can be found: this bridge's relay.
 ``_`` is the bot, so ``_@<domain>`` (shown as just the domain) is the
 bridge's own identity. That is also what the startup self-check asks for:
 if the bot's key comes back, the proxy is in place.
+
+An additional domain (``bridge.additional_domains``) is answered for when
+asked under its own name: its web server proxies the same path here with
+the Host header kept. It has no ``_``: the bot is the primary domain's.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import httpx
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from bridge import domains
 from bridge.nostr.nip05 import ROOT_NAME, is_valid_name
 
 logger = logging.getLogger(__name__)
@@ -39,23 +44,28 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def lookup(app: FastAPI, name: str) -> str | None:
-    """The pubkey ``name`` resolves to here, if any."""
+async def lookup(app: FastAPI, name: str, domain: str | None = None) -> str | None:
+    """The pubkey ``name`` resolves to here on ``domain`` (default: the
+    primary), if any."""
+    config = app.state.config
+    domain = domain or config.bridge.domain
     if name == ROOT_NAME:
-        return app.state.bot_identity.pubkey
-    return await app.state.repository.resolve_nip05(name, _now())
+        return app.state.bot_identity.pubkey if domain == config.bridge.domain else None
+    return await app.state.repository.resolve_nip05(domains.stored(config, name, domain), _now())
 
 
 @router.get(WELL_KNOWN_PATH)
 async def nostr_json(request: Request) -> JSONResponse:
     # Clients and caches vary in how they treat case; names are lowercase.
     name = (request.query_params.get("name") or "").strip().lower()
+    config = request.app.state.config
+    domain = domains.for_host(config, request.url.hostname or "")
     body: dict[str, Any] = {"names": {}}
-    if name and is_valid_name(name):
-        pubkey = await lookup(request.app, name)
+    if domain is not None and name and is_valid_name(name):
+        pubkey = await lookup(request.app, name, domain)
         if pubkey is not None:
             body["names"][name] = pubkey
-            body["relays"] = {pubkey: [request.app.state.config.nostr.relay_url]}
+            body["relays"] = {pubkey: [domains.domain_relay_url(config, domain)]}
     # Short cache: a rename or a new ID should show up within minutes.
     return JSONResponse(body, headers={"Cache-Control": "public, max-age=300"})
 

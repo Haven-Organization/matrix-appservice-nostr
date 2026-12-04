@@ -32,6 +32,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge import remote as remotes
 from bridge.event_sources import inline_source
 from bridge.homeserver_client import HomeserverError
@@ -96,8 +97,8 @@ async def resolve_reference(app: FastAPI, text: str) -> Reference:
 
 
 async def _lookup_nip05(app: FastAPI, name: str, domain: str) -> tuple[str | None, tuple[str, ...]]:
-    if domain == app.state.config.bridge.domain:
-        local = await app.state.repository.get_id_by_name(name)
+    if domains.is_ours(app.state.config, domain):
+        local = await app.state.repository.get_id_by_name(domains.stored(app.state.config, name, domain.lower()))
         return (local.pubkey if local else None), ()
     from bridge.safe_fetch import FetchError, UnsafeAddress
 
@@ -300,7 +301,7 @@ async def unfollow_from_room(app: FastAPI, matrix_user_id: str, room_id: str) ->
     done = []
     for nostr_id in await repository.list_ids_for_user(matrix_user_id):
         if await unfollow(app, nostr_id, remote.pubkey):
-            done.append(f"{nostr_id.name}@{app.state.config.bridge.domain}")
+            done.append(domains.handle(app.state.config, nostr_id.name))
     return done
 
 

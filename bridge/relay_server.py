@@ -38,6 +38,7 @@ from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.websockets import WebSocketState
 
+from bridge import domains
 from bridge.event_sources import rebuild
 from bridge.nostr import event as nostr_event
 from bridge.nostr.relay_pool import AUTH_KIND, normalize_relay_url
@@ -198,14 +199,16 @@ def _client_ip(app, websocket: WebSocket | Request) -> str | None:
     return peer
 
 
-def relay_info(app) -> dict[str, Any]:
+def relay_info(app, host: str = "") -> dict[str, Any]:
+    """NIP-11, named after the domain whose relay address ``host`` is."""
     config = app.state.config
     nostr = config.nostr
+    domain, _ = domains.relay_for_host(config, host)
     return {
-        "name": f"{config.bridge.domain} relay",
+        "name": f"{domain} relay",
         "description": (
-            f"The Nostr relay of {config.bridge.domain}'s Matrix server (matrix-appservice-nostr). It serves "
-            f"{config.bridge.domain} users' events and takes events addressed to them."
+            f"The Nostr relay of {domain}'s Matrix server (matrix-appservice-nostr). It serves "
+            f"{domain} users' events and takes events addressed to them."
         ),
         "pubkey": app.state.bot_identity.pubkey,
         "software": "https://github.com/Haven-Organization/matrix-appservice-nostr",
@@ -226,10 +229,9 @@ def relay_info(app) -> dict[str, Any]:
 @router.get("/")
 async def info(request: Request):
     if "application/nostr+json" in request.headers.get("accept", ""):
-        return JSONResponse(relay_info(request.app), media_type="application/nostr+json")
-    return PlainTextResponse(
-        f"This is a Nostr relay. Connect a Nostr client to {request.app.state.config.nostr.relay_url}\n"
-    )
+        return JSONResponse(relay_info(request.app, request.url.hostname or ""), media_type="application/nostr+json")
+    _, relay = domains.relay_for_host(request.app.state.config, request.url.hostname or "")
+    return PlainTextResponse(f"This is a Nostr relay. Connect a Nostr client to {relay}\n")
 
 
 @router.websocket("/")
@@ -317,11 +319,11 @@ async def _on_auth(app, connection: Connection, raw: Any) -> None:
         await connection.send(["OK", event_id, False, f"invalid: {exc}"])
         return
     relay_tag = event.first_tag_value("relay") or ""
-    ours = normalize_relay_url(app.state.config.nostr.relay_url)
+    ours = {normalize_relay_url(url) for url in domains.all_relay_urls(app.state.config)}
     if (
         event.kind != AUTH_KIND
         or event.first_tag_value("challenge") != connection.challenge
-        or (relay_tag and normalize_relay_url(relay_tag) != ours)
+        or (relay_tag and normalize_relay_url(relay_tag) not in ours)
         or abs(event.created_at - time.time()) > _AUTH_WINDOW
     ):
         await connection.send(["OK", event.id, False, "invalid: bad authentication event"])
@@ -490,8 +492,9 @@ async def management(request: Request):
         auth = parse(request.headers.get("authorization"), kind=NIP98_KIND, max_age=120)
     except AuthError as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    ours = {app.state.config.nostr.relay_http_base, app.state.config.nostr.relay_http_base + "/",
-            app.state.config.nostr.relay_url, app.state.config.nostr.relay_url.rstrip("/")}
+    config = app.state.config
+    ours = {form for url in [*domains.all_http_bases(config), *domains.all_relay_urls(config)]
+            for form in (url.rstrip("/"), url.rstrip("/") + "/")}
     if (
         auth.first_tag_value("u") not in ours
         or (auth.first_tag_value("method") or "").upper() != "POST"

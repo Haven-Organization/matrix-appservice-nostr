@@ -370,6 +370,10 @@ def create_app(
     app.add_middleware(PublicCors)
     app.add_middleware(WidgetCors)
     app.add_middleware(AdditionalDomainHosts)
+    # An additional domain's relay address is a whole relay (bridge.domains):
+    # its IDs' profiles name it for their relay, DM relay and media server.
+    # Nothing there answers for the primary domain's names (NIP-05 by Host).
+    app.state.additional_domain_paths = lambda path: True
     # Outermost: the webxdc sandbox host never reaches the bridge's routes.
     from bridge.webxdc_routes import SandboxHost, router as webxdc_router
 

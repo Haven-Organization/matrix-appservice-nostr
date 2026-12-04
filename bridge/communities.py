@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge import concord, groups
 from bridge.homeserver_client import MediaDownload
 from bridge.messages import notice
@@ -41,7 +42,7 @@ async def list_for(app: FastAPI, user: str) -> dict[str, list[dict[str, Any]]]:
     """``user``'s communities and groups, for the widget."""
     from bridge.concord_owner import _live, can_write
 
-    domain = app.state.config.bridge.domain
+    config = app.state.config
     out: dict[str, list[dict[str, Any]]] = {"concord": [], "groups": []}
     for community in await concord.all_communities(app):
         if community.removed:
@@ -58,7 +59,7 @@ async def list_for(app: FastAPI, user: str) -> dict[str, list[dict[str, Any]]]:
         out["concord"].append({
             "id": community.id, "name": community.name, "description": community.description,
             "space_id": community.space, "channels": channels, "role": role,
-            "as": [f"{m.name}@{domain}" for m in mine],
+            "as": [domains.handle(config, m.name) for m in mine],
             "members": len(community.present),
             # What the widget offers: the owner of one made here manages
             # its links; managers add channels; any member invites.
@@ -79,7 +80,7 @@ async def list_for(app: FastAPI, user: str) -> dict[str, list[dict[str, Any]]]:
             "id": group.id, "relay": group.relay, "host": group.host, "key": group.key,
             "name": group.name or group.id, "about": group.about, "room_id": group.room,
             "avatar_url": group.picture or None, "private": group.private, "closed": group.closed, "role": "admin" if admin else "member",
-            "as": [f"{m.name}@{domain}" for m in mine], "members": len(group.present),
+            "as": [domains.handle(config, m.name) for m in mine], "members": len(group.present),
         })
     return out
 

@@ -33,6 +33,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge import confirm, ids
 from bridge.event_sources import inline_source
 from bridge.homeserver_client import HomeserverError
@@ -50,7 +51,7 @@ DELETED_PROFILE = {"name": "Deleted account", "about": "This account has been de
 
 
 def _handle(app: FastAPI, nostr_id: NostrId) -> str:
-    return f"{nostr_id.name}@{app.state.config.bridge.domain}"
+    return domains.handle(app.state.config, nostr_id.name)
 
 
 async def handle_delete(app: FastAPI, room_id: str, sender: str, argument: str) -> None:

@@ -25,6 +25,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge import confirm, ids
 from bridge.bridge_info import _EVENT_TYPES as BRIDGE_INFO_TYPES
 from bridge.bridge_info import PROTOCOL_ID
@@ -50,7 +51,7 @@ _CREATOR = 1 << 62  # room v12+: creators outrank every power level
 
 
 def _handle(app: FastAPI, nostr_id: NostrId) -> str:
-    return f"{nostr_id.name}@{app.state.config.bridge.domain}"
+    return domains.handle(app.state.config, nostr_id.name)
 
 
 # -- room state helpers --------------------------------------------------------
@@ -257,8 +258,8 @@ async def _own_blob_mxc(app: FastAPI, url: str) -> str | None:
     """The Matrix media behind one of the bridge's own media URLs."""
     from bridge.media_routes import BLOB_PATH_RE
 
-    base = app.state.config.nostr.relay_http_base
-    if not url.startswith(base + "/"):
+    base = next((b for b in domains.all_http_bases(app.state.config) if url.startswith(b + "/")), None)
+    if base is None:
         return None
     match = BLOB_PATH_RE.match(url[len(base):])
     blob = await app.state.repository.get_blob(match.group(1)) if match else None
@@ -323,7 +324,7 @@ async def _attach(app: FastAPI, nostr_id: NostrId, room_id: str) -> NostrId:
         logger.info("Could not mark %s as %s's profile room", room_id, nostr_id.matrix_user_id, exc_info=True)
     from bridge.room_widget import add_widget_once
 
-    await add_widget_once(app, room_id)
+    await add_widget_once(app, room_id, nostr_id.matrix_user_id)
     await add_room_to_space(app, nostr_id.matrix_user_id, room_id, order=profile_room_space_order(nostr_id.id))
     updated = await app.state.repository.get_id(nostr_id.id)
     assert updated is not None

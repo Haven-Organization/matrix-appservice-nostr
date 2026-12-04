@@ -45,6 +45,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge import remote as remotes
 from bridge.event_sources import EMBED_FIELD, embedded_source
 from bridge.homeserver_client import HomeserverError
@@ -869,7 +870,7 @@ async def fetch_event(app: FastAPI, event_id: str, *, hints: list[str] = (), aut
 async def _author_label(app: FastAPI, pubkey: str) -> str:
     local = await app.state.repository.get_id_by_pubkey(pubkey)
     if local is not None:
-        return f"{local.name}@{app.state.config.bridge.domain}"
+        return domains.handle(app.state.config, local.name)
     remote = await remotes.get_or_create_remote(app, pubkey)
     return await _ghost_label(app, remote)
 
@@ -892,12 +893,12 @@ async def matrix_source(app: FastAPI, raw: dict[str, Any]) -> tuple[str, str, st
     ActivityPub bridge at ``<note>/matrix``. None for anything else."""
     from bridge.safe_fetch import FetchError, UnsafeAddress
 
-    domain = app.state.config.bridge.domain.lower()
+    ours = {d.lower() for d in domains.all_domains(app.state.config)}
     for tag in _tags(raw, "proxy"):
         if len(tag) < 3 or tag[2] != "activitypub":
             continue
         parts = urlsplit(tag[1])
-        if parts.scheme != "https" or (parts.hostname or "") != domain or parts.query or not _OWN_NOTE_PATH.fullmatch(parts.path):
+        if parts.scheme != "https" or (parts.hostname or "") not in ours or parts.query or not _OWN_NOTE_PATH.fullmatch(parts.path):
             continue
         try:
             fetched = await app.state.fetcher.get(tag[1] + "/matrix", max_bytes=16 * 1024, accept="application/json")
@@ -1231,7 +1232,7 @@ async def _per_message_profile(app: FastAPI, local: NostrId) -> dict[str, Any]:
             avatar = (await app.state.homeserver.get_room_state(local.profile_room_id, "m.room.avatar", as_user_id=bot) or {}).get("url")
         except HomeserverError:
             pass
-    profile["displayname"] = name if isinstance(name, str) and name.strip() else f"{local.name}@{app.state.config.bridge.domain}"
+    profile["displayname"] = name if isinstance(name, str) and name.strip() else domains.handle(app.state.config, local.name)
     if isinstance(avatar, str) and avatar.startswith("mxc://"):
         profile["avatar_url"] = avatar
     return profile

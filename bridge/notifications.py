@@ -58,7 +58,7 @@ async def _create_notifications_room(app: FastAPI, matrix_user_id: str) -> str:
     await repository.set_user_notifications_room(matrix_user_id, room_id)
     from bridge.room_widget import add_widget_once
 
-    await add_widget_once(app, room_id)
+    await add_widget_once(app, room_id, matrix_user_id)
     await add_room_to_space(app, matrix_user_id, room_id, order=NOTIFICATIONS_ROOM_SPACE_ORDER)
     name = config.bridge.notifications_room_name
     # An ordinary message with a bold header: the first thing in a new room

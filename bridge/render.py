@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.markdown import has_markdown
 from bridge.nostr import nip19
@@ -245,7 +246,7 @@ async def _pill_for_pubkey(app: FastAPI, pubkey: str) -> tuple[str, str] | None:
     repository = app.state.repository
     local = await repository.get_id_by_pubkey(pubkey)
     if local is not None:
-        return local.matrix_user_id, f"{local.name}@{app.state.config.bridge.domain}"
+        return local.matrix_user_id, domains.handle(app.state.config, local.name)
     remote = await repository.get_remote_account(pubkey)
     if remote is not None:
         try:
@@ -405,12 +406,12 @@ async def _already_in_matrix(app: FastAPI, attachment: Attachment) -> dict[str, 
     repository = app.state.repository
     config = app.state.config
     url = attachment.url
-    base = config.nostr.relay_http_base.rstrip("/")
-    if url.startswith(base + "/"):
-        match = BLOB_PATH_RE.match(url[len(base):].split("?", 1)[0])
-        blob = await repository.get_blob(match.group(1)) if match else None
-        if blob is not None:
-            return _media_message(attachment, blob.mxc, blob.mime_type, blob.size)
+    for base in (b.rstrip("/") for b in domains.all_http_bases(config)):
+        if url.startswith(base + "/"):
+            match = BLOB_PATH_RE.match(url[len(base):].split("?", 1)[0])
+            blob = await repository.get_blob(match.group(1)) if match else None
+            if blob is not None:
+                return _media_message(attachment, blob.mxc, blob.mime_type, blob.size)
     if attachment.sha256 and re.fullmatch(r"[0-9a-fA-F]{64}", attachment.sha256):
         digest = attachment.sha256.lower()
         blob = await repository.get_blob(digest)
@@ -421,7 +422,7 @@ async def _already_in_matrix(app: FastAPI, attachment: Attachment) -> dict[str, 
             return _media_message(attachment, known.mxc, known.mime_type, known.size)
     parts = urlsplit(url)
     match = _AP_MEDIA_PATH.fullmatch(parts.path)
-    if (parts.scheme == "https" and (parts.hostname or "") == config.bridge.domain.lower() and not parts.query
+    if (parts.scheme == "https" and domains.is_ours(config, parts.hostname or "") and not parts.query
             and match and match.group(1) == config.homeserver.server_name):
         return _media_message(attachment, f"mxc://{match.group(1)}/{match.group(2)}", None, None)
     known = await repository.get_media_copy(url)

@@ -37,6 +37,7 @@ from urllib.parse import unquote
 
 from fastapi import FastAPI, Request
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice, room_link_html
 from bridge.nostr import event as nostr_event
@@ -784,7 +785,7 @@ async def handle_join(app: FastAPI, room_id: str, sender: str, argument: str) ->
         await notice(app, room_id, f'You need a Nostr identity first: "{p}create profile".')
         return
     if member.key_origin == "bunker":
-        await notice(app, room_id, f"{member.name}@{app.state.config.bridge.domain} signs through a remote signer, which "
+        await notice(app, room_id, f"{domains.handle(app.state.config, member.name)} signs through a remote signer, which "
                                    "Concord communities can't work with yet. Switch to another identity to join.")
         return
     try:
@@ -851,10 +852,10 @@ async def _join(app: FastAPI, room_id: str, sender: str, member, bundle: dict[st
         await backfill_channel(app, community, channel_id)
     app.state.feeds.changed()
     names = ", ".join(f"#{community.channels[c].get('name')}" for c in community.readable())
-    await notice(app, room_id, f"Joined {community.name} as {member.name}@{app.state.config.bridge.domain}: {names}. "
+    await notice(app, room_id, f"Joined {community.name} as {domains.handle(app.state.config, member.name)}: {names}. "
                                f"Its space: {community.space}. Join the channels you want from there.",
                  html_message=f"Joined <strong>{html.escape(community.name)}</strong> as "
-                 f"{html.escape(member.name)}@{html.escape(app.state.config.bridge.domain)}: {html.escape(names)}. "
+                 f"{html.escape(domains.handle(app.state.config, member.name))}: {html.escape(names)}. "
                  f"Its space: {room_link_html(community.space or '', community.name)}. Join the channels you want "
                  "from there.")
     return True
@@ -997,7 +998,7 @@ async def _direct_invite(app: FastAPI, sender: str, name: str):
     if isinstance(expires, (int, float)) and expires / 1000 < time.time():
         return "That invite has expired."
     if nostr_id.key_origin == "bunker":
-        return (f"{nostr_id.name}@{app.state.config.bridge.domain} signs through a remote signer, which Concord "
+        return (f"{domains.handle(app.state.config, nostr_id.name)} signs through a remote signer, which Concord "
                 "communities can't work with yet.")
     return nostr_id, bundle
 
@@ -1016,7 +1017,7 @@ async def _join_quietly(app: FastAPI, community: Community, sender: str, room_id
     if member is None or not await still_allowed(app, member, room_id):
         return None
     if member.key_origin == "bunker":
-        await notice(app, room_id, f"{member.name}@{app.state.config.bridge.domain} signs through a remote signer, "
+        await notice(app, room_id, f"{domains.handle(app.state.config, member.name)} signs through a remote signer, "
                                    "which Concord communities can't work with yet.")
         return None
     if member.pubkey in community.banned or member.pubkey in community.shut_out:
@@ -1069,7 +1070,7 @@ async def leave(app: FastAPI, community: Community, sender: str) -> list[str]:
     await save(app, community)
     app.state.feeds.changed()
     logger.info("%s left %s", sender, community.id)
-    return [f"{m.name}@{app.state.config.bridge.domain}" for m in mine]
+    return [domains.handle(app.state.config, m.name) for m in mine]
 
 
 # -- incoming --------------------------------------------------------------------------------
@@ -1285,7 +1286,7 @@ async def _drop_member(app: FastAPI, community: Community, pubkey: str, why: str
     if member is None or member.id not in community.members:
         return
     community.members.remove(member.id)
-    handle = f"{member.name}@{app.state.config.bridge.domain}"
+    handle = domains.handle(app.state.config, member.name)
     bot = bot_mxid(app.state.config)
     rooms = [community.space, *(community.channels[c].get("room") for c in community.readable())]
     for room in [r for r in rooms if r]:
@@ -1635,7 +1636,7 @@ async def _display_name(app: FastAPI, pubkey: str) -> str:
 
     local = await app.state.repository.get_id_by_pubkey(pubkey)
     if local is not None:
-        return f"{local.name}@{app.state.config.bridge.domain}"
+        return domains.handle(app.state.config, local.name)
     return await _ghost_label(app, await remotes.get_or_create_remote(app, pubkey))
 
 

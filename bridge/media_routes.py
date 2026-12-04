@@ -56,6 +56,12 @@ async def _serve(request: Request, blob_name: str, *, head: bool) -> Response:
     return Response(content=download.content, headers=headers, media_type=blob.mime_type)
 
 
+def _base_for(config, host: str) -> str:
+    """The media address a request came in on: an additional domain's
+    relay host gives its own, anything else the primary."""
+    found = next((d for d in config.bridge.additional_domains if d.host == host.lower()), None)
+    return found.public_base_url if found is not None else config.nostr.relay_http_base
+
 @router.get("/{blob_name}")
 async def get_blob(request: Request, blob_name: str) -> Response:
     return await _serve(request, blob_name, head=False)
@@ -129,7 +135,7 @@ async def upload(request: Request) -> Response:
         mime = existing.mime_type
         uploaded = int(datetime.fromisoformat(existing.created_at).timestamp())
     descriptor = {
-        "url": blob_url(app.state.config.nostr.relay_http_base, sha256, mime),
+        "url": blob_url(_base_for(app.state.config, request.url.hostname or ""), sha256, mime),
         "sha256": sha256,
         "size": len(data),
         "type": mime,

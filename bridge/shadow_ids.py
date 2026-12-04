@@ -50,6 +50,7 @@ from typing import Literal, NamedTuple
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge import ids
 from bridge.homeserver_client import HomeserverError
 from bridge.repository import NostrId
@@ -90,7 +91,10 @@ def default_id_name(config, mxid: str) -> str:
     """The name a shadow ID is made with, and the one a bare
     ``[create profile`` uses: the same rule for both, so that creating a
     profile finds the shadow ID and upgrades it rather than making a
-    second one."""
+    second one. A stored name: users of a homeserver with a domain of its
+    own (``bridge.additional_domains``) get their username on that domain."""
+    if domains.has_own_domain(config, mxid):
+        return domains.stored(config, localpart(mxid), domains.user_domain(config, mxid))
     return third_party_name(mxid) if is_third_party(config, mxid) else localpart(mxid)
 
 
@@ -240,7 +244,7 @@ async def _make_shadow_id(app: FastAPI, sender: str) -> NostrId | None:
     # No Profile Room on purpose: none is made for it until [create profile.
     await repository.unlink_profile_room(nostr_id.id)
     nostr_id = await repository.get_id(nostr_id.id) or nostr_id
-    logger.info("Made shadow ID %s@%s for %s", nostr_id.name, config.bridge.domain, sender)
+    logger.info("Made shadow ID %s for %s", domains.handle(config, nostr_id.name), sender)
     try:
         await sync_identity(app, nostr_id)
     except HomeserverError:
@@ -259,7 +263,7 @@ async def shadow_created_notice(app: FastAPI, nostr_id: NostrId) -> tuple[str, s
     except HomeserverError:
         name = None
     name = name.strip() if isinstance(name, str) and name.strip() else owner
-    handle = f"{nostr_id.name}@{config.bridge.domain}"
+    handle = domains.handle(config, nostr_id.name)
     rest = "for you so your messages are automatically bridged to Nostr."
     plain = f"{name}: I've created the Nostr identity {handle} {rest}"
     rich = (

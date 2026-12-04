@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from bridge import domains
 from bridge.widget_answers import AnsweringRoute
 from bridge import ids
 from bridge.homeserver_client import HomeserverError
@@ -218,7 +219,7 @@ async def own_profile(request: Request, id: str = "") -> JSONResponse:
     owned = await repository.list_ids_for_user(user)
     return _json({
         "number": ids.id_number(owned, nostr_id), "name": nostr_id.name,
-        "handle": f"{nostr_id.name}@{config.bridge.domain}", "pubkey": nostr_id.pubkey,
+        "handle": domains.handle(config, nostr_id.name), "pubkey": nostr_id.pubkey,
         "npub": nip19.npub_encode(nostr_id.pubkey),
         "display_name": fields.get("name") or nostr_id.name, "about": fields.get("about") or "",
         "avatar_url": _https(fields.get("picture")), "banner_url": _https(fields.get("banner")),
@@ -393,7 +394,7 @@ async def following(request: Request, id: str = "") -> JSONResponse:
                 name = None
         out.append({
             "pubkey": pubkey, "npub": nip19.npub_encode(pubkey),
-            "display_name": name or (f"{local.name}@{app.state.config.bridge.domain}" if local else None)
+            "display_name": name or (domains.handle(app.state.config, local.name) if local else None)
             or (remote.nip05 if remote else None) or nip19.npub_encode(pubkey)[:16] + "…",
             "handle": (remote.nip05 if remote else None) or nip19.npub_encode(pubkey),
             "avatar_url": _https(remote.avatar_url) if remote else None,
@@ -414,7 +415,7 @@ async def import_follows(request: Request) -> JSONResponse:
     user = _session_user(request)
     app = request.app
     nostr_id = await _chosen_id(request, user, body.get("id"))
-    handle = f"{nostr_id.name}@{app.state.config.bridge.domain}"
+    handle = domains.handle(app.state.config, nostr_id.name)
 
     async def bring_in() -> None:
         summary = await keys.import_history(app, nostr_id, follows=True, posts=0)
@@ -496,7 +497,7 @@ async def recovery_rooms(request: Request) -> JSONResponse:
         out[kind] = {"room_id": room, "status": "open" if user in members else "rejoin"}
     active = await ids.active_id(app, user)
     if active is not None and active.profile_room_id:
-        out["profile"]["identity"] = f"{active.name}@{app.state.config.bridge.domain}"
+        out["profile"]["identity"] = domains.handle(app.state.config, active.name)
     return _json(out)
 
 
@@ -727,11 +728,11 @@ async def admin_identities(request: Request) -> JSONResponse:
 
     await _admin(request)
     app = request.app
-    domain = app.state.config.bridge.domain
+    config = app.state.config
     out = []
     for nostr_id in await app.state.repository.list_all_ids():
         out.append({
-            "name": nostr_id.name, "handle": f"{nostr_id.name}@{domain}", "npub": nip19.npub_encode(nostr_id.pubkey),
+            "name": nostr_id.name, "handle": domains.handle(config, nostr_id.name), "npub": nip19.npub_encode(nostr_id.pubkey),
             "owner_matrix_id": nostr_id.matrix_user_id, "room_id": nostr_id.profile_room_id,
             "kind": "profile" if nostr_id.profile_room_id else "shadow", "tier": await effective_tier(app, nostr_id),
             "key_origin": nostr_id.key_origin,
@@ -791,13 +792,13 @@ async def admin_rooms(request: Request) -> JSONResponse:
     await _admin(request)
     app = request.app
     repository = app.state.repository
-    domain = app.state.config.bridge.domain
+    config = app.state.config
     rooms: list[dict[str, Any]] = []
     users: set[str] = set()
     for nostr_id in await repository.list_all_ids():
         users.add(nostr_id.matrix_user_id)
         if nostr_id.profile_room_id:
-            rooms.append({"room_id": nostr_id.profile_room_id, "kind": "Profile", "maps_to": f"{nostr_id.name}@{domain}",
+            rooms.append({"room_id": nostr_id.profile_room_id, "kind": "Profile", "maps_to": domains.handle(config, nostr_id.name),
                           "owner_matrix_id": nostr_id.matrix_user_id})
     for user in sorted(users):
         user_rooms = await repository.get_user_rooms(user)

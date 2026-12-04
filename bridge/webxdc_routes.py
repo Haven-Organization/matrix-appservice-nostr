@@ -27,6 +27,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import HTMLResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from bridge import domains
 from bridge import webxdc
 
 logger = logging.getLogger(__name__)
@@ -196,7 +197,7 @@ async def player_socket(websocket: WebSocket) -> None:
         author = await app.state.repository.get_remote_account(post.pubkey)
         relays = list(remotes.write_relays_for(app, author)[:3]) if author else list(config.nostr.publish_relays[:3])
         me = {"addr": nip19.npub_encode(player.pubkey) if player else user,
-              "name": f"{player.name}@{config.bridge.domain}" if player else user}
+              "name": domains.handle(config, player.name) if player else user}
         moves = await webxdc.updates(app, game_id)
     session = webxdc.Session(game_id, say, relays=relays, local=local is not None)
     hub = webxdc.hub(app)

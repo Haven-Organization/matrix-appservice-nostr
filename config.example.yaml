@@ -12,9 +12,9 @@ bridge:
   # proxying that path.
   domain: example.org
 
-  # More domains this bridge serves, each at its own address and for the
-  # users of one homeserver (matrix_server_name, default: the domain). For
-  # now an additional domain's address serves only the widget.
+  # More domains this bridge serves, each at its own address (its relay,
+  # media and widget) and for the users of one homeserver (matrix_server_name,
+  # default: the domain), whose Nostr IDs are name@<that domain>.
   # additional_domains:
   #   - domain: example.com
   #     public_base_url: https://nostr.example.com

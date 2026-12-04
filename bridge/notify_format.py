@@ -20,6 +20,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.notifications import notify
 from bridge.render import profile_name_html
@@ -115,7 +116,7 @@ async def actor_parts(app: FastAPI, pubkey: str) -> tuple[str, str]:
     repository = app.state.repository
     local = await repository.get_id_by_pubkey(pubkey)
     if local is not None:
-        handle = f"{local.name}@{app.state.config.bridge.domain}"
+        handle = domains.handle(app.state.config, local.name)
         mxid = local.matrix_user_id
     else:
         remote = await remotes.get_or_create_remote(app, pubkey)

@@ -26,6 +26,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice, room_link_html
 from bridge.nostr import event as nostr_event
@@ -338,7 +339,7 @@ async def handle_join(app: FastAPI, room_id: str, sender: str, reference: tuple[
     if member is None:
         await notice(app, room_id, f'You need a Nostr identity first: "{p}create profile".')
         return
-    handle = f"{member.name}@{config.bridge.domain}"
+    handle = domains.handle(config, member.name)
     pool = app.state.relay_pool
     found = [e for e in await pool.query(
         [relay], [{"kinds": GROUP_KINDS, "#d": [group_id]},
@@ -451,7 +452,7 @@ async def leave(app: FastAPI, group: Group, sender: str) -> list[str]:
             logger.info("Could not take %s out of %s", sender, group.room, exc_info=True)
     app.state.feeds.changed()
     logger.info("%s left %s", sender, group.key)
-    return [f"{m.name}@{app.state.config.bridge.domain}" for m in mine]
+    return [domains.handle(app.state.config, m.name) for m in mine]
 
 
 def _esc(text: str) -> str:
@@ -534,7 +535,7 @@ async def _receive_moderation(app: FastAPI, group: Group, raw: dict[str, Any]) -
             group.present.append(pubkey)
             changed = True
             if local is not None and local.id in group.members:
-                await notice(app, group.room, f"{local.name}@{app.state.config.bridge.domain} is now a member of "
+                await notice(app, group.room, f"{domains.handle(app.state.config, local.name)} is now a member of "
                                               f"{group.name or group.id}.")
             elif local is None:
                 await _bring_members(app, group, [pubkey])
@@ -545,7 +546,7 @@ async def _receive_moderation(app: FastAPI, group: Group, raw: dict[str, Any]) -
             if local is not None and local.id in group.members:
                 group.members.remove(local.id)
                 changed = True
-                await notice(app, group.room, f"{local.name}@{app.state.config.bridge.domain} was removed from "
+                await notice(app, group.room, f"{domains.handle(app.state.config, local.name)} was removed from "
                                               f"{group.name or group.id}.")
                 others = [m for i in group.members if (m := await app.state.repository.get_id(i))
                           and m.matrix_user_id == local.matrix_user_id]

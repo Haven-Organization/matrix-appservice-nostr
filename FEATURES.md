@@ -128,6 +128,8 @@ Every ID's handle is answered at `https://<bridge.domain>/.well-known/nostr.json
 
 The bridge itself is `_@<bridge.domain>`, shown by Nostr apps as just the domain.
 
+**More than one domain** (`bridge.additional_domains`): users of another homeserver can have their IDs on a domain of their own, `name@<their domain>`, with names separate per domain. That domain answers NIP-05 for its own IDs only, and its relay address (the same relay) is the one their profiles, relay lists and media links name.
+
 ## Following Nostr accounts
 
 **`[follow` takes an account however you paste it:** `npub1…`, `nprofile1…`, a hex key, a handle (`name@domain`, or a bare `domain` for `_@domain`), or a profile link from a Nostr website. It follows as your active ID, and publishes that ID's new follow list.

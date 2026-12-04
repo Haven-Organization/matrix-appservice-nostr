@@ -1,7 +1,8 @@
 """Nostr IDs: who may have which name, and creating, finding, switching and
 renaming them. See DESIGN.md, "Nostr IDs".
 
-An ID is a NIP-05 name (``q``, shown as ``q@<bridge.domain>``) with its own
+An ID is a NIP-05 name (``q``, shown as ``q@<bridge.domain>``; one on an
+additional domain is stored with it, see ``bridge.domains``) with its own
 keypair and Profile Room. A Matrix user may hold several, and one of them
 is *active*: the one used for actions outside a Profile Room or DM room.
 
@@ -27,6 +28,7 @@ from enum import Enum
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import secp256k1
 from bridge.repository import NostrId, RetiredName
@@ -129,10 +131,14 @@ def _reserved(config, name: str) -> bool:
 
 
 async def availability_problem(app: FastAPI, name: str, sender: str) -> Rejection | None:
-    """Whether ``sender`` may take ``name`` (syntax already checked)."""
+    """Whether ``sender`` may take ``name`` (a stored name, syntax already
+    checked)."""
     config = app.state.config
-    handle = f"{name}@{config.bridge.domain}"
-    if _reserved(config, name):
+    handle = domains.handle(config, name)
+    local, domain = domains.split(config, name)
+    if domain != domains.user_domain(config, sender):
+        return Rejection(RejectionKind.INVALID, f"Your Nostr IDs are @{domains.user_domain(config, sender)}.")
+    if _reserved(config, local):
         return Rejection(RejectionKind.RESERVED, f"{handle} is reserved.")
     repository = app.state.repository
     existing = await repository.get_id_by_name(name)
@@ -143,9 +149,11 @@ async def availability_problem(app: FastAPI, name: str, sender: str) -> Rejectio
     retired = await repository.get_retired_name(name)
     if retired is not None and retired.matrix_user_id != sender:
         return Rejection(RejectionKind.TAKEN, f"{handle} is already taken.")
-    if name != localpart(sender):
-        # Someone else's Matrix username is theirs on Nostr too.
-        mxid = f"@{name}:{config.homeserver.server_name}"
+    if local != localpart(sender):
+        # Someone else's Matrix username is theirs on Nostr too, on the
+        # domain of their homeserver.
+        found = domains.entry(config, domain)
+        mxid = f"@{local}:{found.matrix_server_name if found is not None else config.homeserver.server_name}"
         if await _user_exists(app, mxid):
             return Rejection(RejectionKind.TAKEN, f"{handle} is reserved for {mxid}.")
     return None
@@ -167,22 +175,24 @@ async def _user_exists(app: FastAPI, mxid: str) -> bool:
 
 
 async def check_new_name(app: FastAPI, name: str, sender: str) -> Rejection | None:
-    return syntax_problem(app.state.config, name) or await availability_problem(app, name, sender)
+    """``name`` is a stored name (see ``bridge.domains``)."""
+    return syntax_problem(app.state.config, domains.local_part(name)) or await availability_problem(app, name, sender)
 
 
 async def suggest_available(app: FastAPI, text: str, sender: str) -> str | None:
     """A free, valid name close to ``text``: its cleaned-up form, or that
-    with ``-2``, ``-3``, ... added."""
+    with ``-2``, ``-3``, ... added. A stored name, on ``sender``'s domain."""
     config = app.state.config
-    base = suggestion_base(config, text)
+    domain = domains.user_domain(config, sender)
+    base = suggestion_base(config, domains.local_part(text))
     for attempt in range(1, _MAX_SUGGESTION_ATTEMPTS + 1):
         if attempt == 1:
             candidate = base
         else:
             suffix = f"-{attempt}"
             candidate = base[: config.bridge.id_max_length - len(suffix)].rstrip("-._") + suffix
-        if await check_new_name(app, candidate, sender) is None:
-            return candidate
+        if await check_new_name(app, domains.stored(config, candidate, domain), sender) is None:
+            return domains.stored(config, candidate, domain)
     return None
 
 
@@ -224,13 +234,13 @@ async def create_id(app: FastAPI, sender: str, name: str) -> NostrId:
         created_at=_now().isoformat(),
     )
     if created is None:
-        raise IdRejected(Rejection(RejectionKind.TAKEN, f"{name}@{app.state.config.bridge.domain} is already taken."))
+        raise IdRejected(Rejection(RejectionKind.TAKEN, f"{domains.handle(app.state.config, name)} is already taken."))
     # A user's first ID becomes active; so does any ID when the stored
     # choice no longer exists.
     chosen = await repository.get_active_id(sender)
     if chosen is None or all(i.id != chosen for i in await repository.list_ids_for_user(sender)):
         await repository.set_active_id(sender, created.id)
-    logger.info("Created Nostr ID %s@%s (%s) for %s", name, app.state.config.bridge.domain, pubkey, sender)
+    logger.info("Created Nostr ID %s (%s) for %s", domains.handle(app.state.config, name), pubkey, sender)
     return created
 
 
@@ -255,7 +265,7 @@ async def find_own_id(app: FastAPI, matrix_user_id: str, reference: str) -> Nost
     if reference.isdigit():
         number = int(reference)
         return ids[number - 1] if 1 <= number <= len(ids) else None
-    name = normalize_requested(reference, app.state.config.bridge.domain)
+    name = domains.requested(app.state.config, matrix_user_id, reference)
     return next((i for i in ids if i.name == name), None)
 
 
@@ -274,7 +284,7 @@ def rename_cooldown_problem(config, nostr_id: NostrId) -> Rejection | None:
         return None
     return Rejection(
         RejectionKind.COOLDOWN,
-        f"{nostr_id.name}@{config.bridge.domain} was renamed recently. It can be renamed again "
+        f"{domains.handle(config, nostr_id.name)} was renamed recently. It can be renamed again "
         f"after {available.strftime('%Y-%m-%d %H:%M')} UTC.",
     )
 
@@ -282,7 +292,7 @@ def rename_cooldown_problem(config, nostr_id: NostrId) -> Rejection | None:
 async def rename_problem(app: FastAPI, nostr_id: NostrId, new_name: str) -> Rejection | None:
     config = app.state.config
     if new_name == nostr_id.name:
-        return Rejection(RejectionKind.OWN, f"It's already called {new_name}@{config.bridge.domain}.")
+        return Rejection(RejectionKind.OWN, f"It's already called {domains.handle(config, new_name)}.")
     return rename_cooldown_problem(config, nostr_id) or await check_new_name(app, new_name, nostr_id.matrix_user_id)
 
 
@@ -307,7 +317,7 @@ async def rename_id(app: FastAPI, nostr_id: NostrId, new_name: str) -> NostrId:
     if not await repository.rename_id(
         nostr_id.id, old_name=nostr_id.name, new_name=new_name, retired=retired, now=now.isoformat()
     ):
-        raise IdRejected(Rejection(RejectionKind.TAKEN, f"{new_name}@{config.bridge.domain} is already taken."))
+        raise IdRejected(Rejection(RejectionKind.TAKEN, f"{domains.handle(config, new_name)} is already taken."))
     renamed = await repository.get_id(nostr_id.id)
     assert renamed is not None
     logger.info("Renamed Nostr ID %s to %s (%s)", nostr_id.name, new_name, nostr_id.pubkey)

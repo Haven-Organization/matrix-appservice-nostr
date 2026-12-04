@@ -17,6 +17,7 @@ import logging
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.messages import invite_to_room
 from bridge.msc4501 import (
@@ -83,8 +84,8 @@ async def create_profile_room(
     await app.state.repository.set_profile_room(nostr_id.id, room_id)
     from bridge.room_widget import add_widget_once
 
-    await add_widget_once(app, room_id)
-    logger.info("Created Profile Room %s for %s@%s", room_id, nostr_id.name, config.bridge.domain)
+    await add_widget_once(app, room_id, nostr_id.matrix_user_id)
+    logger.info("Created Profile Room %s for %s", room_id, domains.handle(config, nostr_id.name))
     updated = await app.state.repository.get_id(nostr_id.id)
     assert updated is not None
     return updated

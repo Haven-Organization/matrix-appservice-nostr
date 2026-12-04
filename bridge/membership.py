@@ -15,6 +15,7 @@ import logging
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.identity_events import sync_identity
 from bridge.messages import notice
@@ -89,7 +90,7 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
     nostr_id = await repository.get_id_for_profile_room(room_id)
     if nostr_id is not None and nostr_id.matrix_user_id == user:
         await add_room_to_space(app, user, room_id, order=profile_room_space_order(nostr_id.id))
-        handle = f"{nostr_id.name}@{config.bridge.domain}"
+        handle = domains.handle(config, nostr_id.name)
         npub = nip19.npub_encode(nostr_id.pubkey)
         explanation = (
             "The room's name, topic and avatar are this ID's Nostr profile: change them here and Nostr sees the "

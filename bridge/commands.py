@@ -30,6 +30,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from bridge import domains
 from bridge import confirm, id_deletion, ids, room_links, shadow_ids
 from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
@@ -148,7 +149,7 @@ def message_for_a_bot(content: dict, config: Any) -> bool:
 
 
 def _handle(app: FastAPI, nostr_id: NostrId) -> str:
-    return f"{nostr_id.name}@{app.state.config.bridge.domain}"
+    return domains.handle(app.state.config, nostr_id.name)
 
 
 # -- help ---------------------------------------------------------------------
@@ -422,7 +423,7 @@ async def _create(app: FastAPI, room_id: str, sender: str, name: str) -> None:
     try:
         nostr_id = await ids.create_id(app, sender, name)
     except ids.IdRejected as exc:
-        await notice(app, room_id, f"Couldn't create {name}@{app.state.config.bridge.domain}: {exc.rejection.message}")
+        await notice(app, room_id, f"Couldn't create {domains.handle(app.state.config, name)}: {exc.rejection.message}")
         return
     await _finish_creating(app, room_id, sender, nostr_id)
 
@@ -432,7 +433,6 @@ async def _offer_suggestion(app: FastAPI, room_id: str, sender: str, wanted: str
     with "confirm", and show how to pick any name instead."""
     config = app.state.config
     prefix = config.appservice.command_prefix
-    domain = config.bridge.domain
     if problem.kind is ids.RejectionKind.INVALID:
         headline = f'"{wanted}" can\'t be used as a Nostr ID: {problem.message}'
     else:
@@ -444,17 +444,17 @@ async def _offer_suggestion(app: FastAPI, room_id: str, sender: str, wanted: str
         return
     plain = (
         f"⚠️ {headline}\n"
-        f"1. Use {suggestion}@{domain} instead: reply \"confirm\" to this message.\n"
+        f"1. Use {domains.handle(config, suggestion)} instead: reply \"confirm\" to this message.\n"
         f"2. Or pick any ID you like: {create_any}"
     )
     rich = (
         f"<p>⚠️ {html.escape(headline)}</p><ol>"
-        f"<li>Use <strong>{html.escape(suggestion)}@{html.escape(domain)}</strong> instead: reply "
+        f"<li>Use <strong>{html.escape(domains.handle(config, suggestion))}</strong> instead: reply "
         "<strong>confirm</strong> to this message.</li>"
         f"<li>Or pick any ID you like: <code>{html.escape(create_any)}</code></li></ol>"
     )
     if not room_id:  # the widget, where another name is as easily given
-        await notice(app, room_id, f"{headline} {suggestion}@{domain} is free.")
+        await notice(app, room_id, f"{headline} {domains.handle(config, suggestion)} is free.")
         return
     await confirm.ask(
         app, room_id, action=CREATE_ID_ACTION, user=sender, args={"name": suggestion}, plain=plain, rich=rich,
@@ -477,9 +477,9 @@ async def _handle_create(app: FastAPI, room_id: str, sender: str, argument: str)
         return
     requested = words[1] if len(words) > 1 else None
     if requested is not None:
-        name = ids.normalize_requested(requested, config.bridge.domain)
+        name = domains.requested(config, sender, requested)
         if name is None:
-            await notice(app, room_id, f"Nostr IDs here are always @{config.bridge.domain}.")
+            await notice(app, room_id, f"Your Nostr IDs are always @{domains.user_domain(config, sender)}.")
             return
     else:
         name = shadow_ids.default_id_name(config, sender)
@@ -504,7 +504,7 @@ async def _handle_create(app: FastAPI, room_id: str, sender: str, argument: str)
     elif requested is None:
         await _offer_suggestion(app, room_id, sender, name, problem)
     else:
-        await notice(app, room_id, f"Couldn't create {name}@{config.bridge.domain}: {problem.message}")
+        await notice(app, room_id, f"Couldn't create {domains.handle(config, name)}: {problem.message}")
 
 
 async def _execute_create(app: FastAPI, room_id: str, sender: str, args: dict[str, Any]) -> None:
@@ -576,16 +576,16 @@ async def _handle_rename(app: FastAPI, room_id: str, sender: str, argument: str)
     if target is None:
         await notice(app, room_id, f'You don\'t have an ID "{words[0]}". "{prefix}id" lists yours.')
         return
-    new_name = ids.normalize_requested(words[1], config.bridge.domain)
+    new_name = domains.requested(config, sender, words[1])
     if new_name is None:
-        await notice(app, room_id, f"Nostr IDs here are always @{config.bridge.domain}.")
+        await notice(app, room_id, f"Your Nostr IDs are always @{domains.user_domain(config, sender)}.")
         return
     problem = await ids.rename_problem(app, target, new_name)
     if problem is not None:
         await notice(app, room_id, f"Can't rename {_handle(app, target)}: {problem.message}")
         return
     old_handle = _handle(app, target)
-    new_handle = f"{new_name}@{config.bridge.domain}"
+    new_handle = domains.handle(config, new_name)
     days = config.bridge.renamed_id_grace_days
     details = (
         "Your followers, posts and Profile Room stay; Nostr apps will show the new handle once they see your "
@@ -608,20 +608,20 @@ async def _execute_rename(app: FastAPI, room_id: str, sender: str, args: dict[st
     if not isinstance(id_ref, int) or not isinstance(old, str) or not isinstance(new, str):
         return
     target = await app.state.repository.get_id(id_ref)
-    domain = app.state.config.bridge.domain
+    config = app.state.config
     if target is None or target.matrix_user_id != sender or target.name != old:
-        await notice(app, room_id, f"{old}@{domain} has changed since; nothing was renamed.")
+        await notice(app, room_id, f"{domains.handle(config, old)} has changed since; nothing was renamed.")
         return
     try:
         renamed = await ids.rename_id(app, target, new)
     except ids.IdRejected as exc:
-        await notice(app, room_id, f"Can't rename {old}@{domain}: {exc.rejection.message}")
+        await notice(app, room_id, f"Can't rename {domains.handle(config, old)}: {exc.rejection.message}")
         return
     try:
         await sync_identity(app, renamed)
     except HomeserverError:
         logger.warning("Could not republish the profile of %s", renamed.name, exc_info=True)
-    await notice(app, room_id, f"Renamed {old}@{domain} to {renamed.name}@{domain}.")
+    await notice(app, room_id, f"Renamed {domains.handle(config, old)} to {domains.handle(config, renamed.name)}.")
 
 
 confirm.register(CREATE_ID_ACTION, _execute_create)
@@ -954,7 +954,7 @@ async def _handle_bans(app: FastAPI, room_id: str, sender: str) -> None:
 
 async def _handle_status(app: FastAPI, room_id: str, sender: str) -> None:
     config = app.state.config
-    domain = config.bridge.domain
+    domain = domains.user_domain(config, sender)
     lines: list[str] = []
     owned = await app.state.repository.list_ids_for_user(sender)
     if owned:
@@ -962,7 +962,7 @@ async def _handle_status(app: FastAPI, room_id: str, sender: str) -> None:
         lines.append("Your Nostr IDs:")
         for number, nostr_id in enumerate(owned, start=1):
             marker = "  ← active" if active is not None and nostr_id.id == active.id else ""
-            lines.append(f"{number}. {nostr_id.name}@{domain} ({nip19.npub_encode(nostr_id.pubkey)}){marker}")
+            lines.append(f"{number}. {domains.handle(config, nostr_id.name)} ({nip19.npub_encode(nostr_id.pubkey)}){marker}")
     else:
         lines.append("You don't have a Nostr ID yet.")
     lines.append("")
@@ -973,7 +973,7 @@ async def _handle_status(app: FastAPI, room_id: str, sender: str) -> None:
     else:
         ok, explanation, _when = check
         lines.append(f"Handle check: {'working' if ok else 'NOT working'} ({explanation})")
-    lines.append(f"Relay: {config.nostr.relay_url}")
+    lines.append(f"Relay: {domains.domain_relay_url(config, domain)}")
     if await is_admin(config, app.state.homeserver, sender):
         lines.append("")
         lines.append("Outgoing relay connections (admin):")
@@ -1397,7 +1397,7 @@ async def _run_command(app: FastAPI, room_id: str, sender: str, keyword: str, ar
     elif keyword == "widget":
         from bridge.room_widget import add_bridge_widget
 
-        added = await add_bridge_widget(app, room_id)
+        added = await add_bridge_widget(app, room_id, sender)
         await notice(app, room_id, "Added the Nostr widget to this room." if added else
                      "Couldn't add the widget here: the bot needs permission to change room settings.")
     elif keyword == "import" and (not argument.split() or argument.split()[0].lower() not in ("key", "keys")):

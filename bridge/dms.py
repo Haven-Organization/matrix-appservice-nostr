@@ -32,6 +32,7 @@ from typing import Any
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Request
 
+from bridge import domains
 from bridge import remote as remotes
 from bridge.event_sources import EMBED_FIELD, embedded_source, inline_source
 from bridge.homeserver_client import HomeserverError
@@ -72,7 +73,7 @@ async def ensure_dm_room(app: FastAPI, nostr_id: NostrId, remote: RemoteAccount)
     room_id = await homeserver.create_room(
         as_user_id=bot_mxid(config),
         name=label,
-        topic=f"Nostr DMs with {remote.nip05 or remotes.short_npub(remote.pubkey)}, as {nostr_id.name}@{config.bridge.domain}",
+        topic=f"Nostr DMs with {remote.nip05 or remotes.short_npub(remote.pubkey)}, as {domains.handle(config, nostr_id.name)}",
         invite=[nostr_id.matrix_user_id, remote.ghost_user_id],
         is_direct=config.bridge.dm_rooms_as_direct,
         power_level_users={nostr_id.matrix_user_id: 99},
@@ -366,7 +367,7 @@ async def maybe_send_dm(request: Request, event: dict[str, Any]) -> bool:
     return True
 
 
-async def _encrypted_file(app: FastAPI, content: dict[str, Any]) -> list[list[str]] | tuple[str, list[list[str]]]:
+async def _encrypted_file(app: FastAPI, content: dict[str, Any], base: str = "") -> list[list[str]] | tuple[str, list[list[str]]]:
     if "file" in content and not isinstance(content.get("url"), str):
         from bridge.encrypted_media import encrypted_file
 
@@ -387,7 +388,7 @@ async def _encrypted_file(app: FastAPI, content: dict[str, Any]) -> list[list[st
 
     await app.state.repository.put_blob(Blob(sha, mxc, "application/octet-stream", len(sealed), datetime.now(timezone.utc).isoformat()))
     mime = ((content.get("info") or {}).get("mimetype") or download.content_type or "application/octet-stream").split(";")[0]
-    url = blob_url(app.state.config.nostr.relay_http_base, sha, "application/octet-stream")
+    url = blob_url(base or app.state.config.nostr.relay_http_base, sha, "application/octet-stream")
     tags = [
         ["file-type", mime], ["encryption-algorithm", "aes-gcm"], ["decryption-key", key.hex()],
         ["decryption-nonce", nonce.hex()], ["x", sha], ["ox", hashlib.sha256(download.content).hexdigest()],
@@ -406,7 +407,7 @@ async def send_dm(app: FastAPI, local: NostrId, recipient: str, event: dict[str,
     tags: list[list[str]] = [["p", recipient]]
     kind = 14
     if content.get("msgtype") in MEDIA_MSGTYPES:
-        url, file_tags = await _encrypted_file(app, content)
+        url, file_tags = await _encrypted_file(app, content, domains.http_base(app.state.config, local.name))
         text, kind = url, FILE_MESSAGE_KIND
         tags += file_tags
     else:
@@ -417,7 +418,7 @@ async def send_dm(app: FastAPI, local: NostrId, recipient: str, event: dict[str,
     if reply_to:
         rumor_id = await repository.get_mirrored_nostr_id(reply_to)
         if rumor_id:
-            tags.append(["e", rumor_id, app.state.config.nostr.relay_url, "reply"])
+            tags.append(["e", rumor_id, domains.relay_url(app.state.config, local.name), "reply"])
     from bridge.signing import SigningUnavailable
 
     created_at = int(event.get("origin_server_ts", 0)) // 1000 or int(time.time())

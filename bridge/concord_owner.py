@@ -58,6 +58,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge import concord
 from bridge.concord import Community, ConcordProblem, GroupKey, RELAY_DICTIONARY, group_key, hkdf
 from bridge.homeserver_client import HomeserverError
@@ -386,7 +387,7 @@ async def create(app: FastAPI, room_id: str, sender: str, name: str) -> None:
         return
     secret = await app.state.signer.secret_key(member.pubkey)
     if secret is None or member.key_origin == "bunker":
-        await notice(app, room_id, f"{member.name}@{app.state.config.bridge.domain} signs through a remote signer, which "
+        await notice(app, room_id, f"{domains.handle(app.state.config, member.name)} signs through a remote signer, which "
                                    "Concord communities can't work with yet. Switch to another identity to make one.")
         return
     salt, root, control_root = secrets.token_hex(32), secrets.token_hex(32), secrets.token_hex(32)
@@ -416,12 +417,12 @@ async def create(app: FastAPI, room_id: str, sender: str, name: str) -> None:
     await concord._announce_join(app, community, member, {})
     listed = await _record_membership(app, community, secret)
     await notice(app, room_id,
-                 f"Made {name}, owned by {member.name}@{app.state.config.bridge.domain}, with #general. Its space: "
+                 f"Made {name}, owned by {domains.handle(app.state.config, member.name)}, with #general. Its space: "
                  f"{community.space}. {concord.WARNING}\n"
                  f'Run "{p}concord channel <name>" in a room to make it a channel, "{p}concord link" for a link '
                  f'to share, and "{p}concord invite <npub or name@domain>" to invite someone.{listed}',
                  html_message=f"Made <strong>{html.escape(name)}</strong>, owned by "
-                 f"{html.escape(member.name)}@{html.escape(app.state.config.bridge.domain)}, with #general. Its space: "
+                 f"{html.escape(domains.handle(app.state.config, member.name))}, with #general. Its space: "
                  f"{room_link_html(community.space or '', name)}. {html.escape(concord.WARNING)}<br>"
                  f"Run <code>{html.escape(p)}concord channel &lt;name&gt;</code> in a room to make it a channel, and "
                  f"<code>{html.escape(p)}concord link</code> for a link to share, and <code>{html.escape(p)}concord invite "
@@ -1158,7 +1159,7 @@ async def send_direct_invite(app: FastAPI, community: Community, inviter, pubkey
         raise ConcordProblem("they're banned from it")
     secret = await app.state.signer.secret_key(inviter.pubkey)
     if secret is None:
-        raise ConcordProblem(f"{inviter.name}@{app.state.config.bridge.domain} signs through a remote signer, which "
+        raise ConcordProblem(f"{domains.handle(app.state.config, inviter.name)} signs through a remote signer, which "
                              "Concord invites can't work with yet")
     rumor = nip59.make_rumor(inviter.pubkey, 3313, _compact(_bundle(community, "", creator=inviter.pubkey)), [],
                              int(time.time()))
@@ -1218,8 +1219,8 @@ async def invite(app: FastAPI, room_id: str, sender: str, argument: str, *, comm
     except ConcordProblem as exc:
         await notice(app, room_id, f"Couldn't invite {label} to {community.name}: {exc}.")
         return
-    await notice(app, room_id, other or f"Invited {label} to {community.name}, as {inviter.name}@"
-                                        f"{app.state.config.bridge.domain}. The invite reaches them in Armada, Vector "
+    await notice(app, room_id, other or f"Invited {label} to {community.name}, as "
+                                        f"{domains.handle(app.state.config, inviter.name)}. The invite reaches them in Armada, Vector "
                                         "or another Concord app.")
 
 
@@ -1249,7 +1250,7 @@ async def maybe_invite_ghost(request: Any, event: dict[str, Any]) -> bool:
         await notice(app, room_id, f"Couldn't send {_label(remote, pubkey)} an invite to {community.name} on Nostr: {exc}.")
         return True
     await notice(app, room_id, f"Sent {_label(remote, pubkey)} an invite to {community.name} on Nostr, as "
-                               f"{inviter.name}@{app.state.config.bridge.domain}.")
+                               f"{domains.handle(app.state.config, inviter.name)}.")
     return True
 
 

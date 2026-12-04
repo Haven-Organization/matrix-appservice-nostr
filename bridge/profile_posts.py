@@ -24,6 +24,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from bridge import domains
 from bridge import ids, shadow_ids
 from bridge.commands import message_for_a_bot
 from bridge.media import EncryptedMedia, MediaProblem, publish_matrix_media
@@ -296,7 +297,7 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
         "mentions": mentions,
         "p": [],
         "reply": None,
-        "relay_hint": config.nostr.relay_url,
+        "relay_hint": domains.relay_url(config, author.name),
         "media": None,
     }
     if edit:
@@ -316,7 +317,7 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
 
     if content.get("msgtype") in MEDIA_MSGTYPES:
         try:
-            media = await publish_matrix_media(app, content)
+            media = await publish_matrix_media(app, content, domains.http_base(config, author.name))
         except EncryptedMedia:
             from bridge.encrypted_media import hold
 
@@ -374,7 +375,7 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
         extra_relays=await extra_relays_for(app, recipe.get("p") or []),
     )
     if row is not None:
-        logger.info("Published %s from %s as %s@%s", row.id, event_id, author.name, config.bridge.domain)
+        logger.info("Published %s from %s as %s", row.id, event_id, domains.handle(config, author.name))
         if parent is not None and not edit:
             await notify_local_author(app, author, parent, "reply", theirs=(room_id, event_id))
     return row

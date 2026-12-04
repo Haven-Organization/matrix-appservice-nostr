@@ -22,6 +22,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from bridge import domains
 from bridge import remote as remotes
 from bridge.event_sources import EMBED_FIELD, with_client
 from bridge.homeserver_client import HomeserverError
@@ -69,7 +70,7 @@ async def maybe_publish_poll(request: Request, event: dict[str, Any]) -> bool:
     ):
         return True  # a third party's parked room: stays in Matrix
     recipe = {"kind": "poll", "v": 1, "room_id": room_id, "event_id": event.get("event_id", ""),
-              "relay_hint": app.state.config.nostr.relay_url}
+              "relay_hint": domains.relay_url(app.state.config, profile.name)}
     content, tags = poll_v1(event, recipe)
     if not content or not any(t[0] == "option" for t in tags):
         return True

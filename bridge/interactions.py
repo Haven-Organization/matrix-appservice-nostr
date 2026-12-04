@@ -27,6 +27,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from bridge import domains
 from bridge import ids, shadow_ids
 from bridge import remote as remotes
 from bridge.event_sources import rebuild, with_client
@@ -131,7 +132,7 @@ async def maybe_handle_reaction(request: Request, event: dict[str, Any]) -> bool
     actor = await shadow_ids.ensure_shadow_id_and_tell(app, sender, room_id)
     if actor is None or not await shadow_ids.still_allowed(app, actor, room_id):
         return True
-    hint = config.nostr.relay_url
+    hint = domains.relay_url(config, actor.name)
     base = {
         "v": 1, "room_id": room_id, "event_id": event.get("event_id", ""), "target": target.id,
         "target_pubkey": target.pubkey, "target_kind": target.kind, "relay_hint": hint,
@@ -145,7 +146,7 @@ async def maybe_handle_reaction(request: Request, event: dict[str, Any]) -> bool
         emoji = None
         shortcode = (event.get("content") or {}).get("com.beeper.reaction.shortcode") or (event.get("content") or {}).get("shortcode")
         if key.startswith("mxc://") and isinstance(shortcode, str):
-            published = await publish_matrix_image(app, key, max_bytes=EMOJI_IMAGE_MAX_BYTES)
+            published = await publish_matrix_image(app, key, max_bytes=EMOJI_IMAGE_MAX_BYTES, base=domains.http_base(config, actor.name))
             if published is not None:
                 emoji = {"shortcode": re.sub(r"[^a-zA-Z0-9_-]", "", shortcode.strip(":")) or "emoji", "url": published.url}
         if key.startswith("mxc://") and emoji is None:
