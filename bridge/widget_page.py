@@ -445,7 +445,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // -- Home: browsing Nostr -----------------------------------------------------
 
   function importPost(post, btn, onDone) {
-    if (btn) btn.disabled = true;
+    postActionBusy(btn, true);
     api("/widget/api/import", { method: "POST", body: { reference: post.nevent || post.id } })
       .then((data) => {
         toast(data.already ? "Already in Matrix." : "Imported.", true);
@@ -456,7 +456,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (onDone) onDone();
       })
       .catch((e) => { toast(e.message, false); })
-      .finally(() => { if (btn) btn.disabled = false; });
+      .finally(() => postActionBusy(btn, false));
   }
 
   // A card that redraws itself when it changes (an import).
