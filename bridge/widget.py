@@ -772,6 +772,22 @@ async def widget_file(request: Request, name: str) -> Response:
     return _PAGE.file_response(request, name)
 
 
+@router.get("/widget/icon")
+async def widget_icon(request: Request) -> Response:
+    """The bot's avatar, as the page's icon. Fetched here because the
+    homeserver URL the bridge uses is usually not one a browser can reach."""
+    mxc = request.app.state.config.appservice.bot_avatar_mxc
+    if not mxc:
+        raise HTTPException(404, "No bot avatar configured")
+    try:
+        download = await request.app.state.homeserver.download_media(mxc)
+    except HomeserverError as exc:
+        raise HTTPException(502, "Could not fetch the bot's avatar") from exc
+    if download is None:
+        raise HTTPException(404, "No bot avatar")
+    return Response(content=download.content, media_type=download.content_type, headers={"Cache-Control": "max-age=86400"})
+
+
 @router.get("/widget/font/{name}")
 async def widget_font(name: str) -> FileResponse:
     return font_response(name)

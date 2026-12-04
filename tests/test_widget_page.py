@@ -69,6 +69,40 @@ def test_the_sidebar_shows_before_the_script_has_loaded(client) -> None:
     assert nav.count("<path d=") >= 4 and nav.count(' class="nav-item active"') == 1
 
 
+def _icon_client(mxc, download):
+    from types import SimpleNamespace
+
+    class Homeserver:
+        asked: list[str] = []
+
+        async def download_media(self, mxc):
+            self.asked.append(mxc)
+            if isinstance(download, Exception):
+                raise download
+            return download
+
+    app = FastAPI()
+    app.include_router(widget.router)
+    app.state.config = SimpleNamespace(appservice=SimpleNamespace(bot_avatar_mxc=mxc))
+    app.state.homeserver = Homeserver()
+    return TestClient(app), app.state.homeserver
+
+
+def test_the_pages_icon_is_the_bots_avatar(client) -> None:
+    from bridge.homeserver_client import HomeserverError, MediaDownload
+
+    assert '<link rel="icon" href="/widget/icon">' in client.get("/widget").text
+    icon, homeserver = _icon_client("mxc://example.org/bot", MediaDownload(b"\x89PNG", "image/png"))
+    answer = icon.get("/widget/icon")
+    assert answer.status_code == 200 and answer.content == b"\x89PNG"
+    assert answer.headers["content-type"] == "image/png" and answer.headers["cache-control"] == "max-age=86400"
+    assert homeserver.asked == ["mxc://example.org/bot"]
+    assert _icon_client(None, None)[0].get("/widget/icon").status_code == 404
+    assert _icon_client("mxc://example.org/gone", None)[0].get("/widget/icon").status_code == 404
+    failing = _icon_client("mxc://example.org/bot", HomeserverError(500, "M_UNKNOWN", "down"))[0]
+    assert failing.get("/widget/icon").status_code == 502
+
+
 # -- bundled into an app (widget_ui.export_bundle) ------------------------------------------------
 
 
