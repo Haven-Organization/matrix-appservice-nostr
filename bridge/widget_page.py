@@ -177,7 +177,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       method: "POST",
       body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
     });
-    if (tooOld(session)) throw new Error(NO_BRIDGE);
+    if (tooOld(session) || !acceptSession(session)) throw new Error(NO_BRIDGE);
     sessionId = session.session_id; outsider = !!session.outsider;
   }
 
@@ -2034,6 +2034,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     homeState = null;
     connecting = null;
     connectError = "";
+    bridge.restart = start; // the Sign In button starts again
     await findBridge(params);
     if (myGeneration !== startGeneration) return;
     if (!bridge.absent && window.parent === window) {
@@ -2053,7 +2054,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
         });
         if (myGeneration !== startGeneration) return;
-        if (!tooOld(session)) { sessionId = session.session_id; outsider = !!session.outsider; }
+        if (!tooOld(session) && acceptSession(session)) { sessionId = session.session_id; outsider = !!session.outsider; }
       }
       if (bridge.absent) outsider = true;
       signIn.ok();

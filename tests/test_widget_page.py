@@ -90,7 +90,7 @@ def test_a_bundled_copy_names_only_its_own_files(tmp_path) -> None:
     fonts = re.findall(r'url\("\.\./(font/[^"]+)"\)', styles)
     assert fonts and "/widget/font/" not in styles and all((tmp_path / f).is_file() for f in fonts)
     example = json.loads((tmp_path / "config.example.json").read_text())
-    assert example["relays"] == DEFAULT_SOURCES["relays"] and example["bridge"]["servers"]
+    assert example["relays"] == DEFAULT_SOURCES["relays"] and example["bridges"][0]["servers"]
     with pytest.raises(FileExistsError):
         main([str(tmp_path)])
 
