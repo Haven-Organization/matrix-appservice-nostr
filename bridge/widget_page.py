@@ -177,7 +177,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // Someone of another homeserver without a grant here: the bridge loads
   // nothing for them, so only these are asked of it.
   let outsider = false;
-  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|direct_login\/)/;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|prefs$|direct_login\/)/;
 
   async function establishSession() {
     const creds = await getOpenIdToken();
@@ -519,11 +519,19 @@ PAGE = Page(build_page(r"""<!doctype html>
   let refreshHomeMenu = null; // and its menu, once ctx is there
 
   // The relay picker: the bridge's relays and the ones the user added,
-  // kept in this browser only.
+  // kept in this browser and, for the user, on the bridge (syncPrefs), so
+  // they come along to any app or device.
   const BROWSE_RELAYS_STORAGE_KEY = "nostr-bridge-browse-relays";
   const BROWSE_CHOICE_STORAGE_KEY = "nostr-bridge-browse-source";
 
-  const relayList = sourceList(BROWSE_RELAYS_STORAGE_KEY, "nostr-bridge-relay-state", () => known().relays || []);
+  const relayList = sourceList(BROWSE_RELAYS_STORAGE_KEY, "nostr-bridge-relay-state", () => known().relays || [], "relays");
+  let refreshHomeList = null; // Home, after the list changed elsewhere
+  // The list as the bridge keeps it, drawn wherever it shows.
+  function relaysSynced() {
+    if (profileView || threadView || createIdentityView || communityView) return;
+    if (currentTab === "home") { if (homeState && refreshHomeList) refreshHomeList(); }
+    else if (currentTab === "settings") render();
+  }
   function normalizeRelay(raw) {
     let url = (raw || "").trim();
     if (!url) return "";
@@ -751,12 +759,18 @@ PAGE = Page(build_page(r"""<!doctype html>
       refreshHomeMenu();
     }
     const sourceSelect = dropdown(browseOptions(state.source, switchTo, removed), state.source, switchTo, "What to browse");
-    sourceSelect.addEventListener("close", () => {
+    function applyChanges() {
       if (!relaysChanged) return;
       relaysChanged = false;
       if (state.source === "global") switchTo("global");
-    });
+    }
+    sourceSelect.addEventListener("close", applyChanges);
     refreshHomeMenu = () => sourceSelect.setOptions(browseOptions(state.source, switchTo, removed));
+    refreshHomeList = () => {
+      relaysChanged = true;
+      refreshHomeMenu();
+      if (!document.querySelector(".dropdown-menu")) applyChanges();
+    };
 
     function accountRow(a) {
       return el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.pubkey) }, [
@@ -2079,6 +2093,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       }
       if (bridge.absent) outsider = true;
       signIn.ok();
+      syncPrefs(bridge.absent ? null : api, relaysSynced);
       if (refreshHome) refreshHome();
       await loadContext();
     } catch (e) {

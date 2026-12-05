@@ -108,6 +108,7 @@ def test_what_an_outsider_may_ask_for():
     req = request("/widget/api/context")
     wo.check(req, "@u:them.example")
     wo.check(request("/widget/api/my_avatar"), "@u:them.example")  # their own picture, for the profile preview
+    wo.check(request("/widget/api/prefs"), "@u:them.example")  # their own browse list
     for path in ("/widget/api/browse/timeline", "/widget/api/follow", "/widget/api/known/posts"):
         with pytest.raises(HTTPException):
             wo.check(request(path), "@u:them.example")
@@ -160,7 +161,7 @@ def test_outsiders_get_nothing_else(client, monkeypatch):
     allowed = {path for (_, path), status in found.items() if status not in (403, 404, 405)}
     # Reachable without any session at all.
     anyone = {path for (_, path), status in sweep(client, "nothing", client.app, ("/widget/api/", "/xdc/")).items() if status != 401}
-    assert allowed - anyone == {"/widget/api/context", "/widget/api/ping"}, sorted(allowed - anyone)
+    assert allowed - anyone == {"/widget/api/context", "/widget/api/ping", "/widget/api/prefs"}, sorted(allowed - anyone)
     assert widget.user_of_session(session) is None  # the games' sockets
     assert widget._sessions[digest][1] == ends and digest not in widget._persisted  # neither lasting nor kept
     context = client.get("/widget/api/context", params={"room_id": ""}, headers={"Authorization": f"Bearer {session}"}).json()

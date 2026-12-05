@@ -39,7 +39,7 @@ from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
 from bridge.users import bot_mxid
-from bridge import widget_outsiders
+from bridge import widget_outsiders, widget_prefs
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
@@ -47,8 +47,8 @@ from bridge.widget_ui import API_MIN, API_VERSION, add_bundle_routes, font_respo
 
 logger = logging.getLogger(__name__)
 
-# Reading is for anyone who may open the widget.
-_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/")
+# Reading, and keeping the browse list, are for anyone who may open the widget.
+_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/", "/widget/api/prefs")
 # What a third party may do at shadow tier, as with the commands
 # (``commands._third_party_refused``); anything not named here takes a full grant.
 _SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
@@ -406,6 +406,32 @@ async def _default_profile(app, user: str, owned) -> dict[str, Any]:
         "access": access, "handle": f"{local}@{server}" if access == "none" else domains.handle(config, name),
         "display_name": shown or local, "custom": access == "eligible",
     }
+
+
+# -- kept for the user (bridge.widget_prefs) ------------------------------------------
+
+_PREFS = frozenset(("relays",))  # the relay list
+_PREFS_KEY = "widget_prefs:{}"
+
+
+@router.get("/widget/api/prefs")
+async def get_prefs(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    kept = widget_prefs.load(await request.app.state.repository.get_state(_PREFS_KEY.format(user)))
+    return JSONResponse(widget_prefs.answer(kept, _PREFS))
+
+
+@router.put("/widget/api/prefs")
+async def put_prefs(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    repository = request.app.state.repository
+    key = _PREFS_KEY.format(user)
+    stored = await widget_prefs.change(request, widget_prefs.load(await repository.get_state(key)), _PREFS)
+    if stored is None:
+        await repository.delete_state(key)
+    else:
+        await repository.set_state(key, stored)
+    return JSONResponse({"ok": True})
 
 
 _AVATAR_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
