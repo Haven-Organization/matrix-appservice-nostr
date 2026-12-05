@@ -16,6 +16,7 @@ How each thing is bridged. For the commands, see [COMMANDS.md](COMMANDS.md); for
 - [Direct messages](#direct-messages)
 - [Polls](#polls)
 - [Notifications](#notifications)
+- [Encrypted rooms (bot only)](#encrypted-rooms-bot-only)
 - [Blocking](#blocking)
 - [Keys: bringing your own, taking it with you](#keys-bringing-your-own-taking-it-with-you)
 - [The widget](#the-widget)
@@ -361,4 +362,4 @@ With `bridge.backstage_space_enabled` on (off by default), the bridge keeps one 
 - **Edits from Nostr:** Nostr notes can't be edited.
 - **Hashtag and full-text search** on the bridge's relay.
 - **Sending zaps.** Zaps you receive are shown.
-- **Encrypted Matrix rooms:** the bridge doesn't do end-to-end encryption.
+- **Encrypted Matrix rooms:** nothing is bridged out of or into them. With [`bridge.encryption`](CONFIG.md#bridge-encryption) on, the bot alone reads and answers commands there.

@@ -97,6 +97,14 @@ bridge:
   # renamed_id_grace_days: 30
   # rename_cooldown_days: 7
 
+  # The bot's end-to-end encryption: it reads and answers commands in
+  # encrypted rooms. Needs Postgres storage and homeserver setup (INSTALL.md).
+  # encryption:
+  #   enabled: false
+  #   # Required when enabled. Encrypts the bot's keys; never change it once set.
+  #   pickle_key: "replace_me"
+  #   # device_display_name: "Nostr bridge"
+
 homeserver:
   # Client-Server API base URL, as reachable from the bridge process. Any
   # spec-compliant homeserver works.

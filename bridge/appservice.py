@@ -32,7 +32,7 @@ def build_registration(config: BridgeConfig) -> dict[str, Any]:
     server = re.escape(config.homeserver.server_name) if all_bots(config) else None
     ghosts = f"@{re.escape(section.user_prefix)}.*" + (f":{server}" if server else "")
     bot = f"@{re.escape(section.bot_localpart)}:" + (server or ".*")
-    return {
+    registration: dict[str, Any] = {
         "id": section.id,
         "url": config.bridge.resolved_internal_base_url(),
         "as_token": section.as_token,
@@ -51,6 +51,17 @@ def build_registration(config: BridgeConfig) -> dict[str, Any]:
             "rooms": [],
         },
     }
+    if config.bridge.encryption.enabled:
+        # The bot's encryption (bridge.e2ee): to-device events and device
+        # lists in transactions (MSC2409, MSC3202), and a device made
+        # without a login (MSC4190).
+        registration.update({
+            "receive_ephemeral": True,
+            "de.sorunome.msc2409.push_ephemeral": True,
+            "org.matrix.msc3202": True,
+            "io.element.msc4190": True,
+        })
+    return registration
 
 
 def write_registration(config: BridgeConfig, output_path: str | Path) -> Path:

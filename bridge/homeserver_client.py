@@ -14,6 +14,7 @@ It is a thin, typed wrapper: it knows nothing about Nostr or Profile Rooms.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class HomeserverError(Exception):
@@ -76,6 +79,9 @@ class HomeserverClient:
         self._primary_bot: str | None = None
         self._user_tokens: dict[str, str] = {}
         self._room_bot: Callable[[str], Awaitable[str | None]] | None = None
+        # The bot's encryption (bridge.e2ee), when bridge.encryption is on:
+        # the primary bot's messages into encrypted rooms are encrypted.
+        self.e2ee: Any = None
 
     def use_domain_bots(
         self, primary_bot: str, tokens: dict[str, str], room_bot: Callable[[str], Awaitable[str | None]]
@@ -340,6 +346,8 @@ class HomeserverClient:
         ``with_mentions_default``)."""
         if event_type == "m.room.message":
             content = with_mentions_default(content)
+        if self.e2ee is not None and await self.acting_user(room_id, as_user_id) == self.e2ee.bot_mxid:
+            event_type, content = await self._encrypt_for_bot(room_id, event_type, content)
         result = await self._request(
             "PUT",
             f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/send/{quote(event_type, safe='')}/{uuid.uuid4().hex}",
@@ -349,6 +357,15 @@ class HomeserverClient:
             room_id=room_id,
         )
         return result["event_id"]
+
+    async def _encrypt_for_bot(self, room_id: str, event_type: str, content: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """``bridge.e2ee``'s encrypt_if_needed. If that fails the message goes
+        out unencrypted, as it did before the bot could encrypt."""
+        try:
+            return await self.e2ee.encrypt_if_needed(room_id, event_type, content)
+        except Exception:
+            logger.warning("Could not encrypt the bot's %s in %s, sending it unencrypted", event_type, room_id, exc_info=True)
+            return event_type, content
 
     async def send_state_event(
         self, room_id: str, event_type: str, content: dict[str, Any], *, as_user_id: str, state_key: str = ""
@@ -396,12 +413,17 @@ class HomeserverClient:
         )
         return [event for event in result if isinstance(event, dict)] if isinstance(result, list) else []
 
-    async def get_event(self, room_id: str, event_id: str, *, as_user_id: str) -> dict[str, Any] | None:
+    async def get_event(
+        self, room_id: str, event_id: str, *, as_user_id: str, decrypt: bool = False
+    ) -> dict[str, Any] | None:
         """A single event, or ``None`` if it doesn't exist (or isn't
         visible). Any other failure raises: callers rebuilding Nostr events
-        from Matrix rely on "missing" and "couldn't ask" staying distinct."""
+        from Matrix rely on "missing" and "couldn't ask" staying distinct.
+        ``decrypt``: an encrypted event comes back decrypted when the bot can
+        read it (``bridge.e2ee``). Only for the bot's own business (the
+        warning a "confirm" answers), never for anything published."""
         try:
-            return await self._request(
+            event = await self._request(
                 "GET",
                 f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/event/{quote(event_id, safe='')}",
                 as_user_id=as_user_id,
@@ -411,6 +433,17 @@ class HomeserverClient:
             if exc.status_code == 404:
                 return None
             raise
+        if (
+            decrypt
+            and self.e2ee is not None
+            and isinstance(event, dict)
+            and event.get("type") == "m.room.encrypted"
+            and await self.acting_user(room_id, as_user_id) == self.e2ee.bot_mxid
+        ):
+            decrypted = await self.e2ee.decrypt({**event, "room_id": event.get("room_id") or room_id})
+            if decrypted is not None:
+                return decrypted
+        return event
 
     async def get_messages(self, room_id: str, *, as_user_id: str, limit: int = 100,
                            from_token: str | None = None) -> dict[str, Any]:

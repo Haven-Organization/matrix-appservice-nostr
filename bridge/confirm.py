@@ -121,7 +121,7 @@ async def maybe_handle_confirmation(request: Request, event: dict) -> bool:
     app = request.app
     bot = bot_mxid(app.state.config)
     try:
-        pending_event = await app.state.homeserver.get_event(room_id, target, as_user_id=bot)
+        pending_event = await app.state.homeserver.get_event(room_id, target, as_user_id=bot, decrypt=True)
     except HomeserverError:
         return False
     pending = ((pending_event or {}).get("content") or {}).get(CONFIRM_FIELD)

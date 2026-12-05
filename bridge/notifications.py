@@ -37,8 +37,7 @@ def can_encrypt(config: Any) -> bool:
     """Whether the bridge can read and send end-to-end encrypted messages
     (``bridge.encryption``, see ``bridge.e2ee``). Only the primary bot can:
     a domain's own bot has no device."""
-    return False
-
+    return bool(getattr(getattr(config.bridge, "encryption", None), "enabled", False))
 
 
 async def _is_encrypted(app: FastAPI, room_id: str, as_user_id: str) -> bool:

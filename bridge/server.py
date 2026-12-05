@@ -129,6 +129,40 @@ _PROCESSED_EVENTS_KEPT = timedelta(days=7)
 _HOUSEKEEPING_INTERVAL = 6 * 3600.0
 
 
+async def start_e2ee(app: FastAPI, config: BridgeConfig):
+    """The bot's encryption (``bridge.e2ee``) when ``bridge.encryption`` is
+    on, else None. Imported only then, so mautrix is never loaded without
+    it. If it can't start, the bridge runs on without it."""
+    settings = config.bridge.encryption
+    if not settings.enabled:
+        return None
+    from bridge.appservice_routes import dispatch_late_decrypted
+    from bridge.e2ee import E2EE
+
+    e2ee = E2EE(
+        homeserver_url=config.homeserver.base_url,
+        as_token=config.appservice.as_token,
+        bot_mxid=bot_mxid(config),
+        server_name=config.homeserver.server_name,
+        database_dsn=config.storage.postgres.url_dsn() if config.storage.backend == "postgresql" else "",
+        pickle_key=settings.pickle_key or "",
+        device_display_name=settings.device_display_name or config.appservice.bot_display_name,
+        ghost_user_prefix=f"@{config.appservice.user_prefix}",
+    )
+    try:
+        await e2ee.start()
+    except Exception:
+        logger.error("Bot encryption could not start; running without it", exc_info=True)
+        try:
+            await e2ee.stop()
+        except Exception:
+            pass
+        return None
+    e2ee.on_late_decrypt = lambda event: dispatch_late_decrypted(app, event)
+    app.state.homeserver.e2ee = e2ee
+    return e2ee
+
+
 async def _housekeeping_loop(app: FastAPI) -> None:
     while True:
         try:
@@ -332,12 +366,14 @@ def create_app(
         from bridge import domain_bots
 
         domain_bots.install(app)
+        app.state.e2ee = None
         tasks: list[asyncio.Task[None]] = []
         try:
             if run_startup_checks:
                 await _wait_for_homeserver(app.state.homeserver, config.homeserver.base_url)
                 await _ensure_bot_user(app.state.homeserver, settings)
                 await _ensure_domain_bots(app.state.homeserver, settings)
+                app.state.e2ee = await start_e2ee(app, config)
                 tasks.append(asyncio.create_task(_ping_soon(app.state.homeserver, config.appservice.id)))
                 tasks.append(asyncio.create_task(self_check_soon(app)))
                 # Catches a changed bridge.domain, relay or media URL, and
@@ -388,6 +424,8 @@ def create_app(
             await cancel_all(app)
             await app.state.relay_pool.close()
             await app.state.fetcher.aclose()
+            if app.state.e2ee is not None:
+                await app.state.e2ee.stop()
             await app.state.homeserver.aclose()
             if owns_repository:
                 await app.state.repository.close()

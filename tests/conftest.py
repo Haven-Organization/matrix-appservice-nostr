@@ -160,7 +160,7 @@ class FakeHomeserver(HomeserverClient):
     async def get_full_state(self, room_id, *, as_user_id):
         return list(self._room(room_id)["state"].values())
 
-    async def get_event(self, room_id, event_id, *, as_user_id):
+    async def get_event(self, room_id, event_id, *, as_user_id, decrypt=False):
         return self._room(room_id)["events"].get(event_id)
 
     async def get_messages(self, room_id, *, as_user_id, limit=100, from_token=None):

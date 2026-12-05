@@ -123,13 +123,18 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
         ours = inviter.partition(":")[2].lower() == domain.matrix_server_name
     else:
         ours = is_local_user(config, inviter)
+    # With the bot's encryption on (bridge.e2ee), an encrypted room works
+    # for the primary bot; a domain's own bot has no device.
+    bot_encrypts = domain is None and getattr(request.app.state, "e2ee", None) is not None
     try:
-        encrypted = await homeserver.get_room_state(room_id, "m.room.encryption", as_user_id=invited) is not None
+        encrypted = not bot_encrypts and await homeserver.get_room_state(
+            room_id, "m.room.encryption", as_user_id=invited
+        ) is not None
     except HomeserverError:
         encrypted = False
     if encrypted:
-        # The bridge has no end-to-end encryption support, and clients
-        # commonly create direct chats encrypted by default.
+        # Without bridge.encryption the bot can't read encrypted rooms, and
+        # clients commonly create direct chats encrypted by default.
         await notice(
             request.app,
             room_id,
@@ -254,6 +259,52 @@ async def handle_event(request: Request, event: dict[str, Any]) -> None:
         done_answering(token)
 
 
+# A message the bot decrypted (bridge.e2ee) goes only to these: a pasted
+# secret is still caught, then "confirm" replies to the bot's own messages,
+# then commands. Nothing from an encrypted room is ever published to Nostr,
+# so no other handler sees it.
+_DECRYPTED_HANDLERS = (
+    maybe_catch_secret,
+    maybe_handle_confirmation,
+    maybe_handle_command,
+)
+
+
+async def handle_decrypted_event(request: Request, event: dict[str, Any]) -> None:
+    from bridge.messages import answering, done_answering
+
+    if is_other_bot(request.app.state.config, event.get("sender", "")):
+        return  # never acted on, as in handle_event
+    token = answering(event)  # the bot answers in the event's thread, if it's in one
+    try:
+        for handler in _DECRYPTED_HANDLERS:
+            if await handler(request, event):
+                return
+    finally:
+        done_answering(token)
+
+
+async def dispatch_late_decrypted(app: Any, event: dict[str, Any]) -> None:
+    """``bridge.e2ee``'s ``on_late_decrypt``: an encrypted event whose room
+    key only came in a later transaction. Its event ID was claimed when it
+    arrived, so it is handled once, here."""
+    from starlette.requests import Request as StarletteRequest
+
+    request = StarletteRequest({"type": "http", "app": app, "method": "PUT", "path": "/", "headers": []})
+    try:
+        await handle_decrypted_event(request, event)
+    except Exception:
+        logger.exception("Error handling late-decrypted event %s in %s", event.get("event_id"), event.get("room_id"))
+
+
+async def _decrypted(request: Request, e2ee: Any, event: dict[str, Any]) -> dict[str, Any] | None:
+    """``event`` decrypted, if it's an encrypted message from someone other
+    than the bot in a room the bot is in and the bot can read it."""
+    if e2ee is None or event.get("type") != "m.room.encrypted" or event.get("sender") == e2ee.bot_mxid:
+        return None
+    return await e2ee.decrypt(event)
+
+
 @router.put("/_matrix/app/v1/transactions/{txn_id}")
 async def put_transaction(
     request: Request,
@@ -267,6 +318,11 @@ async def put_transaction(
         body: dict[str, Any] = await request.json()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"errcode": "M_NOT_JSON", "error": str(exc)}) from exc
+    e2ee = getattr(request.app.state, "e2ee", None)
+    if e2ee is not None and isinstance(body, dict):
+        # Room keys and device changes first, so this transaction's own
+        # encrypted events can already be decrypted below.
+        await e2ee.handle_transaction(body)
     events = body.get("events") if isinstance(body, dict) else None
     for event in events if isinstance(events, list) else []:
         if not isinstance(event, dict):
@@ -277,7 +333,11 @@ async def put_transaction(
         if isinstance(event_id, str) and not await repository.claim_event(event_id, _now()):
             continue
         try:
-            await handle_event(request, event)
+            decrypted = await _decrypted(request, e2ee, event)
+            if decrypted is not None:
+                await handle_decrypted_event(request, decrypted)
+            else:
+                await handle_event(request, event)
         except Exception:
             logger.exception(
                 "Error handling event %s (%s) in %s", event.get("event_id"), event.get("type"), event.get("room_id")

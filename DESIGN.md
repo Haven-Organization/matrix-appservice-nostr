@@ -1160,6 +1160,12 @@ migration command.
 | `processed_events` | Matrix event IDs already handled, kept 7 days. Deduplicated by event ID, not transaction ID as the siblings do: Synapse on SQLite restarts transaction numbering after a restart, and a reused ID would otherwise drop new events |
 | `bridge_state` | as in the siblings |
 
+With `bridge.encryption` on, `bridge.e2ee` (the same file as the
+siblings') adds mautrix's own tables to the Postgres database through a
+separate asyncpg pool: `crypto_*` (the bot's device, Olm and Megolm
+sessions) and `mx_room_state`, `mx_user_profile`, `mx_version`, plus the
+enum type `membership`. None of these names is used by the tables above.
+
 Strike counters, rate-limit buckets, the duplicate-content window, the
 web-of-trust set and the event cache are all **in memory**. Only bans
 survive a restart.

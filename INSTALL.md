@@ -10,6 +10,8 @@ Setting the bridge up, natively or in Docker. For what the bridge does, see [REA
 - [3. Install and configure](#3-install-and-configure)
   - [Using PostgreSQL](#using-postgresql)
 - [4. Register the AppService with your homeserver](#4-register-the-appservice-with-your-homeserver)
+  - [An additional domain's own bot](#an-additional-domains-own-bot)
+  - [Bot encryption](#bot-encryption)
 - [5. Run the bridge](#5-run-the-bridge)
 - [6. Verify](#6-verify)
 - [Things to know before going live](#things-to-know-before-going-live)
@@ -130,6 +132,42 @@ How a registration is placed on one of the homeserver's other server names depen
 
 The bridge's own registration must then claim only its own server name, or it would also cover the second bot: its regexes become `'@nostr_.*:example\.org'` and `'@nostrbot:example\.org'`. `python -m bridge.appservice` writes them that way once an entry has its tokens, so generate the first file again too, and restart the homeserver.
 
+<a id="bot-encryption"></a>
+
+### Bot encryption
+
+Optional, off by default. With it on, the bot reads and answers commands in encrypted rooms and DMs, and posts encrypted into encrypted rooms it serves (see [CONFIG.md](CONFIG.md#bridge-encryption)). It needs:
+
+1. The Postgres storage backend (`storage.backend: postgresql`).
+2. The encryption libraries, in the bridge's virtualenv: `.venv/bin/pip install -r requirements-e2ee.txt` (mautrix with python-olm, which needs libolm). The Docker image doesn't include them.
+3. Homeserver support for to-device events and device lists in appservice transactions (MSC2409, MSC3202) and for appservice-created devices (MSC4190). On Synapse, in `homeserver.yaml`:
+
+   ```yaml
+   experimental_features:
+     msc3202_transaction_extensions: true
+     msc2409_to_device_messages_enabled: true
+   ```
+
+4. The bridge's settings in `config.yaml`:
+
+   ```yaml
+   bridge:
+     encryption:
+       enabled: true
+       pickle_key: "<a long random string, never changed afterwards>"
+   ```
+
+5. These keys in the registration file. Generating it again as above adds them once encryption is enabled, or add them by hand:
+
+   ```yaml
+   receive_ephemeral: true
+   de.sorunome.msc2409.push_ephemeral: true
+   org.matrix.msc3202: true
+   io.element.msc4190: true
+   ```
+
+Restart the homeserver, then the bridge. On its first start the bridge creates the bot's device, uploads its keys and cross-signs it; the device is reused on every later start. An additional domain's own bot gets no device.
+
 ## 5. Run the bridge
 
 ```
@@ -153,7 +191,7 @@ On startup the bridge waits for the homeserver, registers its bot user, and crea
 
 - **Pick `appservice.user_prefix` and `appservice.bot_localpart` now.** Changing them later orphans the existing users and needs a new registration.
 - **The handle domain can move later.** Followers follow the key, not the handle, so nobody is lost. But handles under the old domain stop working unless that domain keeps proxying `/.well-known/nostr.json` to the bridge.
-- **Encrypted rooms:** the bridge doesn't support end-to-end encryption, so it can't read encrypted rooms. Start chats with the bot with encryption off. For the same reason `bridge.dm_rooms_as_direct` is off by default: many clients encrypt direct chats.
+- **Encrypted rooms:** the bridge can't bridge encrypted rooms. Start chats with the bot with encryption off, unless [bot encryption](#bot-encryption) is on: then the bot reads and answers commands in encrypted rooms too. Either way `bridge.dm_rooms_as_direct` is off by default, since many clients encrypt direct chats and DM rooms with Nostr accounts can't be encrypted.
 - **Admins:** list bridge admins in `bridge.admins`. They can ban from the relay (`[ban`, or NIP-86 tools signed by one of their IDs), and they're told in their notifications rooms when the relay raises its shields against a bot wave.
 - **Spam rules:** the defaults let strangers reply to and mention your users freely, within rate limits. To make strangers show proof of work, set `spam.inbound_policy: pow`; to follow other people's block lists, set `nostr.shared_block_lists`. See [CONFIG.md](CONFIG.md).
 - **Serving followed accounts' posts** to users' own Nostr apps (`nostr.serve_followed_to_local_clients`) is off by default, because every such read is fetched from the homeserver.
