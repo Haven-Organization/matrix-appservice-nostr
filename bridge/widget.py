@@ -404,10 +404,22 @@ async def _default_profile(app, user: str, owned) -> dict[str, Any]:
             shown = (await app.state.homeserver.get_profile(user)).get("displayname")
         except HomeserverError:
             pass
-    return {
+    answer = {
         "access": access, "handle": f"{local}@{server}" if access == "none" else domains.handle(config, name),
         "display_name": shown or local, "custom": access == "eligible",
     }
+    # For the combined Create Profile (bridge.create_profile): the user's
+    # global Matrix profile, the bot to invite into a room to adopt, and the
+    # flag the shared page checks for it.
+    from bridge.create_profile import link_bot
+    from bridge.profile_sync import global_profile
+
+    answer["matrix"] = await global_profile(app, user) if access == "eligible" else None
+    answer["link_bot"] = link_bot(config, user)
+    answer["create_v2"] = True
+    # Sibling bridges' bots, trusted to grant the bot power in a room.
+    answer["sibling_bots"] = list(config.appservice.other_bot_users)
+    return answer
 
 
 # -- kept for the user (bridge.widget_prefs) ------------------------------------------
@@ -443,18 +455,32 @@ _AVATAR_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/av
 async def my_avatar(request: Request) -> Response:
     """The user's Matrix avatar, for the page to show what their profile
     would look like."""
+    return await _profile_image(request, "avatar_url", "No avatar")
+
+
+async def _profile_image(request: Request, field: str, missing: str) -> Response:
+    """One of the user's global Matrix profile images, for the page to
+    show what their profile would look like."""
     user = _session_user(request)
     homeserver = request.app.state.homeserver
     try:
-        mxc = str((await homeserver.get_profile(user)).get("avatar_url") or "")
-        download = await homeserver.download_media(mxc) if mxc else None
+        mxc = str((await homeserver.get_profile(user)).get(field) or "")
+        download = await homeserver.download_media(mxc) if mxc.startswith("mxc://") else None
     except HomeserverError:
         download = None
     if download is None or download.content_type.split(";", 1)[0].strip().lower() not in _AVATAR_TYPES:
-        raise HTTPException(404, "No avatar")
+        raise HTTPException(404, missing)
     return Response(download.content, media_type=download.content_type, headers={
         "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
     })
+
+
+@router.get("/widget/api/my_banner")
+async def my_banner(request: Request) -> Response:
+    """The user's global Matrix banner (MSC4133 ``chat.commet.profile_banner``)."""
+    from bridge.profile_sync import GLOBAL_BANNER_FIELD
+
+    return await _profile_image(request, GLOBAL_BANNER_FIELD, "No banner")
 
 
 @router.get("/widget/api/context")
@@ -579,6 +605,59 @@ async def create(request: Request) -> JSONResponse:
     from bridge.commands import _handle_create
 
     return await _command(request, _handle_create, lambda b: [f"profile {b.get('name') or ''}".strip()])
+
+
+_UPLOAD_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+_UPLOAD_MAX_BYTES = 10 * 1024 * 1024
+
+
+@router.post("/widget/api/upload_image")
+async def upload_image(request: Request) -> JSONResponse:
+    """An image for a profile being made (its avatar or banner), uploaded
+    to the homeserver as the bot, for hosts that won't upload for the page."""
+    from bridge.create_profile import may_create
+
+    user = _session_user(request)
+    app = request.app
+    if not await may_create(app, user) and not any(
+            i.profile_room_id for i in await app.state.repository.list_ids_for_user(user)):
+        raise HTTPException(403, "This is only for users who may have a profile.")
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type not in _UPLOAD_TYPES:
+        raise HTTPException(415, "Images must be PNG, JPEG, GIF or WebP.")
+    data = await request.body()
+    if not data or len(data) > _UPLOAD_MAX_BYTES:
+        raise HTTPException(413, "Images can be at most 10 MB.")
+    try:
+        mxc = await app.state.homeserver.upload_media(data, content_type, "profile", as_user_id=bot_mxid(app.state.config))
+    except HomeserverError as exc:
+        raise HTTPException(502, "The homeserver refused that image; try again.") from exc
+    return JSONResponse({"mxc": mxc})
+
+
+@router.post("/widget/api/new_profile")
+async def new_profile(request: Request) -> JSONResponse:
+    """The combined Create Profile (``bridge.create_profile``)."""
+    from bridge import create_profile
+
+    body = await _body(request)
+    user = _session_user(request)
+    choice = create_profile.parse(body)
+    return JSONResponse(await create_profile.new_profile(request.app, user, choice))
+
+
+@router.post("/widget/api/profile_sync_now")
+async def profile_sync_now(request: Request) -> JSONResponse:
+    """The caller's Profile Room set again from its stored profile values
+    and sync, after the bot was given the power it lacked."""
+    from bridge.create_profile import sync_now
+
+    body = await _body(request)
+    user = _session_user(request)
+    room_id = body.get("room_id") or ""
+    if not isinstance(room_id, str):
+        raise HTTPException(400, "room_id must be text.")
+    return JSONResponse(await sync_now(request.app, user, room_id))
 
 
 @router.post("/widget/api/follow")

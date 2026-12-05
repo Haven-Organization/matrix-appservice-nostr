@@ -241,7 +241,9 @@ def test_the_widget_says_who_may_have_a_profile(client, homeserver) -> None:
         await app.state.repository.add_third_party_allow("mxid", ALICE, tier, granted_by=ADMIN, now="2026-01-01T00:00:00Z")
 
     assert of("@bob:example.org")["access"] == "eligible" and of("@bob:example.org")["handle"] == "bob@example.org"
-    assert of(ALICE) == {"access": "none", "handle": "alice@other.org", "display_name": "alice", "custom": False}
+    assert of(ALICE) == {"access": "none", "handle": "alice@other.org", "display_name": "alice", "custom": False,
+                         # The combined Create Profile: no global profile for those who may not create one.
+                         "matrix": None, "link_bot": "@nostrbot:example.org", "create_v2": True, "sibling_bots": []}
     client.portal.call(grant, "shadow")
     assert of(ALICE)["access"] == "shadow" and of(ALICE)["handle"] == "alice_other.org@example.org"
     client.portal.call(grant, "full")

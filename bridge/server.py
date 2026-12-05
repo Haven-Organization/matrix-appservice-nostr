@@ -354,6 +354,9 @@ def create_app(
                 from bridge.shadow_ids import shadow_profile_loop
 
                 tasks.append(asyncio.create_task(shadow_profile_loop(app), name="shadow profile sync"))
+                from bridge.profile_sync import poll_loop as profile_sync_loop
+
+                tasks.append(asyncio.create_task(profile_sync_loop(app), name="profile sync"))
                 app.state.feeds.start()
                 from bridge.room_widget import add_missing_widgets
 

@@ -6,6 +6,10 @@
   welcome explaining the room; joining the notifications room files that.
 - A change to a Profile Room's name, topic, avatar or banner republishes
   the ID's Nostr profile.
+- The owner's name or avatar changing in a Profile Room with profile sync
+  on has ``bridge.profile_sync`` check their global profile.
+- A sibling bridge's bot (``appservice.other_bot_users``) joining a Profile
+  Room on its owner's invite is given the power to set the profile there.
 """
 
 from __future__ import annotations
@@ -79,7 +83,15 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
     if _membership(event) != "join":
         return False
     if ((event.get("unsigned") or {}).get("prev_content") or {}).get("membership") == "join":
-        return False  # a profile change, not a join
+        # A profile change, not a join: maybe one for profile sync to check.
+        from bridge.profile_sync import on_member_event
+
+        await on_member_event(request.app, event)
+        return False
+    from bridge.profile_sync import on_sibling_join
+
+    # A sibling bridge's bot joining a Profile Room: maybe given power there.
+    await on_sibling_join(request.app, event)
     app = request.app
     config = app.state.config
     room_id = event.get("room_id", "")

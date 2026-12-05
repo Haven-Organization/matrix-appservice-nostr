@@ -17,6 +17,7 @@ Where a command takes an `<account>`, any of these work: `npub1â€¦`, `nprofile1â
   - [`[id [<number|id>]`](#id-numberid)
   - [`[create room <number or id>`](#create-room-number-or-id)
   - [`[posters [add|remove <user>]`](#posters-addremove-user)
+  - [`[sync profile [on|off]`](#sync-profile-onoff)
 - [General](#general)
   - [`[help [section]`](#help-section)
   - [`[ <message>`](#-message)
@@ -110,6 +111,12 @@ Makes a new Profile Room for an ID that has none (after `[unlink`), starting fro
 Lets other Matrix users, from this homeserver or any other, post as the room's ID from that room. `[posters` lists them (anyone in the room can ask); `add` and `remove` are for the ID's owner or a bridge admin. Someone added who isn't in the room is invited. You can't add yourself (the owner already posts as the ID) or the bridge's bot or ghosts.
 
 An allowed poster's messages in that room are handled exactly like the owner's: posts, replies, polls, media, reactions, votes and reposts all go out signed as the room's ID, never as their own. They can edit or delete only what they posted; the owner can still delete anything there. Nothing changes for them anywhere else. Removing someone stops it at once, and what they already posted stays. If the owner's ID is parked (a user of another homeserver without full access), its posters are parked too. Deleting the ID forgets its list.
+
+### `[sync profile [on|off]`
+
+**Syntax:** `[sync profile` (says whether it's on), `[sync profile on` or `[sync profile off`, run in a Profile Room.
+
+Profile sync keeps the room's name, avatar and banner following its owner's global Matrix profile (the banner is the `chat.commet.profile_banner` profile field). Turning it on applies the global profile straight away; after that, a change is picked up when your name or avatar changes in the room, and by a check every `bridge.profile_sync_interval_minutes`, which also catches banner changes. The topic (your bio) is never touched. Only the room's owner or a bridge admin can turn it on or off. The widget's Create Profile turns it on with its "Sync name, avatar and banner" box. The bot only sets what you could set in the room yourself, and says so if it needs more power there.
 
 ## General
 

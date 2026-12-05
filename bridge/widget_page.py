@@ -81,6 +81,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.widgetId && widgetId && msg.widgetId !== widgetId) return;
+    if (widgetHost.handle(msg)) return;
 
     if (msg.api === "fromWidget" && msg.requestId && pending[msg.requestId] && "response" in msg) {
       const resolve = pending[msg.requestId];
@@ -89,7 +90,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       return;
     }
     if (msg.api === "toWidget" && msg.action === "capabilities") {
-      window.parent.postMessage(Object.assign({}, msg, { response: { capabilities: ["io.element.requires_client", NAVIGATE_CAPABILITY] } }), "*");
+      window.parent.postMessage(Object.assign({}, msg, { response: { capabilities: widgetHost.capabilities(["io.element.requires_client", NAVIGATE_CAPABILITY]) } }), "*");
       return;
     }
     if (msg.api === "toWidget" && msg.action === "openid_credentials") {
@@ -170,6 +171,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   sendFromWidget("content_loaded", {});
+  widgetHost.attach(sendFromWidget);
 
   // -- bridge API -----------------------------------------------------------
 
@@ -1035,6 +1037,14 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
     return myAvatar;
   }
+  let myBanner = null;
+  function loadMyBanner() {
+    if (!myBanner) {
+      myBanner = bridge.absent ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_banner"), { headers: { Authorization: "Bearer " + sessionId } })
+        .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
+    }
+    return myBanner;
+  }
   function renderNoProfile(app, options) {
     const p = ctx.profile;
     app.appendChild(profileAd(Object.assign({
@@ -1077,9 +1087,16 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   // A bridge new enough for it (ctx.profile.create_v2): name, room, sync and
   // looks in one dialog.
+  function openCreateProfile() {
+    createProfileModal({
+      network: "Nostr", ctx: ctx, custom: !!ctx.profile.custom, api: api, myAvatar: loadMyAvatar(), myBanner: loadMyBanner(), done: loadContext,
+      placeholder: "name", hint: "Lowercase letters, digits, dashes, underscores and dots. Your handle will be {name}@" + ctx.domain + ".",
+    });
+  }
+
   function renderOwnProfileTab(app) {
     if (!ctx.can_import && !(ctx.ids || []).some((i) => i.profile_room)) {
-      renderNoProfile(app, {
+      renderNoProfile(app, ctx.profile.create_v2 ? { onCreate: openCreateProfile } : {
         onDefault: (e) => doAction("/widget/api/create", { name: "" }, e.currentTarget),
         onCustom: openCustomProfile,
       });

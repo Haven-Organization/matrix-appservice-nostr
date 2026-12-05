@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
     "profiles|create|switch|rename|unlink|link|delete|play|join|leave|concord|id|unfollow|following|follow|unblock|block|backfill|dmfilter|dm|unban|bans|ban|"
-    "posters|allowed|allow|disallow|widget|import|export|status|set|help"
+    "posters|allowed|allow|disallow|widget|import|export|status|set|sync|help"
 )
 
 _COMMAND_RE = re.compile(rf"\b({_COMMAND_KEYWORDS})\b\s*(.*)", re.IGNORECASE)
@@ -180,6 +180,9 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                 (f"{p}create room <number|id>",
                  "Give an identity that has no Profile Room (after unlinking it) a new one, starting from its "
                  "current profile."),
+                (f"{p}sync profile [on|off]",
+                 "Run in a Profile Room (owner or bridge admin): keep its name, avatar and banner following the "
+                 "owner's global Matrix profile, or stop. On its own, says whether it's on."),
                 (f"{p}posters [add|remove <user>]",
                  "Run in a Profile Room: list who besides its owner may post as its identity there, or (owner or "
                  "bridge admin only) allow or stop someone, from any homeserver, by their Matrix ID. Their posts, "
@@ -1004,7 +1007,7 @@ async def _handle_status(app: FastAPI, room_id: str, sender: str) -> None:
 
 # Blocked for a third party at shadow tier whatever follows them: they make
 # or change a profile, or reach someone privately.
-_SHADOW_TIER_BLOCKED_ANY_ARG = frozenset({"dm", "backfill", "link", "unlink", "rename"})
+_SHADOW_TIER_BLOCKED_ANY_ARG = frozenset({"dm", "backfill", "link", "unlink", "rename", "sync"})
 # Blocked only with this first word after them.
 _SHADOW_TIER_BLOCKED_EXACT = frozenset({("create", "profile"), ("create", "id"), ("create", "room")})
 
@@ -1422,6 +1425,10 @@ async def _run_command(app: FastAPI, room_id: str, sender: str, keyword: str, ar
         await handle_play(app, room_id, sender, content, argument)
     elif keyword == "delete":
         await id_deletion.handle_delete(app, room_id, sender, argument)
+    elif keyword == "sync":
+        from bridge.profile_sync import handle_command as handle_sync
+
+        await handle_sync(app, room_id, sender, argument)
     elif keyword in ("link", "unlink"):
         handler = room_links.handle_link if keyword == "link" else room_links.handle_unlink
         await handler(app, room_id, sender, argument)
