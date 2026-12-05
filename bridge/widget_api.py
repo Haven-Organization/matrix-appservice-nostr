@@ -724,7 +724,7 @@ async def concord_invite(request: Request) -> JSONResponse:
 @router.get("/widget/api/admin/identities")
 async def admin_identities(request: Request) -> JSONResponse:
     """Every Nostr ID on this bridge. Never includes key material."""
-    from bridge.shadow_ids import effective_tier
+    from bridge.shadow_ids import effective_tier, is_third_party
 
     await _admin(request)
     app = request.app
@@ -736,7 +736,7 @@ async def admin_identities(request: Request) -> JSONResponse:
             "owner_matrix_id": nostr_id.matrix_user_id, "room_id": nostr_id.profile_room_id,
             "kind": "profile" if nostr_id.profile_room_id else "shadow", "tier": await effective_tier(app, nostr_id),
             "key_origin": nostr_id.key_origin,
-            "is_third_party": nostr_id.matrix_user_id.rsplit(":", 1)[-1] != app.state.config.homeserver.server_name,
+            "is_third_party": is_third_party(config, nostr_id.matrix_user_id),
         })
     return _json({"identities": out})
 

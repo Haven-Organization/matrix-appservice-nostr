@@ -52,6 +52,7 @@ from fastapi import FastAPI
 
 from bridge import domains
 from bridge import ids
+from bridge.additional_domains import is_local_server
 from bridge.homeserver_client import HomeserverError
 from bridge.repository import NostrId
 from bridge.users import is_bridge_user, localpart
@@ -69,8 +70,10 @@ def homeserver_of(mxid: str) -> str:
 
 
 def is_third_party(config, mxid: str) -> bool:
-    """A user of another homeserver."""
-    return homeserver_of(mxid) != config.homeserver.server_name
+    """A user of another homeserver: not of any of this homeserver's
+    server names (``is_local_user``'s rule; see
+    ``additional_domains.is_local_server``)."""
+    return not is_local_server(config, homeserver_of(mxid))
 
 
 def third_party_name(mxid: str) -> str:
@@ -92,8 +95,9 @@ def default_id_name(config, mxid: str) -> str:
     ``[create profile`` uses: the same rule for both, so that creating a
     profile finds the shadow ID and upgrades it rather than making a
     second one. A stored name, on the domain their new IDs go on (see
-    ``bridge.domains``): users of a homeserver with a domain of its own get
-    their username there; other users of other homeservers get
+    ``bridge.domains``): local users (of any of this homeserver's server
+    names) and users of a homeserver with a domain of its own get their
+    username there; other users of other homeservers get
     ``third_party_name`` wherever they are, the domain a grant chose
     included, so it can never be the name of that domain's own users."""
     domain = domains.user_domain(config, mxid)

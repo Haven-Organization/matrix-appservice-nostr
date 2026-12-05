@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 
 from bridge import domains
+from bridge.additional_domains import is_local_server
 from bridge.homeserver_client import HomeserverError
 from bridge.markdown import has_markdown
 from bridge.nostr import nip19
@@ -423,7 +424,7 @@ async def _already_in_matrix(app: FastAPI, attachment: Attachment) -> dict[str, 
     parts = urlsplit(url)
     match = _AP_MEDIA_PATH.fullmatch(parts.path)
     if (parts.scheme == "https" and domains.is_ours(config, parts.hostname or "") and not parts.query
-            and match and match.group(1) == config.homeserver.server_name):
+            and match and is_local_server(config, match.group(1))):
         return _media_message(attachment, f"mxc://{match.group(1)}/{match.group(2)}", None, None)
     known = await repository.get_media_copy(url)
     if known is not None:

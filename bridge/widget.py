@@ -34,11 +34,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from bridge import domains
+from bridge.additional_domains import is_local_server
 from bridge import ids, keys
 from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
-from bridge.users import bot_mxid
+from bridge.users import bot_mxid, local_servers_text
 from bridge import widget_outsiders, widget_prefs
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in
 from bridge.widget_limits import limit
@@ -76,7 +77,7 @@ async def require_grant(request: Request) -> None:
         return
     tier = await shadow_ids.resolve_third_party_tier(request.app, user) if config.bridge.third_party_access else None
     if tier is None:
-        raise HTTPException(403, f"This is only for users of {config.homeserver.server_name}.")
+        raise HTTPException(403, f"This is only for users of {local_servers_text(config)}.")
     if tier != "full" and path not in _SHADOW_TIER:
         raise HTTPException(403, "Your access to this bridge doesn't include that.")
 
@@ -294,11 +295,12 @@ async def session(request: Request) -> JSONResponse:
     config = request.app.state.config
     if not isinstance(token, str) or not token or not isinstance(server, str):
         raise HTTPException(403, "Could not verify who you are.")
-    foreign = server != config.homeserver.server_name
+    # Any of this homeserver's server names is verified by it, as its own.
+    foreign = not is_local_server(config, server)
     outsider = False
     if not foreign:
         user = await request.app.state.homeserver.verify_openid_token(token)
-        if user is None or user.rsplit(":", 1)[-1] != config.homeserver.server_name:
+        if user is None or ":" not in user or not is_local_server(config, user.split(":", 1)[1]):
             raise HTTPException(403, "Could not verify who you are with the homeserver.")
     elif config.bridge.widget_other_homeservers:
         from bridge import shadow_ids
@@ -307,7 +309,7 @@ async def session(request: Request) -> JSONResponse:
         granted = config.bridge.third_party_access and await shadow_ids.resolve_third_party_tier(request.app, user) is not None
         outsider = not granted
     else:
-        raise HTTPException(403, f"This widget only works for accounts on {config.homeserver.server_name}.")
+        raise HTTPException(403, f"This widget only works for accounts on {local_servers_text(config)}.")
     session_id = _new_session(user, foreign=foreign, outsider=outsider)
     return JSONResponse({
         "session_id": session_id, "matrix_user_id": user, "outsider": outsider,

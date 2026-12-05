@@ -39,7 +39,7 @@ from bridge.messages import notice, room_link_html
 from bridge.nostr import nip19
 from bridge.profile_rooms import create_profile_room, ensure_user_rooms
 from bridge.repository import NostrId
-from bridge.users import all_bot_mxids, bot_mxid, is_bridge_user
+from bridge.users import all_bot_mxids, bot_mxid, is_bridge_user, local_servers_text
 
 logger = logging.getLogger(__name__)
 
@@ -1031,7 +1031,7 @@ async def _third_party_refused(app: FastAPI, room_id: str, sender: str, keyword:
     tier = await shadow_ids.resolve_third_party_tier(app, sender)
     if tier is None:
         logger.info("Ignoring a command from %s, who isn't on this homeserver or allowed", sender)
-        await notice(app, room_id, f"Commands are only available to users on {config.homeserver.server_name}.")
+        await notice(app, room_id, f"Commands are only available to users on {local_servers_text(config)}.")
         return True
     if tier == "shadow":
         p = config.appservice.command_prefix

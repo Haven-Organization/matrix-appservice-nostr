@@ -44,12 +44,25 @@ def is_other_bot(config: Any, user_id: str) -> bool:
 
 
 def is_local_user(config: Any, user_id: str) -> bool:
-    """A real user of this bridge's own homeserver."""
+    """A real user of this bridge's own homeserver, under any of its server
+    names (``bridge.additional_domains`` entries with ``same_homeserver``)."""
+    from bridge.additional_domains import is_local_server
+
     return (
         user_id.startswith("@")
-        and user_id.rsplit(":", 1)[-1] == config.homeserver.server_name
+        and ":" in user_id
+        and is_local_server(config, user_id.split(":", 1)[1])
         and not is_bridge_user(config, user_id)
     )
+
+
+def local_servers_text(config: Any) -> str:
+    """This homeserver's server names for a message: ``example.org``, or
+    ``example.org or example.com`` with another name (``same_homeserver``)."""
+    primary = config.homeserver.server_name
+    others = [d.matrix_server_name for d in getattr(config.bridge, "additional_domains", ()) or ()
+              if d.same_homeserver and d.matrix_server_name != primary.lower()]
+    return " or ".join([primary, *others])
 
 
 def localpart(user_id: str) -> str:

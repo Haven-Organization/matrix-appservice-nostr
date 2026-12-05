@@ -24,6 +24,10 @@ bridge:
   #     # answers its users. See INSTALL.md.
   #     as_token: <a long random string>
   #     hs_token: <another long random string>
+  #     # Whether matrix_server_name is another name of this same homeserver,
+  #     # so its users are local users with no grant needed. Default: true
+  #     # with as_token/hs_token, else false.
+  #     same_homeserver: true
 
   # Host/port the bridge's own HTTP server binds to.
   listen_host: 127.0.0.1

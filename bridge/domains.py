@@ -15,7 +15,9 @@ them on that one: their own mxid grant's domain if it names one, else
 their homeserver grant's. Everyone else gets them on the primary domain.
 That only decides where new IDs go: an existing ID stays where it is.
 Who may have an ID at all is unchanged (grants for users of other
-homeservers). The grants' domains are kept in memory
+homeservers). An entry with ``same_homeserver`` names another server
+name of the bridge's own homeserver, so its users are local users and
+need no grant. The grants' domains are kept in memory
 (``set_grant_domains``), refreshed whenever a grant changes, since
 ``user_domain`` is asked synchronously.
 """
@@ -24,7 +26,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from bridge.additional_domains import AdditionalDomain
+from bridge.additional_domains import AdditionalDomain, is_local_server
 
 
 def _entries(config: Any) -> tuple[AdditionalDomain, ...]:
@@ -67,10 +69,10 @@ def set_grant_domains(config: Any, grants: Iterable[Any]) -> None:
 def granted_domain(config: Any, mxid: str) -> str | None:
     """The domain ``mxid``'s grant chose: their own mxid grant's if it
     names one, else their homeserver grant's. None for a user of this
-    bridge's own homeserver, with no grant naming a domain, or one naming
-    a domain this bridge no longer has."""
+    bridge's own homeserver (any of its server names), with no grant naming
+    a domain, or one naming a domain this bridge no longer has."""
     server = mxid.partition(":")[2].lower()
-    if not server or server == config.homeserver.server_name.lower():
+    if not server or is_local_server(config, server):
         return None
     grants = _grant_map(config)
     for key in (("mxid", mxid.lower()), ("homeserver", server)):
