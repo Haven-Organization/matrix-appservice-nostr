@@ -66,6 +66,9 @@ bridge:
   # use_msc4501_post_event_type: false
   # set_msc4501_profile_room: false
   # msc4144_per_message_profiles: true
+  # How long a 🔁 reaction waits for the same user's MSC4501 repost or quote
+  # record of the post, so only one goes out (0 to 10 seconds, 0: no wait).
+  # repost_reaction_grace_seconds: 3
   # msc4503_external_handle: "off"        # off | profile | events | both
   # Custom-emoji reactions as MSC4027 image reactions (clients without
   # MSC4027 show the mxc:// text, hence off by default).

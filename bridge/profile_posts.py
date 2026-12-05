@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 
 from bridge import domains
-from bridge import ids, profile_posters, shadow_ids
+from bridge import ids, msc4501_records, profile_posters, shadow_ids
 from bridge.commands import message_for_a_bot
 from bridge.media import EncryptedMedia, MediaProblem, publish_matrix_media
 from bridge.messages import notice
@@ -254,12 +254,13 @@ async def maybe_publish_message(request: Request, event: dict[str, Any]) -> bool
 
     parent = await _replied_post(app, content)
     social = _social_reply(content)
+    side = "thread"
     if parent is None and social is not None:
-        # A reply cross-posted by another bridge (MSC4501): to a post that's
-        # on Nostr, it's a Nostr reply; otherwise it gets an "In reply to" line.
-        row = await app.state.repository.get_event_by_matrix_event(social["event_id"])
-        if row is not None and row.kind in REPLYABLE_KINDS:
-            parent = row
+        # A reply cross-posted by another bridge or an MSC4501 client: to a
+        # post that's on Nostr, it's a Nostr reply; otherwise it gets an
+        # "In reply to" line.
+        parent = await _social_parent(app, content)
+        side = "feed"
     if profile_id is not None and await profile_posters.posts_as(app, profile_id, sender):
         author: NostrId | None = profile_id
         if not await shadow_ids.may_post_from_profile_room(app, profile_id):
@@ -277,20 +278,50 @@ async def maybe_publish_message(request: Request, event: dict[str, Any]) -> bool
         # guest in the room, another bridge's post or bot, or one of the
         # owner's own messages that was never posted. That's conversation.
         return True
-    await _publish_post(app, event, author, parent)
+    if parent is None:
+        await _publish_post(app, event, author, parent)
+        return True
+    # An MSC4501 client sends a reply twice: in the post's thread, and a copy
+    # in the replier's own feed. Whichever comes first goes out; the other
+    # publishes nothing.
+    text = msc4501_records.classify(content).text if side == "feed" else message_body(content).strip()
+    ts = int(event.get("origin_server_ts", 0))
+    async with msc4501_records.reply_slot(sender, parent.id):
+        if await msc4501_records.reply_taken(app, sender, parent.id, side=side, text=text, ts=ts):
+            logger.info("Reply %s is a copy of one already published", event.get("event_id"))
+            return True
+        row = await _publish_post(app, event, author, parent)
+        if row is not None:
+            await msc4501_records.take_reply(app, sender, parent.id, side=side, text=text, ts=ts,
+                                             matrix_event_id=event.get("event_id", ""))
     return True
 
 
+async def _social_parent(app: FastAPI, content: dict[str, Any]) -> EventRow | None:
+    """The Nostr post an MSC4501 reply relation points at, if it's one a
+    reply can go to."""
+    social = _social_reply(content)
+    if social is None:
+        return None
+    row = await app.state.repository.get_event_by_matrix_event(social["event_id"])
+    return row if row is not None and row.kind in REPLYABLE_KINDS else None
+
+
 async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, parent: EventRow | None,
-                        *, edit: str | None = None, game_id: str | None = None) -> EventRow | None:
+                        *, edit: str | None = None, game_id: str | None = None,
+                        keep_quote: dict[str, str] | None = None) -> EventRow | None:
     """A Matrix post or reply as a Nostr note or comment. ``edit``: the
     Matrix edit this republishes ``event`` after (``event`` is then the
-    edited view, ``notes.edited_view``)."""
+    edited view, ``notes.edited_view``), and ``keep_quote`` the post the
+    note it replaces quoted. An MSC4501 quote or cross-posted reply is
+    published as its poster wrote it (``msc4501_records``)."""
     config = app.state.config
     room_id = event.get("room_id", "")
     content = event.get("content") or {}
     event_id = event.get("event_id", "")
-    mentions = await _mentions(app, content)
+    record = msc4501_records.classify(content)
+    words = msc4501_records.post_view(event).get("content") or {}  # what the poster wrote
+    mentions = await _mentions(app, words)
     recipe: dict[str, Any] = {
         "kind": "note",
         "v": 1,
@@ -354,7 +385,18 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
         recipe["v"] = NOTE_VERSION
         if parent is None and _social_reply(content) is not None:
             recipe["reply_to"] = await _reply_heading(app, _social_reply(content))
-        quote = await find_quote(app, message_body(content))
+        quote = None
+        if record.kind == "quote" and record.relation is not None:
+            # A quote-post of a Nostr post: a q tag for it, and the nevent
+            # under the quoter's words.
+            quoted = await app.state.repository.get_event_by_matrix_event(record.relation["event_id"])
+            if quoted is not None:
+                quote = {"id": quoted.id, "pubkey": quoted.pubkey, "link": ""}
+        if quote is None:
+            # Never the link to what a cross-posted reply answers: its words
+            # alone are searched.
+            quote = await find_quote(app, message_body(words))
+        quote = quote or keep_quote
         if quote is not None:
             recipe["quote"] = quote
             if quote["pubkey"] != author.pubkey and quote["pubkey"] not in recipe["p"]:
@@ -508,7 +550,7 @@ async def maybe_handle_edit(request: Request, event: dict[str, Any]) -> bool:
         return False
     repository = app.state.repository
     row = await repository.get_event_by_matrix_event(target, include_copies=False)
-    if row is None or (json.loads(row.source).get("kind") not in ("note", "comment", "file")):
+    if row is None or (json.loads(row.source).get("kind") not in ("note", "comment", "file", "share")):
         return False
     author = await repository.get_id_by_pubkey(row.pubkey)
     if author is None:
@@ -535,11 +577,17 @@ async def maybe_handle_edit(request: Request, event: dict[str, Any]) -> bool:
     new = edited["content"]
     if new.get("msgtype") not in POSTABLE_MSGTYPES or message_for_a_bot(new, config):
         return True
-    if (message_body(new).strip(), new.get("url")) == (message_body(original.get("content") or {}).strip(),
-                                                        (original.get("content") or {}).get("url")):
+    # An MSC4501 quote or cross-posted reply is compared by what its poster wrote.
+    new_words = msc4501_records.post_view(edited).get("content") or {}
+    old_words = msc4501_records.post_view(original).get("content") or {}
+    if (message_body(new_words).strip(), new.get("url")) == (message_body(old_words).strip(),
+                                                              (original.get("content") or {}).get("url")):
         return True  # nothing a note shows has changed
+    source = json.loads(row.source)
     # What it answered comes from the original: an edit doesn't restate it.
     parent = await _replied_post(app, original.get("content") or {})
+    if parent is None and source.get("kind") != "share":
+        parent = await _social_parent(app, original.get("content") or {})
     await repository.delete_event(row.id)
     hub = getattr(app.state, "relay_hub", None)
     if hub is not None:
@@ -550,9 +598,19 @@ async def maybe_handle_edit(request: Request, event: dict[str, Any]) -> bool:
         if hub is not None:
             hub.cache.drop(companion.id)
     await _send_deletion(app, author, row, event, also=companion)
+    if source.get("kind") == "share":
+        # A quote of a post that isn't on Nostr: the share again, with the new words.
+        from bridge.shares import republish_share
+
+        republished = await republish_share(app, author, edited, source, edit=event.get("event_id", ""))
+        if republished is not None:
+            logger.info("Edited %s: now %s", row.id, republished.id)
+        return True
     # A game keeps its identifier through an edit, so its moves still count.
-    game_id = (json.loads(row.source).get("media") or {}).get("webxdc")
-    republished = await _publish_post(app, edited, author, parent, edit=event.get("event_id", ""), game_id=game_id)
+    game_id = (source.get("media") or {}).get("webxdc")
+    republished = await _publish_post(app, edited, author, parent, edit=event.get("event_id", ""), game_id=game_id,
+                                      keep_quote=source.get("quote") if msc4501_records.classify(
+                                          original.get("content") or {}).kind == "quote" else None)
     if republished is not None:
         logger.info("Edited %s: now %s", row.id, republished.id)
     return True

@@ -501,6 +501,25 @@ def comment_v3(event: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list
     return plain_links(text, event.get("content") or {}), tags
 
 
+# -- note v9 and comment v4: MSC4501 records as their poster wrote them -------------
+# A quote or a cross-posted reply (``bridge.msc4501_records``) is published
+# from what its poster wrote (``social.body``), never from its body, which
+# repeats the quoted post or the "⤵️ Reply to" line and the link for other
+# clients. Anything else converts as in note v8 and comment v3. Same recipes.
+
+
+def note_v9(event: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    from bridge.msc4501_records import post_view
+
+    return note_v8(post_view(event), recipe)
+
+
+def comment_v4(event: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    from bridge.msc4501_records import post_view
+
+    return comment_v3(post_view(event), recipe)
+
+
 # -- kind 1 "share": reposting something that isn't on Nostr ----------------------
 # A repost made in Matrix (MSC4501 ``social.relates_to`` with rel_type repost)
 # of a post from another network (the fediverse or Bluesky, through their
@@ -606,10 +625,45 @@ def share_v4(event: dict[str, Any], original: dict[str, Any], recipe: dict[str, 
     return text, [*tags, *hashtag_tags(text)]
 
 
-SHARE_CONVERTERS = {1: share_v1, 2: share_v2, 3: share_v3, 4: share_v4}
-SHARE_VERSION = 4
-NOTE_VERSION = 8
-COMMENT_VERSION = 3
+def _imeta(media: dict[str, Any]) -> list[str]:
+    imeta = ["imeta", f"url {media['url']}", f"m {media['m']}", f"x {media['x']}", f"size {media['size']}"]
+    if media.get("dim"):
+        imeta.append(f"dim {media['dim']}")
+    return imeta
+
+
+def share_v5(event: dict[str, Any], original: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    """v4, with the reposter's words as ``bridge.msc4501_records`` reads them
+    (a quote's ``social.body``, never its body) and, when a quote has media
+    of its own (``recipe["own_media"]``, like "media"), that media right
+    after them. Edited, the record is the edit's view (``recipe["edit"]``)."""
+    from bridge.msc4501_records import classify
+
+    _, tags = share_v1(event, original, recipe)
+    record = classify(event.get("content") or {})
+    caption = record.text if record.kind == "quote" else ""
+    content = original.get("content") or {}
+    if content.get("msgtype") in MEDIA_MSGTYPES:
+        original_text = message_body(content) if has_caption(content) else ""
+    else:
+        original_text = message_body(content)
+    link = content.get("external_url") if isinstance(content.get("external_url"), str) else ""
+    author = str(recipe.get("author") or "").strip()
+    heading = f"🔁 reposted {author}'s post:" if author else "🔁 reposted a post:"
+    media = recipe.get("media")
+    own = recipe.get("own_media")
+    parts = [caption, own["url"] if own else "", heading, original_text.strip(), media["url"] if media else "",
+             f"RT: {link}" if link else ""]
+    text = "\n\n".join(part for part in parts if part)
+    if own:
+        tags = [*tags, _imeta(own)]
+    return text, [*tags, *hashtag_tags(text)]
+
+
+SHARE_CONVERTERS = {1: share_v1, 2: share_v2, 3: share_v3, 4: share_v4, 5: share_v5}
+SHARE_VERSION = 5
+NOTE_VERSION = 9
+COMMENT_VERSION = 4
 
 
 CONVERTERS = {
@@ -621,10 +675,12 @@ CONVERTERS = {
     ("note", 6): note_v6,
     ("note", 7): note_v7,
     ("note", 8): note_v8,
+    ("note", 9): note_v9,
     ("file", 1): file_v1,
     ("comment", 1): comment_v1,
     ("comment", 2): comment_v2,
     ("comment", 3): comment_v3,
+    ("comment", 4): comment_v4,
     ("reaction", 1): reaction_v1,
     ("repost", 1): repost_v1,
     ("deletion", 1): deletion_v1,

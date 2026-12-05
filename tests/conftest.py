@@ -23,7 +23,9 @@ HS_TOKEN = "hs_test_token"
 
 def raw_config(**overrides: Any) -> dict[str, Any]:
     raw: dict[str, Any] = {
-        "bridge": {"domain": "example.org", "admins": ["@admin:example.org"]},
+        # The 🔁 reaction's grace (bridge.repost_reaction_grace_seconds) off,
+        # so tests don't wait; the tests of the grace set their own.
+        "bridge": {"domain": "example.org", "admins": ["@admin:example.org"], "repost_reaction_grace_seconds": 0},
         "homeserver": {"base_url": "http://homeserver.invalid", "server_name": "example.org"},
         "appservice": {
             "registration_path": "./appservice-registration.yaml",

@@ -124,11 +124,14 @@ def test_haven_repost_record_of_a_nostr_post(client, homeserver, relay_pool, cap
                                    {"msgtype": "m.text", "body": body, RELATION: relation}, "@q:example.org"))
     mine = [e for e in relay_pool.of_kind(1) if e.pubkey == q.pubkey]
     if not caption:
-        # The 🔁 reaction that comes with it does the reposting.
+        # A plain repost: a real Nostr repost, and no note.
         assert len(relay_pool.of_kind(1)) == before
+        [repost] = relay_pool.of_kind(6)
+        assert repost.pubkey == q.pubkey and ["e", raw["id"], "wss://nostr.example.org"] in [list(t) for t in repost.tags]
         return
     [quote] = mine
-    assert quote.content.startswith("quoting this nostr:nevent1")
+    # An older record's body (its words, then the link): the words, then the quoted post.
+    assert quote.content.startswith("quoting this\nnostr:nevent1") and "matrix.to" not in quote.content
     assert ["q", raw["id"], "wss://nostr.example.org", alice.pubkey] in [list(t) for t in quote.tags]
 
 
@@ -184,4 +187,4 @@ def test_repost_carries_the_originals_hashtags(shared, homeserver, relay_pool) -
     [note] = relay_pool.of_kind(1)
     assert [list(t) for t in note.tags if t[0] == "t"] == [["t", "election"], ["t", "voting"]]
     row = shared.portal.call(shared.app.state.repository.get_event, note.id)
-    assert '"v":4' in row.source and shared.portal.call(rebuild, shared.app, row).event == note.to_dict()
+    assert '"v":5' in row.source and shared.portal.call(rebuild, shared.app, row).event == note.to_dict()

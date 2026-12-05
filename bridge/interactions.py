@@ -7,7 +7,10 @@ user's own Profile Rooms (or one whose owner allowed them to post as it,
 ID; anywhere else, their active ID. An undo (redacting the reaction) is signed
 by whichever ID made it, since the index remembers its author.
 
-- Reacting with 🔁 reposts (kind 6, or 16 for anything but a note).
+- Reacting with 🔁 reposts (kind 6, or 16 for anything but a note), after
+  ``bridge.repost_reaction_grace_seconds``, and only if the same user's
+  MSC4501 repost or quote record of the post didn't do it instead
+  (``bridge.shares``, ``bridge.msc4501_records``).
 - Reacting with 👍 (any skin tone) likes ("+"); any other emoji is sent as
   that emoji, and a custom emoji (MSC4027) as ``:shortcode:`` with its image.
 - Replying (rich reply or thread) to a post replies on Nostr: a NIP-10
@@ -20,6 +23,7 @@ NIP-65 read relays), where their clients look for them.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -29,7 +33,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 
 from bridge import domains
-from bridge import ids, profile_posters, shadow_ids
+from bridge import ids, msc4501_records, profile_posters, shadow_ids
 from bridge import remote as remotes
 from bridge.event_sources import rebuild, with_client
 from bridge.inbound import index_tags, reply_targets
@@ -144,23 +148,29 @@ async def maybe_handle_reaction(request: Request, event: dict[str, Any]) -> bool
         "target_pubkey": target.pubkey, "target_kind": target.kind, "relay_hint": hint,
     }
     if key == REPOST_KEY:
-        recipe = {"kind": "repost", **base}
-        content, tags = repost_v1(event, recipe)
-        kind = repost_kind(recipe)
-        reason, shown = "repost", None
-    else:
-        emoji = None
-        shortcode = (event.get("content") or {}).get("com.beeper.reaction.shortcode") or (event.get("content") or {}).get("shortcode")
-        if key.startswith("mxc://") and isinstance(shortcode, str):
-            published = await publish_matrix_image(app, key, max_bytes=EMOJI_IMAGE_MAX_BYTES, base=domains.http_base(config, actor.name))
-            if published is not None:
-                emoji = {"shortcode": re.sub(r"[^a-zA-Z0-9_-]", "", shortcode.strip(":")) or "emoji", "url": published.url}
-        if key.startswith("mxc://") and emoji is None:
-            return True  # an image reaction that can't be published
-        recipe = {"kind": "reaction", **base, "emoji": emoji}
-        content, tags = reaction_v1(event, recipe)
-        kind = 7
-        reason, shown = "like", (None if content == "+" else content)
+        grace = config.bridge.repost_reaction_grace_seconds
+        repost = _repost(app, event, actor, target, base, card_room, card_event, delay=grace)
+        if grace > 0:
+            # An MSC4501 client's repost or quote record may be on its way:
+            # it decides, so the reaction waits for it, off the transaction.
+            from bridge.tasks import run_in_background
+
+            run_in_background(app, repost, name="repost after grace")
+        else:
+            await repost
+        return True
+    emoji = None
+    shortcode = (event.get("content") or {}).get("com.beeper.reaction.shortcode") or (event.get("content") or {}).get("shortcode")
+    if key.startswith("mxc://") and isinstance(shortcode, str):
+        published = await publish_matrix_image(app, key, max_bytes=EMOJI_IMAGE_MAX_BYTES, base=domains.http_base(config, actor.name))
+        if published is not None:
+            emoji = {"shortcode": re.sub(r"[^a-zA-Z0-9_-]", "", shortcode.strip(":")) or "emoji", "url": published.url}
+    if key.startswith("mxc://") and emoji is None:
+        return True  # an image reaction that can't be published
+    recipe = {"kind": "reaction", **base, "emoji": emoji}
+    content, tags = reaction_v1(event, recipe)
+    kind = 7
+    reason, shown = "like", (None if content == "+" else content)
     created_at = int(event.get("origin_server_ts", 0)) // 1000
     row = await _sign_and_store(
         app, actor, kind=kind, content=content, tags=tags, created_at=created_at, recipe=recipe,
@@ -169,9 +179,45 @@ async def maybe_handle_reaction(request: Request, event: dict[str, Any]) -> bool
     )
     if row is not None:
         await notify_local_author(app, actor, target, reason, reaction=shown)
-        if key == REPOST_KEY:
-            await post_repost_card(app, actor, target, room_id=card_room, target_event=card_event, repost=row)
     return True
+
+
+async def _repost(app: FastAPI, event: dict[str, Any], actor: NostrId, target: EventRow, base: dict[str, Any],
+                  card_room: str, card_event: str, *, delay: float) -> None:
+    """The repost a 🔁 makes (kind 6/16, with its card), ``delay`` seconds
+    on, unless the same user reposted or quoted the post another way
+    (an MSC4501 record) in the meantime, or took the 🔁 back."""
+    from bridge.homeserver_client import HomeserverError
+    from bridge.notes import is_redacted
+    from bridge.users import bot_mxid
+
+    sender = event.get("sender", "")
+    room_id = event.get("room_id", "")
+    event_id = event.get("event_id", "")
+    if delay > 0:
+        await asyncio.sleep(delay)
+        try:
+            current = await app.state.homeserver.get_event(room_id, event_id, as_user_id=bot_mxid(app.state.config))
+        except HomeserverError:
+            current = event
+        if current is None or is_redacted(current):
+            return  # taken back while waiting
+    async with msc4501_records.repost_slot(sender, target.id):
+        if await msc4501_records.repost_taken(app, sender, target.id):
+            logger.info("%s: %s already reposted or quoted %s", event_id, sender, target.id)
+            return
+        recipe = {"kind": "repost", **base}
+        content, tags = repost_v1(event, recipe)
+        row = await _sign_and_store(
+            app, actor, kind=repost_kind(recipe), content=content, tags=tags,
+            created_at=int(event.get("origin_server_ts", 0)) // 1000, recipe=recipe, room_id=room_id,
+            matrix_event_id=event_id, extra_relays=await extra_relays_for(app, [target.pubkey]), notify_target=None,
+        )
+        if row is None:
+            return
+        await msc4501_records.take_repost(app, sender, target.id, event_id)
+    await notify_local_author(app, actor, target, "repost")
+    await post_repost_card(app, actor, target, room_id=card_room, target_event=card_event, repost=row)
 
 
 async def reposted_original(app: FastAPI, row: EventRow) -> EventRow | None:

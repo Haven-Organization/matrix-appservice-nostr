@@ -243,6 +243,10 @@ async def rebuild(app: FastAPI, row: EventRow) -> Rebuilt:
             return await _rebuild_embedded(app, row)
         elif kind == "share" and source.get("v") in SHARE_CONVERTERS:
             record = await _fetch(app, source["room_id"], source["event_id"])
+            if record is not None and not is_redacted(record) and source.get("edit"):
+                # Republished after an edit (share v5): from the edit's new content.
+                edit = await _fetch(app, source["room_id"], source["edit"])
+                record = None if edit is None or is_redacted(edit) else edited_view(edit, source["event_id"])
             original = await _fetch(app, source["original_room"], source["original_event"])
             if record is None or is_redacted(record) or original is None or is_redacted(original):
                 return Rebuilt("gone")

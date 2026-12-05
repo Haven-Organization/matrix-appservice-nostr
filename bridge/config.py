@@ -120,6 +120,10 @@ class BridgeSection:
     use_msc4501_post_event_type: bool = False
     set_msc4501_profile_room: bool = False
     msc4144_per_message_profiles: bool = True
+    # How long a 🔁 reaction waits before reposting, in case the same user's
+    # MSC4501 repost or quote record of the post follows (only one of them
+    # goes out). 0 to 10 seconds; 0 reposts at once.
+    repost_reaction_grace_seconds: float = 3.0
     # Formatted names for ghosts whose profile name has :shortcode: custom
     # emoji with images: the displayname (draft MSC4589) and, together
     # with it, their Remote User Room's name (draft MSC4591). Off by
@@ -529,6 +533,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         use_msc4501_post_event_type=bool(bridge_raw.get("use_msc4501_post_event_type", False)),
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4144_per_message_profiles=bool(bridge_raw.get("msc4144_per_message_profiles", True)),
+        repost_reaction_grace_seconds=min(10.0, max(0.0, float(bridge_raw.get("repost_reaction_grace_seconds", 3.0)))),
         use_msc4589_formatted_displayname=bool(bridge_raw.get("use_msc4589_formatted_displayname", False)),
         use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),
         quote_import_policy=_choice(bridge_raw, "quote_import_policy", ("always", "known", "never"), "known"),

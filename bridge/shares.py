@@ -13,13 +13,22 @@ things post such records:
 
 In a Profile Room shared with those bridges, the repost reaches Nostr too:
 
-- of a post that's on Nostr: the 🔁 reaction already reposts it (kind 6/16),
-  so a bare record adds nothing; a captioned one is a quote (note v2);
+- of a post that's on Nostr: a plain repost (``bridge.msc4501_records``) is
+  a kind 6/16 repost; a quote is a note with the quoter's words and media
+  and a q tag (note v9);
 - of anything else (a fediverse or Bluesky post, or a Matrix message the
-  bot can read): a note saying whose post was reposted, its text and
-  media, and "RT: <link>" to it as the last line (``notes.share_v4``).
+  bot can read): a note with the quoter's words and media, if any, whose
+  post was reposted, its text and media, and "RT: <link>" to it as the
+  last line (``notes.share_v5``).
+
+The client's 🔁 reaction on the original comes with every repost and quote,
+so for each user and original only one of them goes out: the reaction
+waits ``bridge.repost_reaction_grace_seconds`` and reposts only if no
+record came (``bridge.interactions``); a record after it publishes nothing
+more for a plain repost.
 
 Redacting the record (undoing the repost) deletes the note, as for any post.
+An edited quote is republished with its new words.
 """
 
 from __future__ import annotations
@@ -29,13 +38,10 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
-from bridge import domains
+from bridge import domains, msc4501_records
 from bridge.homeserver_client import HomeserverError
 from bridge.media import MediaProblem, publish_matrix_media
-from bridge.notes import (
-    CONVERTERS, MEDIA_MSGTYPES, NOTE_VERSION, SHARE_CONVERTERS, SHARE_VERSION, _PERMALINK_RE, event_kind_of,
-    share_caption,
-)
+from bridge.notes import MEDIA_MSGTYPES, SHARE_CONVERTERS, SHARE_VERSION, event_kind_of, repost_kind, repost_v1
 from bridge.publishing import NotifyTarget
 from bridge.users import bot_mxid, is_other_bot
 
@@ -68,6 +74,8 @@ async def maybe_publish_share(request: Request, event: dict[str, Any]) -> bool:
     room_id = event.get("room_id", "")
     sender = event.get("sender", "")
     content = event.get("content") or {}
+    if (content.get("m.relates_to") or {}).get("rel_type") == "m.replace" or "m.new_content" in content:
+        return True  # an edit: republished by profile_posts.maybe_handle_edit, if it's of a published repost
     owner_id = await repository.get_id_for_profile_room(room_id)
     if owner_id is None:
         return is_other_bot(config, sender)  # another bridge's card elsewhere: not ours
@@ -88,9 +96,14 @@ async def maybe_publish_share(request: Request, event: dict[str, Any]) -> bool:
         return True  # a third party's parked room: stays in Matrix
     original_event = relation["event_id"]
     original_room = relation["room_id"]
+    record = msc4501_records.classify(content)
     nostr_row = await repository.get_event_by_matrix_event(original_event)
     if nostr_row is not None:
-        return await _quote_nostr_post(app, owner_id, event, nostr_row)
+        if record.kind == "quote":
+            await _quote_nostr_post(app, owner_id, event, nostr_row)
+        elif not is_other_bot(config, sender):
+            await _repost_nostr_post(app, owner_id, event, nostr_row)
+        return True
     try:
         original = await app.state.homeserver.get_event(original_room, original_event, as_user_id=bot_mxid(config))
     except HomeserverError:
@@ -114,36 +127,97 @@ async def maybe_publish_share(request: Request, event: dict[str, Any]) -> bool:
         "media": None,
     }
     if original_content.get("msgtype") in MEDIA_MSGTYPES:
-        try:
-            media = await publish_matrix_media(app, original_content, domains.http_base(app.state.config, owner_id.name))
-        except MediaProblem as exc:
-            logger.info("Repost %s: leaving the media out (%s)", event.get("event_id"), exc)
-        else:
-            recipe["media"] = {
-                "url": media.url, "m": media.mime_type, "x": media.sha256, "size": media.size,
-                "dim": f"{media.width}x{media.height}" if media.width and media.height else None,
-            }
-    text, tags = SHARE_CONVERTERS[SHARE_VERSION](event, original, recipe)
-    await _publish(app, owner_id, event, recipe, text, tags)
+        recipe["media"] = await _media_of(app, owner_id, original_content, event)
+    await _publish_share(app, owner_id, event, original, recipe, record)
     return True
 
 
-async def _quote_nostr_post(app: FastAPI, author, event: dict[str, Any], quoted) -> bool:
-    """A repost of a Nostr post: the 🔁 reaction already reposts it, so only
-    a captioned one (a quote-post) publishes anything."""
-    content = event.get("content") or {}
-    if not share_caption(content):
-        return True
-    link = _PERMALINK_RE.search(content.get("body") or "")
-    recipe: dict[str, Any] = {
-        "kind": "note", "v": NOTE_VERSION, "room_id": event.get("room_id", ""), "event_id": event.get("event_id", ""),
-        "mentions": [], "p": [quoted.pubkey] if quoted.pubkey != author.pubkey else [], "reply": None,
-        "relay_hint": domains.relay_url(app.state.config, author.name), "media": None,
-        "quote": {"id": quoted.id, "pubkey": quoted.pubkey, "link": link.group(0) if link else ""},
+async def _media_of(app: FastAPI, author, content: dict[str, Any], event: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        media = await publish_matrix_media(app, content, domains.http_base(app.state.config, author.name))
+    except MediaProblem as exc:
+        logger.info("Repost %s: leaving the media out (%s)", event.get("event_id"), exc)
+        return None
+    return {
+        "url": media.url, "m": media.mime_type, "x": media.sha256, "size": media.size,
+        "dim": f"{media.width}x{media.height}" if media.width and media.height else None,
     }
-    text, tags = CONVERTERS[("note", NOTE_VERSION)](event, recipe)
-    await _publish(app, author, event, recipe, text, tags)
-    return True
+
+
+async def _publish_share(app: FastAPI, author, event: dict[str, Any], original: dict[str, Any],
+                         recipe: dict[str, Any], record: msc4501_records.Record):
+    if record.kind == "quote" and record.own_media:
+        # A quote's own media: what the quoter attached.
+        own = await _media_of(app, author, event.get("content") or {}, event)
+        if own is not None:
+            recipe["own_media"] = own
+    text, tags = SHARE_CONVERTERS[recipe["v"]](event, original, recipe)
+    return await _publish(app, author, event, recipe, text, tags)
+
+
+async def republish_share(app: FastAPI, author, edited: dict[str, Any], source: dict[str, Any], *, edit: str):
+    """An edited quote of a post that isn't on Nostr, as a new share made
+    from ``edited`` (the edit's view, ``notes.edited_view``)."""
+    try:
+        original = await app.state.homeserver.get_event(source["original_room"], source["original_event"],
+                                                        as_user_id=bot_mxid(app.state.config))
+    except HomeserverError:
+        original = None
+    if not original or not original.get("content"):
+        return None
+    recipe: dict[str, Any] = {
+        "kind": "share", "v": SHARE_VERSION, "room_id": source["room_id"], "event_id": source["event_id"],
+        "original_room": source["original_room"], "original_event": source["original_event"],
+        "author": source.get("author") or "", "media": source.get("media"), "edit": edit,
+    }
+    record = msc4501_records.classify(edited.get("content") or {})
+    return await _publish_share(app, author, edited, original, recipe, record)
+
+
+async def _quote_nostr_post(app: FastAPI, author, event: dict[str, Any], quoted) -> None:
+    """A quote-post of a Nostr post: a note with the quoter's words and media
+    and a q tag (``profile_posts._publish_post``). The 🔁 reaction that comes
+    with it then reposts nothing."""
+    from bridge.profile_posts import _publish_post
+
+    sender = event.get("sender", "")
+    event_id = event.get("event_id", "")
+    async with msc4501_records.repost_slot(sender, quoted.id):
+        row = await _publish_post(app, event, author, None)
+        if row is not None:
+            await msc4501_records.take_repost(app, sender, quoted.id, event_id)
+
+
+async def _repost_nostr_post(app: FastAPI, author, event: dict[str, Any], target) -> None:
+    """A plain repost of a Nostr post: a kind 6/16 repost, unless the
+    🔁 reaction that comes with it reposted it already (the record is then
+    only the Matrix side of that)."""
+    from bridge.interactions import _sign_and_store, extra_relays_for, notify_local_author, reposted_original
+
+    target = await reposted_original(app, target) or target
+    sender = event.get("sender", "")
+    event_id = event.get("event_id", "")
+    room_id = event.get("room_id", "")
+    async with msc4501_records.repost_slot(sender, target.id):
+        if await msc4501_records.repost_taken(app, sender, target.id):
+            return
+        recipe = {
+            "kind": "repost", "v": 1, "room_id": room_id, "event_id": event_id, "target": target.id,
+            "target_pubkey": target.pubkey, "target_kind": target.kind,
+            "relay_hint": domains.relay_url(app.state.config, author.name),
+        }
+        content, tags = repost_v1(event, recipe)
+        row = await _sign_and_store(
+            app, author, kind=repost_kind(recipe), content=content, tags=tags,
+            created_at=int(event.get("origin_server_ts", 0)) // 1000, recipe=recipe, room_id=room_id,
+            matrix_event_id=event_id, extra_relays=await extra_relays_for(app, [target.pubkey]),
+            notify_target=NotifyTarget(room_id, event_id, "this repost"),
+        )
+        if row is None:
+            return
+        await msc4501_records.take_repost(app, sender, target.id, event_id)
+    logger.info("Published repost %s from %s as %s", row.id, event_id, author.name)
+    await notify_local_author(app, author, target, "repost")
 
 
 async def _author_name(app: FastAPI, relation: dict[str, Any], original: dict[str, Any]) -> str:
@@ -160,11 +234,11 @@ async def _author_name(app: FastAPI, relation: dict[str, Any], original: dict[st
 
 
 async def _publish(app: FastAPI, author, event: dict[str, Any], recipe: dict[str, Any], text: str,
-                   tags: list[list[str]]) -> None:
+                   tags: list[list[str]]):
     from bridge.profile_posts import _store_and_send
 
     if not text:
-        return
+        return None
     room_id = event.get("room_id", "")
     event_id = event.get("event_id", "")
     row = await _store_and_send(
@@ -174,3 +248,4 @@ async def _publish(app: FastAPI, author, event: dict[str, Any], recipe: dict[str
     )
     if row is not None:
         logger.info("Published repost %s from %s as %s", row.id, event_id, author.name)
+    return row
