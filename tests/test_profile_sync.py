@@ -306,3 +306,159 @@ def test_adopting_without_a_grant_links_and_reports(sibling_client, homeserver, 
     assert answer["ok"] is True and set(answer["needs_power"]) == {"m.room.name", "m.room.avatar", PROFILE_BANNER_STATE_TYPE}
     (nostr_id,) = ids_of(sibling_client)
     assert nostr_id.profile_room_id == room
+
+
+# One grant between sibling bridges sharing a Profile Room: the leader at
+# once, any other only as a delayed fallback.
+
+BOT2 = "@nostrbot2:example.org"
+CREATOR = "@zbot:example.org"
+
+
+def bridge_app(homeserver, bot_localpart, others):
+    from types import SimpleNamespace
+
+    from bridge.config import parse_config
+    from tests.conftest import raw_config
+
+    config = parse_config(raw_config(appservice={"bot_localpart": bot_localpart, "other_bot_users": others}))
+    return SimpleNamespace(state=SimpleNamespace(config=config, homeserver=homeserver, background_tasks=set()))
+
+
+@pytest.fixture
+def two_bridges(homeserver, monkeypatch):
+    """A Profile Room of Q's run by this bridge (BOT) and a second one
+    (BOT2), both at 100, the sibling bot SIBLING just joined on Q's invite.
+    The fallback's wait is held until ``settle`` so it can't race the
+    leader; power levels sends are recorded with their sender."""
+    from tests.test_create_profile_v2 import own_room
+
+    room = own_room(homeserver, bot_level=100)
+    homeserver.state_of(room, "m.room.power_levels")["users"][BOT2] = 100
+    for who in (BOT, BOT2, SIBLING):
+        homeserver._store(room, "m.room.member", {"membership": "join"}, who, who)
+
+    async def owner_of(app, room_id):
+        return Q if room_id == room else None
+
+    monkeypatch.setattr(profile_sync, "_owner", owner_of)
+    monkeypatch.setattr(profile_sync, "SIBLING_GRANT_FALLBACK_SECONDS", 0)
+    real_sleep = asyncio.sleep
+    env = type("Env", (), {})()
+    env.room, env.sends, env.sleeps, env.released = room, [], [], False
+
+    async def held(seconds, *args, **kwargs):
+        if seconds == profile_sync.SIBLING_GRANT_FALLBACK_SECONDS:
+            env.sleeps.append(seconds)
+            while not env.released:
+                await real_sleep(0)
+            return None
+        return await real_sleep(seconds, *args, **kwargs)
+
+    monkeypatch.setattr(profile_sync.asyncio, "sleep", held)
+    send = homeserver.send_state_event
+
+    async def recorded(room_id, event_type, content, *, as_user_id, state_key=""):
+        if event_type == "m.room.power_levels":
+            env.sends.append(as_user_id)
+        return await send(room_id, event_type, content, as_user_id=as_user_id, state_key=state_key)
+
+    monkeypatch.setattr(homeserver, "send_state_event", recorded)
+    others = [SIBLING, BOT2, CREATOR]
+    env.app = bridge_app(homeserver, "nostrbot", others)
+    env.app2 = bridge_app(homeserver, "nostrbot2", [SIBLING, BOT, CREATOR])
+
+    async def settle_fallbacks():
+        env.released = True
+        while profile_sync._fallbacks:
+            await asyncio.gather(*list(profile_sync._fallbacks.values()))
+            await real_sleep(0)
+
+    env.settle = settle_fallbacks
+    return env
+
+
+def sibling_join_event(room):
+    return {"type": "m.room.member", "state_key": SIBLING, "sender": SIBLING, "room_id": room, "event_id": f"$j{next(_n)}",
+            "content": {"membership": "join"},
+            "unsigned": {"prev_content": {"membership": "invite"}, "prev_sender": Q}}
+
+
+def both_see_the_join(env):
+    async def go():
+        event = sibling_join_event(env.room)
+        await asyncio.gather(profile_sync.on_sibling_join(env.app, event), profile_sync.on_sibling_join(env.app2, event))
+        immediate = list(env.sends)
+        await env.settle()
+        return immediate
+
+    return asyncio.run(go())
+
+
+def test_of_two_bridges_only_the_leader_grants(two_bridges, homeserver) -> None:
+    # Same level: the lower MXID ("@nostrbot2" < "@nostrbot:") leads.
+    assert both_see_the_join(two_bridges) == [BOT2]
+    assert two_bridges.sends == [BOT2]  # the other's fallback found it done
+    assert level_of(homeserver, two_bridges.room, SIBLING) == 50
+
+
+def test_the_higher_level_leads(two_bridges, homeserver) -> None:
+    homeserver.state_of(two_bridges.room, "m.room.power_levels")["users"][BOT2] = 90
+    assert both_see_the_join(two_bridges) == [BOT]
+    assert two_bridges.sends == [BOT]
+
+
+def test_when_the_leader_does_nothing_the_fallback_grants(two_bridges, homeserver) -> None:
+    async def go():
+        event = sibling_join_event(two_bridges.room)
+        await profile_sync.on_sibling_join(two_bridges.app, event)
+        await profile_sync.on_sibling_join(two_bridges.app, event)  # deduplicated
+        immediate, pending = list(two_bridges.sends), len(profile_sync._fallbacks)
+        await two_bridges.settle()
+        return immediate, pending
+
+    assert asyncio.run(go()) == ([], 1)
+    assert two_bridges.sleeps == [profile_sync.SIBLING_GRANT_FALLBACK_SECONDS]
+    assert two_bridges.sends == [BOT] and level_of(homeserver, two_bridges.room, SIBLING) == 50
+
+
+def test_a_sibling_bot_not_in_the_room_is_no_candidate(two_bridges, homeserver) -> None:
+    homeserver._store(two_bridges.room, "m.room.member", {"membership": "leave"}, BOT2, BOT2)
+
+    async def go():
+        await profile_sync.on_sibling_join(two_bridges.app, sibling_join_event(two_bridges.room))
+        return list(two_bridges.sends), len(profile_sync._fallbacks)
+
+    assert asyncio.run(go()) == ([BOT], 0)
+
+
+def test_a_room_v12_creator_leads_whatever_the_levels(two_bridges, homeserver) -> None:
+    from bridge.room_links import _state
+
+    room = two_bridges.room
+    homeserver._store(room, "m.room.create", {"room_version": "12"}, CREATOR, "")
+    homeserver._store(room, "m.room.member", {"membership": "join"}, CREATOR, CREATOR)
+
+    async def go():
+        state = await _state(two_bridges.app, room)
+        assert profile_sync._grant_leader(state, [BOT, BOT2, CREATOR], SIBLING, Q) == CREATOR
+        event = sibling_join_event(room)
+        await asyncio.gather(profile_sync.on_sibling_join(two_bridges.app, event),
+                             profile_sync.on_sibling_join(two_bridges.app2, event))
+        assert two_bridges.sends == [] and len(profile_sync._fallbacks) == 1
+        homeserver.state_of(room, "m.room.power_levels")["users"][SIBLING] = 50  # the creator's bridge grants
+        await two_bridges.settle()
+
+    asyncio.run(go())
+    assert two_bridges.sends == []  # the fallback found it done
+
+
+def test_a_joiner_with_enough_already_gets_nothing_from_anyone(two_bridges, homeserver) -> None:
+    homeserver.state_of(two_bridges.room, "m.room.power_levels")["users"][SIBLING] = 50
+    assert both_see_the_join(two_bridges) == []
+    assert two_bridges.sends == [] and two_bridges.sleeps == []
+
+
+def test_the_fallback_fits_in_the_joining_bridges_wait() -> None:
+    assert (profile_sync.SIBLING_GRANT_FALLBACK_SECONDS + 2 * profile_sync.SIBLING_GRANT_POLL_SECONDS
+            < profile_sync.SIBLING_GRANT_WAIT_SECONDS)

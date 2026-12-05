@@ -384,6 +384,13 @@ GRANT_TYPES = ("m.room.name", "m.room.avatar", PROFILE_BANNER_STATE_TYPE, "m.roo
 # in an adopted room, and how often it looks.
 SIBLING_GRANT_WAIT_SECONDS = 30
 SIBLING_GRANT_POLL_SECONDS = 2
+# Of the bridges sharing a Profile Room, only the leader (see _grant_leader)
+# gives a joining sibling bot power at once. Any other waits this long,
+# then gives it only if it still lacks the power. Well inside the joining
+# bridge's own SIBLING_GRANT_WAIT_SECONDS.
+SIBLING_GRANT_FALLBACK_SECONDS = 10
+# One delayed fallback per (room, joining bot).
+_fallbacks: dict[tuple[str, str], asyncio.Task[Any]] = {}
 
 
 def sibling_bots(config: Any) -> list[str]:
@@ -416,11 +423,97 @@ async def _invited_by(app: FastAPI, event: dict[str, Any]) -> str | None:
     return None
 
 
+def _grant_level(state: dict[tuple[str, str], dict[str, Any]], granter: str, joiner: str, owner: str) -> int | None:
+    """The level ``granter`` would give ``joiner``: what the profile needs,
+    capped at ``granter``'s and ``owner``'s own level. None when ``joiner``
+    has enough already or ``granter`` can't give it more."""
+    from bridge.room_links import _power_of
+
+    if (state.get(("m.room.power_levels", "")) or {}).get("content") is None:
+        return None  # no power levels: anyone may set the profile
+    needed = needed_level(state)
+    have = _power_of(state, joiner)
+    if have >= needed:
+        return None
+    own = _power_of(state, granter)
+    if own < needed_level(state, ("m.room.power_levels",)) or own <= have:
+        return None
+    level = min(needed, own, _power_of(state, owner))
+    return level if level > have else None
+
+
+def _joined(state: dict[tuple[str, str], dict[str, Any]], user: str) -> bool:
+    return ((state.get(("m.room.member", user)) or {}).get("content") or {}).get("membership") == "join"
+
+
+def _grant_leader(state: dict[tuple[str, str], dict[str, Any]], bots: list[str], joiner: str, owner: str) -> str | None:
+    """Which of ``bots`` (this bridge's bot and the sibling bots in the room)
+    gives ``joiner`` power: of those able to, room v12+ creators first, then
+    the highest power level, then the lowest MXID. Every bridge works this
+    out the same way, so only one sends."""
+    from bridge.room_links import _CREATOR, _power_of
+
+    able = [b for b in dict.fromkeys(bots) if b != joiner and _grant_level(state, b, joiner, owner) is not None]
+    able.sort(key=lambda b: (_power_of(state, b) < _CREATOR, -_power_of(state, b), b))
+    return able[0] if able else None
+
+
+async def _send_grant(app: FastAPI, room_id: str, joiner: str, owner: str, *, require_joined: bool = False) -> bool:
+    """Give ``joiner`` power by the room's state as it is right now. True
+    when a power levels event was sent."""
+    from bridge.room_links import _state
+
+    bot = bot_mxid(app.state.config)
+    try:
+        state = await _state(app, room_id)
+    except HomeserverError:
+        logger.info("Could not read the state of %s", room_id, exc_info=True)
+        return False
+    if require_joined and not _joined(state, joiner):
+        return False
+    level = _grant_level(state, bot, joiner, owner)
+    if level is None:
+        return False
+    content = dict((state.get(("m.room.power_levels", "")) or {}).get("content") or {})
+    content["users"] = {**(content.get("users") or {}), joiner: level}
+    try:
+        await app.state.homeserver.send_state_event(room_id, "m.room.power_levels", content, as_user_id=bot)
+    except HomeserverError:
+        logger.info("Could not give %s power in %s", joiner, room_id, exc_info=True)
+        return False
+    logger.info("Gave sibling bot %s power level %d in Profile Room %s", joiner, level, room_id)
+    return True
+
+
+async def _grant_fallback(app: FastAPI, room_id: str, joiner: str, owner: str) -> None:
+    """When the leader didn't give ``joiner`` power in time, do it."""
+    await asyncio.sleep(SIBLING_GRANT_FALLBACK_SECONDS)
+    await _send_grant(app, room_id, joiner, owner, require_joined=True)
+
+
+def _schedule_fallback(app: FastAPI, room_id: str, joiner: str, owner: str) -> None:
+    key = (room_id, joiner)
+    running = _fallbacks.get(key)
+    if running is not None and not running.done():
+        return
+    task = run_in_background(app, _grant_fallback(app, room_id, joiner, owner), name="sibling-grant-fallback")
+    _fallbacks[key] = task
+
+    def done(finished: asyncio.Task[Any]) -> None:
+        if _fallbacks.get(key) is finished:
+            del _fallbacks[key]
+
+    task.add_done_callback(done)
+
+
 async def on_sibling_join(app: FastAPI, event: dict[str, Any]) -> None:
     """A sibling bridge's bot joined one of this bridge's Profile Rooms on
     its owner's invite: give it the power to set the profile there, capped
-    at this bot's own level and the owner's, never lowering it."""
-    from bridge.room_links import _power_of, _state
+    at this bot's own level and the owner's, never lowering it. When
+    several bridges share the room only the leader (``_grant_leader``) does
+    it at once; the others check again after
+    ``SIBLING_GRANT_FALLBACK_SECONDS`` in the background."""
+    from bridge.room_links import _state
 
     sibling = event.get("state_key", "")
     room_id = event.get("room_id", "")
@@ -436,22 +529,16 @@ async def on_sibling_join(app: FastAPI, event: dict[str, Any]) -> None:
     except HomeserverError:
         logger.info("Could not read the state of %s", room_id, exc_info=True)
         return
-    needed = needed_level(state)
-    have = _power_of(state, sibling)
-    level = min(needed, _power_of(state, bot), _power_of(state, owner))
-    if have >= needed or level <= have:
+    if _grant_level(state, bot, sibling, owner) is None:
         return
-    if _power_of(state, bot) < needed_level(state, ("m.room.power_levels",)):
-        logger.info("Can't give %s power in %s: this bot may not change power levels there", sibling, room_id)
+    bots = [bot, *(s for s in sibling_bots(app.state.config) if _joined(state, s))]
+    leader = _grant_leader(state, bots, sibling, owner)
+    if leader != bot:
+        logger.info("Leaving giving %s power in %s to %s", sibling, room_id, leader)
+        _schedule_fallback(app, room_id, sibling, owner)
         return
-    content = dict((state.get(("m.room.power_levels", "")) or {}).get("content") or {})
-    content["users"] = {**(content.get("users") or {}), sibling: level}
-    try:
-        await app.state.homeserver.send_state_event(room_id, "m.room.power_levels", content, as_user_id=bot)
-    except HomeserverError:
-        logger.info("Could not give %s power in %s", sibling, room_id, exc_info=True)
-        return
-    logger.info("Gave sibling bot %s power level %d in Profile Room %s", sibling, level, room_id)
+    # Read again right before sending: another bridge may have just done it.
+    await _send_grant(app, room_id, sibling, owner)
 
 
 async def wait_for_sibling_grant(app: FastAPI, room_id: str, types: list[str]) -> None:
