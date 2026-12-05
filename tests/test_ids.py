@@ -423,7 +423,8 @@ def test_owner_knock_and_join(client, homeserver) -> None:
     send(client, {"type": "m.room.member", "state_key": "@q:example.org", "sender": "@q:example.org",
                   "room_id": room, "event_id": "$j", "content": {"membership": "join"}})
     welcome = homeserver.sent_to(room)[-1]["body"]
-    assert "This is the Profile Room of q@example.org" in welcome and "public on Nostr" in welcome
+    assert welcome.startswith("Welcome to Nostr!") and "This room is your Nostr profile." in welcome
+    assert "Widget" in welcome and "Bot commands" in welcome and '"[follow' in welcome and '"[help"' in welcome
 
 
 def test_help_sections(client, homeserver) -> None:

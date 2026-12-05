@@ -14,17 +14,14 @@
 
 from __future__ import annotations
 
-import html
 import logging
 
 from fastapi import Request
 
-from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.identity_events import sync_identity
 from bridge.messages import notice
 from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
-from bridge.nostr import nip19
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space, profile_room_space_order
 from bridge.tasks import run_in_background
 from bridge.shadow_ids import may_use_bridge
@@ -102,19 +99,18 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
     nostr_id = await repository.get_id_for_profile_room(room_id)
     if nostr_id is not None and nostr_id.matrix_user_id == user:
         await add_room_to_space(app, user, room_id, order=profile_room_space_order(nostr_id.id))
-        handle = domains.handle(config, nostr_id.name)
-        npub = nip19.npub_encode(nostr_id.pubkey)
-        explanation = (
-            "The room's name, topic and avatar are this ID's Nostr profile: change them here and Nostr sees the "
-            "change. Anything published from this room is public on Nostr, even though the room itself is private."
-        )
-        await notice(
-            app,
-            room_id,
-            f"This is the Profile Room of {handle} ({npub}).\n{explanation}",
-            html_message=f"<p>This is the Profile Room of <strong>{html.escape(handle)}</strong> "
-            f"(<code>{html.escape(npub)}</code>).</p><p>{html.escape(explanation)}</p>",
-        )
+        from bridge.profile_welcome import Welcome, welcome_content
+
+        space_room_id = (await repository.get_user_rooms(user)).space_room_id
+        space_link = f"https://matrix.to/#/{space_room_id}?via={config.homeserver.server_name}" if space_room_id else ""
+        content = welcome_content(Welcome(
+            place="Nostr", network="Nostr", browse="other Nostr relays", prefix=config.appservice.command_prefix,
+            follow_example="npub1… or name@example.com", import_example="<link, nevent or note>",
+            notified="new followers, replies, mentions, reactions, reposts and zaps",
+            notifications_name=config.bridge.notifications_room_name,
+            space_name=config.bridge.space_name, space_link=space_link,
+        ))
+        await notice(app, room_id, content["body"], html_message=content["formatted_body"], msgtype="m.text")
         return True
     if (await repository.get_user_rooms(user)).notifications_room_id == room_id:
         await add_room_to_space(app, user, room_id, order=NOTIFICATIONS_ROOM_SPACE_ORDER)
