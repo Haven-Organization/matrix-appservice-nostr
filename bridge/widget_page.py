@@ -905,7 +905,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // -- profiles (own, or any account) -----------------------------------------
 
   function renderProfilePostFeed(page, pubkey) {
-    const feed = el("div", { class: "feed" }, [el("div", { class: "placeholder", text: "Loading…" })]);
+    const feed = el("div", { class: "feed" }, [el("div", { class: "spinner", role: "status", "aria-label": "Loading posts" })]);
     const sentinel = el("div");
     page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
     let until = null, loading = false, done = false, failure = null, first = true;
