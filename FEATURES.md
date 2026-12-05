@@ -208,11 +208,16 @@ Outside your Profile Rooms and DM rooms, these are done as your active ID.
 
 ## Notifications
 
-Each Matrix user has one **notifications room**, a private room with the bot, filed in their Nostr space. It's kept apart from Profile Rooms, so other people in a Profile Room can't see who is interacting with its owner. With several IDs, each notification names the ID it's for.
+Each Matrix user has one **notifications room**, a private room with the bot, filed in their Nostr space. It's kept apart from Profile Rooms, so other people in a Profile Room can't see who is interacting with its owner. It is a direct message with the bot by default; `bridge.notifications_room_as_dm: false` makes new ones ordinary rooms. If the homeserver forces encryption on new DMs, the bridge makes an unencrypted room instead, since it can't send encrypted messages unless `bridge.encryption` is on. With several IDs, each notification names the ID it's for.
 
 A notification leads with an emoji for its type (👤 follow, 👍 like, 🔁 repost, ⤵️ reply, 🔔 mention, 🔁 quote, ⚡ zap; a reaction leads with the reaction itself), then a pill of who did it (custom emoji in their name as images), then what they did, with "your post" linking to the post in Matrix. Under that is a quote: their words for a reply, mention or quote; your post's for a like, reaction or repost. If the quoted post has an image or video, the notification shows it at preview size.
 
 A local user replying to or reacting to another local user's post notifies them the same way.
+
+## Encrypted rooms (bot only)
+
+- With `bridge.encryption` on (off by default, needs homeserver setup, see [INSTALL.md](INSTALL.md#bot-encryption)), the bot has its own cross-signed device: it reads commands and "confirm" replies sent to it in encrypted rooms and DMs, answers them encrypted, and encrypts what it posts into an encrypted room it serves, such as a notifications room on a homeserver that forces encryption.
+- Ghosts get no devices and nothing is bridged out of an encrypted room: posts, replies, reactions and DMs there still don't go to Nostr, and a Profile Room or DM room still can't be encrypted. An `nsec` pasted into an encrypted room the bot is in is still redacted.
 
 ## Blocking
 

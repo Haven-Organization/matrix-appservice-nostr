@@ -70,6 +70,10 @@ class BridgeSection:
     space_avatar_mxc: str | None = None
     notifications_room_name: str = "Nostr Notifications"
     notifications_room_avatar_mxc: str | None = None
+    # Create each notifications room as a direct message with the bot
+    # (true) or as an ordinary private room. Only affects rooms created
+    # after the change.
+    notifications_room_as_dm: bool = True
     # Where a ghost's real Nostr handle is recorded (MSC4503): "profile"
     # (an MSC4133 profile field; needs MSC4133 on the homeserver), "events"
     # (on every event the ghost sends), "both", or "off". Same setting as
@@ -505,6 +509,9 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
     id_max_length = int(bridge_raw.get("id_max_length", 32))
     if not 1 <= id_min_length <= id_max_length <= 64:
         raise ConfigError("bridge.id_min_length and id_max_length must satisfy 1 <= min <= max <= 64")
+    notifications_room_as_dm = bridge_raw.get("notifications_room_as_dm", True)
+    if not isinstance(notifications_room_as_dm, bool):
+        raise ConfigError(f"bridge.notifications_room_as_dm must be true or false, got {notifications_room_as_dm!r}")
     bridge_section = BridgeSection(
         domain=domain,
         listen_host=str(bridge_raw.get("listen_host", "127.0.0.1")),
@@ -518,6 +525,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         space_avatar_mxc=bridge_raw.get("space_avatar_mxc") or None,
         notifications_room_name=str(bridge_raw.get("notifications_room_name") or "Nostr Notifications"),
         notifications_room_avatar_mxc=bridge_raw.get("notifications_room_avatar_mxc") or None,
+        notifications_room_as_dm=notifications_room_as_dm,
         local_profile_room_join_rule=local_profile_room_join_rule,
         msc4503_external_handle=msc4503_external_handle,
         msc4027_custom_reactions=bool(bridge_raw.get("msc4027_custom_reactions", False)),

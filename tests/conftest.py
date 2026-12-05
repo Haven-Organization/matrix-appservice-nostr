@@ -70,6 +70,10 @@ class FakeHomeserver(HomeserverClient):
         # Overrides for get_room_state: (room, type) -> content.
         self.room_state: dict[tuple[str, str], dict[str, Any]] = {}
         self.aliases: dict[str, str] = {}
+        # Like a homeserver that forces encryption on new direct messages.
+        self.encrypt_direct_rooms = False
+        self.left: list[tuple[str, str]] = []
+        self.forgotten: list[tuple[str, str]] = []
 
     def _room(self, room_id: str) -> dict[str, Any]:
         return self.rooms.setdefault(room_id, {"state": {}, "events": {}, "members": set()})
@@ -96,7 +100,7 @@ class FakeHomeserver(HomeserverClient):
         self.created.append({"room_id": room_id, "name": name, "invite": invite, "room_type": room_type,
                              "power_level_users": power_level_users, "power_level_events": power_level_events,
                              "join_rule": join_rule, "join_rule_allow": join_rule_allow, "is_direct": is_direct, "initial_state": initial_state,
-                             "avatar_mxc": avatar_mxc})
+                             "avatar_mxc": avatar_mxc, "preset": preset})
         room = self._room(room_id)
         room["members"].add(as_user_id)
         self._store(room_id, "m.room.create", {"type": room_type} if room_type else {}, as_user_id, "")
@@ -108,6 +112,8 @@ class FakeHomeserver(HomeserverClient):
             self._store(room_id, state["type"], state["content"], as_user_id, state.get("state_key", ""))
         if avatar_mxc:
             self._store(room_id, "m.room.avatar", {"url": avatar_mxc}, as_user_id, "")
+        if is_direct and self.encrypt_direct_rooms:
+            self._store(room_id, "m.room.encryption", {"algorithm": "m.megolm.v1.aes-sha2"}, as_user_id, "")
         if name:
             self._store(room_id, "m.room.name", {"name": name}, as_user_id, "")
         if topic:
@@ -237,6 +243,10 @@ class FakeHomeserver(HomeserverClient):
 
     async def leave_room(self, room_id, *, as_user_id):
         self._room(room_id)["members"].discard(as_user_id)
+        self.left.append((room_id, as_user_id))
+
+    async def forget_room(self, room_id, *, as_user_id):
+        self.forgotten.append((room_id, as_user_id))
 
     async def kick_user(self, room_id, user_id, *, as_user_id, reason=None):
         self._room(room_id)["members"].discard(user_id)

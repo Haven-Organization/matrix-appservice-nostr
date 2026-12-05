@@ -306,6 +306,11 @@ class HomeserverClient:
         await self._request("POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/leave", as_user_id=as_user_id,
                             room_id=room_id)
 
+    async def forget_room(self, room_id: str, *, as_user_id: str) -> None:
+        """Forget a room already left, so it drops out of the room list."""
+        await self._request("POST", f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/forget", as_user_id=as_user_id,
+                            room_id=room_id)
+
     async def kick_user(self, room_id: str, user_id: str, *, as_user_id: str, reason: str | None = None) -> None:
         body: dict[str, Any] = {"user_id": user_id}
         if reason:

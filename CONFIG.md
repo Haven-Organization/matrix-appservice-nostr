@@ -20,6 +20,7 @@ Every setting in `config.yaml`. `config.example.yaml` has the ones needed to sta
 | `space_avatar_mxc` | the bot's avatar | Avatar (`mxc://`) of that space. |
 | `notifications_room_name` | `Nostr Notifications` | Name of each user's notifications room. |
 | `notifications_room_avatar_mxc` | the bot's avatar | Its avatar. |
+| `notifications_room_as_dm` | `true` | Create each notifications room as a direct message with the bot (a DM invite, so clients file it under people); off, as an ordinary private room. Affects rooms made afterwards; existing ones stay as they are until replaced. If the homeserver forces encryption on new DMs, a notifications DM that comes out encrypted is left at once and an ordinary unencrypted room made instead, since the bridge can't send encrypted messages unless `bridge.encryption` is on. |
 | `ghost_room_join_rule` | `knock` | Join rule of Remote User Rooms (one per followed account): `knock` (a local user's knock is let straight in), `invite` or `public`. |
 | `world_readable_remote_rooms` | `false` | Make Remote User Rooms readable without joining (`history_visibility: world_readable`). |
 | `accept_federated_knocks` | `false` | Also let in knocks on Remote User Rooms from users of other homeservers. |
@@ -53,6 +54,29 @@ Every setting in `config.yaml`. `config.example.yaml` has the ones needed to sta
 | `id_allowed_users` | `[]` | Who may have Nostr IDs: MXID globs (`@*:example.org`). Empty means every local user. |
 | `renamed_id_grace_days` | `30` | After a rename, how long the old handle keeps resolving to the ID. |
 | `rename_cooldown_days` | `7` | Minimum time between two renames of the same ID. |
+| `encryption` | off | The bot's end-to-end encryption, see [below](#bridge-encryption). |
+
+<a id="bridge-encryption"></a>
+
+### `bridge.encryption`
+
+Lets the bot read commands sent to it in encrypted rooms and DMs and answer them encrypted, and post into encrypted rooms it serves, such as a notifications room on a homeserver that forces encryption. Only the bot gets a device: ghosts don't, and nothing is ever bridged out of an encrypted room (a decrypted message only counts as a command or a "confirm" reply, and a pasted `nsec` is still redacted).
+
+```yaml
+bridge:
+  encryption:
+    enabled: true
+    pickle_key: "<a long random string>"
+    device_display_name: "Nostr bridge"
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turns it on. Needs the Postgres storage backend (with SQLite the bridge refuses to start) and the homeserver setup in [INSTALL.md](INSTALL.md#bot-encryption). |
+| `pickle_key` | required when enabled | Encrypts the bot's keys in the database and derives its cross-signing keys, so never change it once set. `config.yaml` only, never shown. |
+| `device_display_name` | the bot's display name | The name of the bot's device as other users see it. |
+
+The bot's keys live in the bridge's own Postgres database, in tables named `crypto_*` and `mx_*` (and an enum type `membership`). Additional domains' own bots don't get a device, so they still can't use encrypted rooms. If encryption can't start (for example the homeserver lacks the setup), the bridge logs an error and runs without it.
 
 ## `homeserver`
 
