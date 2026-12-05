@@ -13,7 +13,9 @@ from __future__ import annotations
 import logging
 import re
 
+import httpx
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import StreamingResponse
 
 from bridge.homeserver_client import HomeserverError
 
@@ -46,15 +48,28 @@ async def _serve(request: Request, blob_name: str, *, head: bool) -> Response:
     if head:
         return Response(status_code=200, headers=headers, media_type=blob.mime_type)
     try:
-        download = await request.app.state.homeserver.download_media(blob.mxc)
-    except HomeserverError:
+        upstream = await request.app.state.homeserver.open_media(blob.mxc, range_header=request.headers.get("range"))
+    except (HomeserverError, httpx.HTTPError):
         logger.warning("Could not fetch %s for %s", blob.mxc, blob.sha256, exc_info=True)
         return Response(status_code=502, content="Upstream error", media_type="text/plain")
-    if download is None:
+    if upstream is None:
         return _not_found()
-    headers["Content-Length"] = str(len(download.content))
-    return Response(content=download.content, headers=headers, media_type=blob.mime_type)
+    # Passed on as it arrives, never held whole: a video played with seeking
+    # is many overlapping requests, each of which would otherwise hold a copy.
+    status = 206 if upstream.status == 206 else 200
+    headers.pop("Content-Length")
+    for name in ("content-length", "content-range", "accept-ranges", "content-encoding"):
+        if name in upstream.headers and (status == 206 or name != "content-range"):
+            headers[name.title()] = upstream.headers[name]
 
+    async def body():
+        try:
+            async for chunk in upstream.chunks():
+                yield chunk
+        finally:
+            await upstream.aclose()
+
+    return StreamingResponse(body(), status_code=status, headers=headers, media_type=blob.mime_type)
 
 def _base_for(config, host: str) -> str:
     """The media address a request came in on: an additional domain's

@@ -143,6 +143,23 @@ def test_upload_by_local_id(client, homeserver) -> None:
     assert len(homeserver.media) == stored
 
 
+def test_blobs_are_streamed_with_ranges(client, homeserver) -> None:
+    q = create_id(client)
+    data = b"0123456789abcdefghij"
+    sha = hashlib.sha256(data).hexdigest()
+    auth = nostr_auth(id_secret(client, q), 24242, [["t", "upload"], ["x", sha], ["expiration", str(int(time.time()) + 300)]])
+    assert client.put("/upload", content=data, headers={"Authorization": auth, "Content-Type": "video/mp4"}).status_code == 200
+    whole = client.get(f"/{sha}.mp4")
+    assert whole.status_code == 200 and whole.content == data
+    assert whole.headers["content-length"] == str(len(data)) and "content-range" not in whole.headers
+    part = client.get(f"/{sha}.mp4", headers={"Range": "bytes=5-9"})
+    assert part.status_code == 206 and part.content == b"56789"
+    assert part.headers["content-range"] == "bytes 5-9/20" and part.headers["accept-ranges"] == "bytes"
+    assert client.head(f"/{sha}.mp4").headers["content-length"] == str(len(data))
+    # Every upstream stream opened was closed again.
+    assert homeserver.opened_media == homeserver.closed_media == 2
+
+
 def test_upload_refusals(client) -> None:
     q = create_id(client)
     secret = id_secret(client, q)

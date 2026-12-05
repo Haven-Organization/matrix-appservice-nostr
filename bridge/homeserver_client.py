@@ -40,6 +40,16 @@ class MediaDownload:
     content_disposition: str | None = None
 
 
+@dataclass(frozen=True)
+class MediaStream:
+    """A media item whose body hasn't been read: ``chunks`` yields it, and
+    ``aclose`` must be awaited once done with it (read or not)."""
+    status: int
+    headers: dict[str, str]
+    chunks: Callable[[], Any]
+    aclose: Callable[[], Awaitable[None]]
+
+
 def _error_from(response: httpx.Response) -> HomeserverError:
     try:
         body = response.json()
@@ -459,6 +469,37 @@ class HomeserverClient:
             content=response.content,
             content_type=response.headers.get("content-type", "application/octet-stream"),
             content_disposition=response.headers.get("content-disposition"),
+        )
+
+    async def open_media(self, mxc: str, *, range_header: str | None = None) -> MediaStream | None:
+        """Like ``download_media``, but streamed: the body is passed on in
+        chunks instead of held in memory whole. ``range_header`` is sent on
+        as ``Range``; a homeserver that supports it answers 206."""
+        server_name, _, media_id = mxc.removeprefix("mxc://").partition("/")
+        if not mxc.startswith("mxc://") or not server_name or not media_id or "/" in media_id:
+            return None
+        headers = {"Authorization": f"Bearer {self._as_token}"}
+        if range_header:
+            headers["Range"] = range_header
+        request = self._client.build_request(
+            "GET", f"/_matrix/client/v1/media/download/{quote(server_name, safe=':')}/{quote(media_id, safe='')}",
+            headers=headers,
+        )
+        response = await self._client.send(request, stream=True)
+        if response.status_code == 404:
+            await response.aclose()
+            return None
+        if response.status_code >= 400:
+            try:
+                await response.aread()
+            finally:
+                await response.aclose()
+            raise _error_from(response)
+        return MediaStream(
+            status=response.status_code,
+            headers={k.lower(): v for k, v in response.headers.items()},
+            chunks=response.aiter_raw,
+            aclose=response.aclose,
         )
 
     # -- widgets -------------------------------------------------------------

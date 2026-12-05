@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from bridge.config import BridgeConfig, parse_config
-from bridge.homeserver_client import HomeserverClient, HomeserverError, MediaDownload
+from bridge.homeserver_client import HomeserverClient, HomeserverError, MediaDownload, MediaStream
 from bridge.nostr.event import Event
 from bridge.nostr.relay_pool import PublishResult
 from bridge.server import create_app
@@ -187,6 +187,28 @@ class FakeHomeserver(HomeserverClient):
             return None
         data, content_type = self.media[mxc]
         return MediaDownload(content=data, content_type=content_type)
+
+    async def open_media(self, mxc, *, range_header=None):
+        if mxc not in self.media:
+            return None
+        data, content_type = self.media[mxc]
+        status, headers = 200, {"content-type": content_type, "content-length": str(len(data)), "accept-ranges": "bytes"}
+        if range_header and range_header.startswith("bytes="):
+            start, _, end = range_header[6:].partition("-")
+            first, last = int(start or 0), min(int(end) if end else len(data) - 1, len(data) - 1)
+            headers["content-range"] = f"bytes {first}-{last}/{len(data)}"
+            data, status = data[first:last + 1], 206
+            headers["content-length"] = str(len(data))
+        self.opened_media = getattr(self, "opened_media", 0) + 1
+
+        async def chunks():
+            for i in range(0, len(data), 4):
+                yield data[i:i + 4]
+
+        async def aclose():
+            self.closed_media = getattr(self, "closed_media", 0) + 1
+
+        return MediaStream(status=status, headers=headers, chunks=chunks, aclose=aclose)
 
     async def register_appservice_user(self, localpart, *, registration_of=None):
         user = f"@{localpart}:example.org"
