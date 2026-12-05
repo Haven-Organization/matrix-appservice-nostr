@@ -1048,11 +1048,40 @@ PAGE = Page(build_page(r"""<!doctype html>
     }, p)));
   }
 
+  function openCustomProfile() {
+    const body = modalBody("Choose another name");
+    const error = errorBox();
+    const input = el("input", { type: "text", placeholder: "name" });
+    const create = primaryButton("Create Profile", (e) => {
+      if (!input.value.trim()) { error.show("Choose a name first."); return; }
+      error.hide();
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      const before = (ctx.ids || []).length;
+      api("/widget/api/create", { method: "POST", body: { name: input.value.trim() } })
+        .then(() => loadContext())
+        .then(() => {
+          if ((ctx.ids || []).length > before) { toast("Profile created.", true); closeModal(); }
+          else error.show("It wasn't created: the bot says why in the room.");
+        })
+        .catch((err) => error.show(err.message))
+        .finally(() => { btn.disabled = false; });
+    });
+    body.appendChild(el("div", { class: "sub", text: "Lowercase letters, digits, dashes, underscores and dots. Your handle will be name@" + ctx.domain + "." }));
+    body.appendChild(el("div", { class: "row" }, [input]));
+    body.appendChild(error);
+    body.appendChild(modalActions([plainButton("Cancel", closeModal), create]));
+    openModal(body);
+    setTimeout(() => input.focus(), 0);
+  }
+
+  // A bridge new enough for it (ctx.profile.create_v2): name, room, sync and
+  // looks in one dialog.
   function renderOwnProfileTab(app) {
     if (!ctx.can_import && !(ctx.ids || []).some((i) => i.profile_room)) {
       renderNoProfile(app, {
         onDefault: (e) => doAction("/widget/api/create", { name: "" }, e.currentTarget),
-        onCustom: openCreateIdentity,
+        onCustom: openCustomProfile,
       });
       if (ctx.profile.access === "eligible") renderKeysCards(app);
       return;
