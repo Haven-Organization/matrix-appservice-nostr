@@ -632,7 +632,12 @@ async def _receive_content(app: FastAPI, group: Group, raw: dict[str, Any]) -> b
                 if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "e":
                     target = await _lookup(app, tag[1])
                     if target is not None and target[2] == author:
-                        await homeserver.redact_event(target[0], target[1], as_user_id=sender, reason="Deleted on Nostr")
+                        try:
+                            await homeserver.redact_event(target[0], target[1], as_user_id=sender, reason="Deleted on Nostr")
+                        except HomeserverError:
+                            # The bot can redact anyone's events in the rooms it creates.
+                            await homeserver.redact_event(target[0], target[1], as_user_id=bot_mxid(app.state.config),
+                                                          reason="Deleted on Nostr")
             await repository.set_state(_MSG.format(raw["id"]), json.dumps([room, "", author]))
             return True
         else:
