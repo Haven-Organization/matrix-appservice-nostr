@@ -1053,3 +1053,17 @@ def test_a_client_leaving_while_it_is_sent_to_is_not_an_error(client, caplog) ->
     client.portal.call(scenario)
     assert "Relay connection failed" not in caplog.text
 
+
+
+def test_unknown_mentions_link_with_their_name(client, relay_pool) -> None:
+    from bridge.render import render
+
+    named, nameless, known = Stranger(), Stranger(), Stranger()
+    relay_pool.network.append(named.event(0, json.dumps({"name": "  HODL\n"}), created_at=1000))
+    q = create_id(client)
+    text = (f"hi nostr:{nip19.npub_encode(named.pubkey)} and nostr:{nip19.npub_encode(nameless.pubkey)}"
+            f" and nostr:{nip19.npub_encode(q.pubkey)}")
+    rendered = run(client, render, client.app, known.event(1, text))
+    nameless_npub = nip19.npub_encode(nameless.pubkey)
+    assert rendered.body == f"hi @HODL and {nameless_npub[:12]}… and q@example.org"
+    assert f'{nip19.npub_encode(named.pubkey)}">@HODL</a>' in rendered.html

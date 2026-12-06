@@ -309,6 +309,7 @@ async def render(app: FastAPI, raw: dict[str, Any], *, skip_urls: set[str] | fro
         + [(m.start(), m.end(), "nostr", m.group(1)) for m in _NOSTR_RE.finditer(content)]
         + [(m.start(), m.end(), "emoji", m.group(1)) for m in _SHORTCODE_RE.finditer(content) if m.group(1) in emoji]
     )
+    names = await _mention_names(app, [value for _, _, kind, value in tokens if kind == "nostr"])
     for start, end, kind, value in tokens:
         if start < position:
             continue
@@ -335,7 +336,7 @@ async def render(app: FastAPI, raw: dict[str, Any], *, skip_urls: set[str] | fro
                 # Only a person's "@" belongs to the pill; keep any other.
                 plain.append("@")
                 rich.append("@")
-            label, link = await _nostr_reference(app, value, viewer)
+            label, link = await _nostr_reference(app, value, viewer, names)
             plain.append(label)
             rich.append(link)
         position = end
@@ -358,8 +359,50 @@ async def render(app: FastAPI, raw: dict[str, Any], *, skip_urls: set[str] | fro
     return Rendered(body, formatted, attachments_of(raw))
 
 
-async def _nostr_reference(app: FastAPI, bech: str, viewer: str) -> tuple[str, str]:
-    """(plain label, HTML) for a nostr: reference."""
+async def _mention_names(app: FastAPI, references: list[str]) -> dict[str, str]:
+    """The kind 0 names of the people ``references`` (nostr: references in a
+    post) mention whom the bridge has no Matrix user for, so a link to
+    their profile can read "@name". Looked up together, through the
+    browsing cache; anyone without a name is left out."""
+    from bridge.widget_browse import profiles
+
+    repository = app.state.repository
+    pubkeys: list[str] = []
+    relays: list[str] = []
+    for bech in references:
+        try:
+            decoded = nip19.decode(bech)
+        except nip19.Nip19Error:
+            continue
+        if isinstance(decoded, nip19.Profile):
+            pubkey = decoded.pubkey
+            relays.extend(decoded.relays)
+        elif bech.startswith("npub") and isinstance(decoded, str):
+            pubkey = decoded
+        else:
+            continue
+        if pubkey in pubkeys or await repository.get_id_by_pubkey(pubkey) or await repository.get_remote_account(pubkey):
+            continue
+        pubkeys.append(pubkey)
+    if not pubkeys:
+        return {}
+    try:
+        found = await profiles(app, pubkeys, relays)
+    except Exception:
+        logger.info("Could not look up mentioned profiles", exc_info=True)
+        return {}
+    names = {}
+    for pubkey, fields in found.items():
+        name = " ".join(str(fields.get("name") or "").split())[:64]
+        if name:
+            names[pubkey] = name
+    return names
+
+
+async def _nostr_reference(app: FastAPI, bech: str, viewer: str,
+                           names: dict[str, str] | None = None) -> tuple[str, str]:
+    """(plain label, HTML) for a nostr: reference. ``names``: the kind 0
+    names of mentioned people the bridge has no Matrix user for."""
     try:
         decoded = nip19.decode(bech)
     except nip19.Nip19Error:
@@ -371,7 +414,8 @@ async def _nostr_reference(app: FastAPI, bech: str, viewer: str) -> tuple[str, s
             mxid, label = pill
             return label, f'<a href="https://matrix.to/#/{html.escape(mxid)}">{html.escape(label)}</a>'
         npub = nip19.npub_encode(pubkey)
-        short = f"{npub[:12]}…"
+        name = (names or {}).get(pubkey)
+        short = f"@{name}" if name else f"{npub[:12]}…"
         return short, f'<a href="{html.escape(viewer + npub, quote=True)}">{html.escape(short)}</a>'
     event_id = decoded.id if isinstance(decoded, nip19.EventPointer) else decoded if bech.startswith("note") else None
     if isinstance(event_id, str):
