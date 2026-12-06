@@ -161,6 +161,7 @@ def test_the_bridge_serves_its_current_page_as_a_bundled_copy_runs_it(client, tm
     assert answer.status_code == 200 and answer.headers["cache-control"] == "no-cache"
     manifest = answer.json()
     assert manifest["loader_min"] == LOADER_MIN and (manifest["api"], manifest["api_min"]) == (API_VERSION, API_MIN)
+    assert manifest["bridge"] == "nostr"
     assert re.fullmatch(r"/widget/bundle/[0-9a-f]{16}\.js", manifest["js"])
     assert re.fullmatch(r"/widget/bundle/[0-9a-f]{16}\.css", manifest["css"])
     script, styles = client.get(manifest["js"]), client.get(manifest["css"])

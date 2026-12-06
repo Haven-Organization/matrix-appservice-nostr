@@ -901,7 +901,7 @@ async def widget_font(name: str) -> FileResponse:
 
 
 # What a bundled copy's loader gets the current page from (config.json "live").
-add_bundle_routes(router, _PAGE)
+add_bundle_routes(router, _PAGE, "nostr")
 
 
 from bridge.widget_api import router as _more  # noqa: E402  (the rest of the widget's API)

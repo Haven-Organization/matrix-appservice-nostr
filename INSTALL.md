@@ -14,6 +14,7 @@ Setting the bridge up, natively or in Docker. For what the bridge does, see [REA
   - [Bot encryption](#bot-encryption)
 - [5. Run the bridge](#5-run-the-bridge)
 - [6. Verify](#6-verify)
+- [Letting apps find the bridge](#letting-apps-find-the-bridge)
 - [Things to know before going live](#things-to-know-before-going-live)
 
 ## Requirements
@@ -186,6 +187,23 @@ On startup the bridge waits for the homeserver, registers its bot user, and crea
 - `curl -H 'Accept: application/nostr+json' https://nostr.example.org/` returns the relay's NIP-11 document.
 - `curl 'https://<domain>/.well-known/nostr.json?name=_'` returns `{"names": {"_": "<hex key>"}, "relays": {...}}`, with `access-control-allow-origin: *` among the headers.
 - Start a direct chat with the bot (`@nostrbot:<server_name>`) and say `[status`. It shows whether the handle check passes. Bridge admins also see the outgoing relay connections.
+
+## Letting apps find the bridge
+
+An app that ships this bridge's widget (see `python -m bridge.widget_export`) lets someone without a bridge sign in to one: their own homeserver's, one the app suggests, or any address they type. To be found by your server's address alone, list the bridge in your homeserver's `/.well-known/matrix/client`, which homeservers already serve to apps with CORS open, under `software.haven.bridges`, keyed `nostr`. One address then finds all three of these bridges:
+
+```json
+{
+  "m.homeserver": {"base_url": "https://matrix.example.org"},
+  "software.haven.bridges": {
+    "activitypub": "https://bridge.example.org",
+    "atproto": "https://pds.example.org",
+    "nostr": "https://nostr.example.org"
+  }
+}
+```
+
+Each value is the address the bridge serves `/widget` at: its main one, or in an additional domain's own well-known that domain's `public_base_url`. Typing the bridge's own address also works: the widget checks that `/widget/bundle/manifest.json` there names a Nostr bridge (`"bridge": "nostr"`).
 
 ## Things to know before going live
 
