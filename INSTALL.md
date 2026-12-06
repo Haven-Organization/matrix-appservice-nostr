@@ -190,7 +190,7 @@ On startup the bridge waits for the homeserver, registers its bot user, and crea
 
 ## Letting apps find the bridge
 
-An app that ships this bridge's widget (see `python -m bridge.widget_export`) lets someone without a bridge sign in to one: their own homeserver's, one the app suggests, or any address they type. To be found by your server's address alone, list the bridge in your homeserver's `/.well-known/matrix/client`, which homeservers already serve to apps with CORS open, under `software.haven.bridges`, keyed `nostr`. One address then finds all three of these bridges:
+An app that ships this bridge's widget (see `python -m bridge.widget_export`) lets someone without a bridge sign in to one: their own homeserver's, or any address they type. To be found that way, list the bridge in your homeserver's `/.well-known/matrix/client`, which homeservers already serve to apps with CORS open, under `software.haven.bridges`, keyed `nostr`. Your homeserver's users then find it by choosing "Your homeserver", and anyone else by typing your server's address, which finds all three of these bridges:
 
 ```json
 {
