@@ -286,7 +286,7 @@ async def post_repost_card(app: FastAPI, actor: NostrId, target: EventRow, *, ro
     reposter_name, reposter_html = await display(actor.matrix_user_id)
     quoted_plain, quoted_html = quote_block(preview_text)
     formatted = (f"<p>🔁 {reposter_html} reposted {author_html}'s "
-                 f'<a href="{html.escape(link, quote=True)}">post</a></p>{quoted_html}')
+                 f'<a href="{html.escape(link, quote=True)}">post</a>:</p>{quoted_html}')
     # Named explicitly (unlike every OTHER repost card in this bridge
     # family): this one is sent as the bot, not the reposter's own ghost,
     # so the Matrix sender alone never reveals who actually reposted --

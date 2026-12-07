@@ -1155,8 +1155,8 @@ async def _quote_footer(app: FastAPI, raw: dict[str, Any]) -> tuple[str, str, di
         link = event_url(app, quoted_raw) if quoted_raw else _viewer_link(app, quoted_id)
         preview = ((quoted_raw or {}).get("content") or "")[:200]
     quoted_plain, quoted_html = quote_block(preview)
-    plain = f"🔁 reposted {author}'s post\n{quoted_plain}".strip()
-    rich = f'🔁 reposted {author_html}\'s <a href="{html.escape(link, quote=True)}">post</a>{quoted_html}'
+    plain = f"🔁 reposted {author}'s post:\n{quoted_plain}".strip()
+    rich = f'🔁 reposted {author_html}\'s <a href="{html.escape(link, quote=True)}">post</a>:{quoted_html}'
     return plain, rich, relation
 
 

@@ -766,7 +766,7 @@ def test_repost_card_matches_the_sibling_bridges(client, homeserver, relay_pool)
     assert content["msgtype"] == "m.text" and content["body"] == link
     assert content["formatted_body"] == (
         f'<p>🔁 <a href="https://matrix.to/#/@q:example.org">Q Person</a> reposted '
-        f'<a href="https://matrix.to/#/{remote.ghost_user_id}">Alice</a>\'s <a href="{link}">post</a></p>'
+        f'<a href="https://matrix.to/#/{remote.ghost_user_id}">Alice</a>\'s <a href="{link}">post</a>:</p>'
         "<blockquote>alice says hi</blockquote>")
     assert content["external_url"].startswith("https://ditto.pub/nevent1")
     assert content["com.beeper.per_message_profile"] == {"id": "@q:example.org", "displayname": "Q Person"}
