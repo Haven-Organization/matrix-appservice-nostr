@@ -299,7 +299,8 @@ async def session(request: Request) -> JSONResponse:
     foreign = not is_local_server(config, server)
     outsider = False
     if not foreign:
-        user = await request.app.state.homeserver.verify_openid_token(token)
+        host = None if server.lower() == config.homeserver.server_name.lower() else server.lower()
+        user = await request.app.state.homeserver.verify_openid_token(token, host=host)
         if user is None or ":" not in user or not is_local_server(config, user.split(":", 1)[1]):
             raise HTTPException(403, "Could not verify who you are with the homeserver.")
     elif config.bridge.widget_other_homeservers:

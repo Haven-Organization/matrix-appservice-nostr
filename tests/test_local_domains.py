@@ -107,6 +107,8 @@ def test_widget_session_of_a_same_homeserver_user(client, homeserver) -> None:
     assert session.status_code == 200
     body = session.json()
     assert body["matrix_user_id"] == Q_COM and body["outsider"] is False
+    # The homeserver is asked under the name the token was issued for.
+    assert homeserver.openid_hosts == ["example.com"]
     headers = {"Authorization": f"Bearer {body['session_id']}"}
     context = client.get("/widget/api/context", headers=headers).json()
     assert context["domain"] == "example.com" and context["profile"]["access"] == "eligible"

@@ -67,6 +67,7 @@ class FakeHomeserver(HomeserverClient):
         self.redactions: list[tuple[str, str, str]] = []
         self.kicked: list[tuple[str, str]] = []
         self.openid_tokens: dict[str, str] = {}
+        self.openid_hosts: list[str | None] = []
         # Overrides for get_room_state: (room, type) -> content.
         self.room_state: dict[tuple[str, str], dict[str, Any]] = {}
         self.aliases: dict[str, str] = {}
@@ -252,7 +253,8 @@ class FakeHomeserver(HomeserverClient):
         self._room(room_id)["members"].discard(user_id)
         self.kicked.append((room_id, user_id))
 
-    async def verify_openid_token(self, access_token):
+    async def verify_openid_token(self, access_token, *, host=None):
+        self.openid_hosts.append(host)
         return self.openid_tokens.get(access_token)
 
     def messages(self, room_id: str, event_type: str = "m.room.message") -> list[dict]:

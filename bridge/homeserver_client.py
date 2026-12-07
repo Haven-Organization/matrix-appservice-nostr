@@ -542,13 +542,19 @@ class HomeserverClient:
 
     # -- widgets -------------------------------------------------------------
 
-    async def verify_openid_token(self, access_token: str) -> str | None:
+    async def verify_openid_token(self, access_token: str, *, host: str | None = None) -> str | None:
         """The ``@user:server`` a Matrix OpenID token (what a widget gets
         from its client) belongs to, or ``None`` if it isn't valid. Uses the
-        spec's federation ``openid/userinfo`` endpoint on this homeserver."""
+        spec's federation ``openid/userinfo`` endpoint on this homeserver.
+
+        ``host``: the server name the token was issued for, when it is
+        another name of this homeserver than the one ``base_url`` answers
+        as. A homeserver serving several names (Synaxis does) only knows a
+        token when asked under the name it was issued for."""
         try:
             response = await self._client.get(
-                "/_matrix/federation/v1/openid/userinfo", params={"access_token": access_token}
+                "/_matrix/federation/v1/openid/userinfo", params={"access_token": access_token},
+                headers={"Host": host} if host else None,
             )
         except httpx.HTTPError:
             return None
