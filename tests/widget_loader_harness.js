@@ -30,7 +30,8 @@ function setTimeoutFake(fn, ms) {
 function clearTimeoutFake(id) { timers = timers.filter((t) => t.id !== id); }
 const later = (fn) => setImmediate(fn);
 
-const storage = new Map(scenario.flagged ? [["widget-bundled-only https://bridge.example.org", "1"]] : []);
+const storage = new Map((scenario.flagged ? [["widget-bundled-only https://bridge.example.org", "1"]] : [])
+  .concat(Object.entries(scenario.storage || {})));
 const sessionStorage = {
   getItem(key) { if (scenario.noStorage) throw new Error("denied"); return storage.has(key) ? storage.get(key) : null; },
   setItem(key, value) { if (scenario.noStorage) throw new Error("denied"); storage.set(key, String(value)); },

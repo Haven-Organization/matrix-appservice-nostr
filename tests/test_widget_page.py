@@ -380,3 +380,12 @@ def test_the_loader_reloads_once_when_the_bridges_page_never_starts(run_loader) 
     assert broken["reloaded"] and broken["reloadedAt"] == 0 and broken["storage"] == flag
     again = run_loader(user="@a:example.org", config=_LIVE, manifest=_MANIFEST, flagged=True)
     assert again["bundled"] and not again["reloaded"] and again["fetches"] == ["config.json"]
+
+
+def test_the_loader_uses_the_bundled_page_when_the_user_went_on_without_the_bridge(run_loader) -> None:
+    chosen = {"widget-without-bridge @a:example.org": "1"}
+    result = run_loader(user="@a:example.org", config=_LIVE, manifest=_MANIFEST, storage=chosen)
+    assert result["bundled"] and not result["reloaded"] and result["fetches"] == ["config.json"]
+    # Only for the user who chose it.
+    other = run_loader(user="@b:example.org", config=_LIVE, manifest=_MANIFEST, storage=chosen)
+    assert other["live"]
