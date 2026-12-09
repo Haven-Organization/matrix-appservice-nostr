@@ -110,7 +110,7 @@ The registration's `url` is where the homeserver pushes events: `http://<listen_
 
 ### An additional domain's own bot
 
-A homeserver that serves more than one server name can give an additional domain (`bridge.additional_domains`) a bot of its own, `@nostrbot:example.com` next to `@nostrbot:example.org`. Its users then get their notifications room from it, and it greets and answers them in the chats they start with it. Profile Rooms, ghosts and spaces stay with the bridge's bot.
+A homeserver that serves more than one server name can give an additional domain (`bridge.additional_domains`) a bot of its own, `@nostrbot:example.com` next to `@nostrbot:example.org`. Its users then get their notifications room from it, and it greets and answers them in the chats they start with it. So do users of other homeservers whose grant puts their IDs on that domain (`[allow ... domain example.com`; greeted only at full tier). Profile Rooms, ghosts and spaces stay with the bridge's bot.
 
 It takes a second registration, for that bot alone. Make up two new random tokens, put them in the domain's entry as `as_token` and `hs_token`, and register a file like this one next to the first (same `url`, the bridge's own `sender_localpart`):
 

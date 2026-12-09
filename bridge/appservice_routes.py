@@ -48,8 +48,8 @@ from bridge.git_rooms import maybe_open_issue
 from bridge.concord_owner import maybe_invite_ghost, maybe_sync_topic
 from bridge.games_room import maybe_handle_card_reaction
 from bridge.groups import maybe_publish as maybe_publish_group
-from bridge import domain_bots
-from bridge.users import bot_mxid, is_bot, is_local_user, is_other_bot
+from bridge import domain_bots, shadow_ids
+from bridge.users import bot_mxid, is_bot, is_bridge_user, is_local_user, is_other_bot
 from bridge.homeserver_client import HomeserverError
 
 logger = logging.getLogger(__name__)
@@ -91,6 +91,26 @@ async def _primary_bot_in(request: Request, room_id: str, as_user_id: str) -> bo
     return bot_mxid(request.app.state.config) in members
 
 
+async def _greets(request: Request, inviter: str, domain_bot: str | None) -> bool:
+    """Whether the bot (``domain_bot``: that domain's own bot) welcomes
+    ``inviter`` to a new direct chat, as one of the users it looks after.
+    A local user is the primary bot's, and a domain bot's when they're on
+    its server name. A user of another homeserver needs a grant of their
+    own at full tier (the welcome is about making a profile, which shadow
+    tier can't), and for a domain bot their IDs must go on its domain."""
+    app = request.app
+    config = app.state.config
+    if shadow_ids.is_third_party(config, inviter):
+        if not inviter.startswith("@") or is_bridge_user(config, inviter) or not config.bridge.third_party_access:
+            return False
+        if await shadow_ids.resolve_third_party_tier(app, inviter) != "full":
+            return False
+        return domain_bot is None or await domain_bots.bot_for_granted_user(app, inviter) == domain_bot
+    if domain_bot is None:
+        return is_local_user(config, inviter)
+    return domain_bots.bot_for_user(config, inviter) == domain_bot
+
+
 async def maybe_accept_invite(request: Request, event: dict) -> bool:
     """An invite to the bot (or a domain's own bot): join, so the homeserver
     sends us the room's events. Returns True if this was one.
@@ -120,9 +140,7 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
         if await _primary_bot_in(request, room_id, invited):
             return True  # the bot answers there
         await domain_bots.record_room(request.app, room_id, invited)
-        ours = inviter.partition(":")[2].lower() == domain.matrix_server_name
-    else:
-        ours = is_local_user(config, inviter)
+    ours = await _greets(request, inviter, invited if domain is not None else None)
     # With the bot's encryption on (bridge.e2ee), an encrypted room works
     # for the primary bot; a domain's own bot has no device.
     bot_encrypts = domain is None and getattr(request.app.state, "e2ee", None) is not None

@@ -89,7 +89,8 @@ async def _create_notifications_room(app: FastAPI, matrix_user_id: str) -> str:
     config = app.state.config
     from bridge import domain_bots
 
-    domain_bot = domain_bots.bot_for_user(config, matrix_user_id)
+    # A domain's own users' and those granted access on it (bridge.domain_bots).
+    domain_bot = await domain_bots.bot_for_granted_user(app, matrix_user_id)
     creator = domain_bot or bot_mxid(config)
 
     async def _create(as_dm: bool) -> str:

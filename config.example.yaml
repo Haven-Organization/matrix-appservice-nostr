@@ -21,7 +21,7 @@ bridge:
   #     matrix_server_name: example.com
   #     # Optional: the tokens of a second registration for this domain's own
   #     # bot (@<bot_localpart>:<matrix_server_name>), which then greets and
-  #     # answers its users. See INSTALL.md.
+  #     # answers its users, granted ones of other homeservers included. See INSTALL.md.
   #     as_token: <a long random string>
   #     hs_token: <another long random string>
   #     # Whether matrix_server_name is another name of this same homeserver,

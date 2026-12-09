@@ -281,3 +281,140 @@ def test_notifications_room_of_anyone_else_is_the_bots(client, homeserver):
     assert homeserver._room(room)["state"][("m.room.create", "")]["sender"] == BOT
     assert run(client, client.app.state.room_bots.get, room) is None
     assert set(_by(homeserver, room)) == {BOT}
+
+
+# Users of other homeservers granted access on the domain.
+
+OUTSIDER = "@alice:other.org"
+
+
+def _grant(client, mxid, tier="full", domain="example.com"):
+    from bridge.shadow_ids import load_grant_domains
+
+    run(client, client.app.state.repository.add_third_party_allow, "mxid", mxid, tier,
+        granted_by="@admin:example.org", now="2026-01-01T00:00:00Z", domain=domain)
+    run(client, load_grant_domains, client.app)
+
+
+def _greeted(homeserver, room):
+    return any("create profile" in c.get("body", "") for c in homeserver.sent_to(room))
+
+
+def test_a_full_grantee_on_the_domain_is_its_bots_user(client, homeserver):
+    from bridge import domain_bots
+
+    _grant(client, OUTSIDER)
+    assert run(client, domain_bots.bot_for_granted_user, client.app, OUTSIDER) == COM_BOT
+    room = "!out:other.org"
+    _transact(client, _invite(room, OUTSIDER), token=COM_HS_TOKEN)
+    assert (room, COM_BOT) in homeserver.joined
+    assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+    assert _greeted(homeserver, room) and set(_by(homeserver, room)) == {COM_BOT}
+    # Its commands are answered there, by the domain's bot.
+    before = len(_by(homeserver, room))
+    _transact(client, _message(room, OUTSIDER, "[status"), token=COM_HS_TOKEN)
+    assert len(_by(homeserver, room)) > before and set(_by(homeserver, room)) == {COM_BOT}
+    assert "only available" not in homeserver.sent_to(room)[-1]["body"]
+
+
+def test_the_bot_greets_a_full_grantee_too(client, homeserver):
+    _grant(client, OUTSIDER)
+    room = "!out-main:other.org"
+    _transact(client, _invite(room, OUTSIDER, BOT))
+    assert _greeted(homeserver, room) and set(_by(homeserver, room)) == {BOT}
+
+
+def test_a_shadow_grantee_is_not_greeted(client, homeserver):
+    _grant(client, OUTSIDER, tier="shadow")
+    for room, bot, token in (("!s1:other.org", COM_BOT, COM_HS_TOKEN), ("!s2:other.org", BOT, HS_TOKEN)):
+        _transact(client, _invite(room, OUTSIDER, bot), token=token)
+        assert (room, bot) in homeserver.joined
+        assert not _greeted(homeserver, room)
+
+
+def test_ungranted_and_banned_outsiders_are_not_greeted(client, homeserver):
+    _grant(client, "@carol:other.org", tier="banned")
+    for n, who in enumerate((OUTSIDER, "@carol:other.org")):
+        for bot, token in ((COM_BOT, COM_HS_TOKEN), (BOT, HS_TOKEN)):
+            room = f"!u{n}{bot[1:4]}:other.org"
+            _transact(client, _invite(room, who, bot), token=token)
+            assert (room, bot) in homeserver.joined  # joined, as before
+            assert _by(homeserver, room) == []
+
+
+def test_a_grantee_on_the_primary_domain_is_not_the_domain_bots(client, homeserver):
+    from bridge import domain_bots
+
+    _grant(client, OUTSIDER, domain=None)
+    assert run(client, domain_bots.bot_for_granted_user, client.app, OUTSIDER) is None
+    room = "!p:other.org"
+    _transact(client, _invite(room, OUTSIDER), token=COM_HS_TOKEN)
+    assert (room, COM_BOT) in homeserver.joined
+    assert not _greeted(homeserver, room)
+    room = run(client, ensure_notifications_room, client.app, OUTSIDER)
+    assert homeserver._room(room)["state"][("m.room.create", "")]["sender"] == BOT
+
+
+def test_notifications_room_of_a_grantee_on_the_domain_is_its_bots(client, homeserver):
+    from bridge.notifications import replace_notifications_room
+
+    for tier in ("full", "shadow"):
+        who = f"@{tier}:other.org"
+        _grant(client, who, tier=tier)
+        room = run(client, ensure_notifications_room, client.app, who)
+        assert homeserver._room(room)["state"][("m.room.create", "")]["sender"] == COM_BOT
+        assert (room, who) in homeserver.invites
+        assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+        assert set(_by(homeserver, room)) == {COM_BOT}
+    # A replacement too.
+    new = run(client, replace_notifications_room, client.app, "@full:other.org")
+    assert homeserver._room(new)["state"][("m.room.create", "")]["sender"] == COM_BOT
+    assert run(client, client.app.state.room_bots.get, new) == COM_BOT
+
+
+def test_notifications_room_of_an_ungranted_outsider_is_the_bots(client, homeserver):
+    _grant(client, "@carol:other.org", tier="banned")
+    for who in (OUTSIDER, "@carol:other.org"):
+        room = run(client, ensure_notifications_room, client.app, who)
+        assert homeserver._room(room)["state"][("m.room.create", "")]["sender"] == BOT
+        assert run(client, client.app.state.room_bots.get, room) is None
+
+
+def test_profile_rooms_and_spaces_of_a_grantee_stay_the_bots(client, homeserver):
+    _grant(client, OUTSIDER)
+    _transact(client, _message("!dm:example.org", OUTSIDER, "[create profile"))
+    [alice] = run(client, client.app.state.repository.list_ids_for_user, OUTSIDER)
+    assert alice.name == "alice_other.org@example.com"
+    assert homeserver._room(alice.profile_room_id)["state"][("m.room.create", "")]["sender"] == BOT
+    rooms = run(client, client.app.state.repository.get_user_rooms, OUTSIDER)
+    assert homeserver._room(rooms.space_room_id)["state"][("m.room.create", "")]["sender"] == BOT
+    assert homeserver._room(rooms.notifications_room_id)["state"][("m.room.create", "")]["sender"] == COM_BOT
+
+
+# A grantee's names on the domain.
+
+
+def test_a_grantee_never_gets_a_domain_users_name(client, homeserver):
+    from bridge import ids
+    from bridge.create_profile import Refused, _name_for
+
+    homeserver.profiles["@bob:example.com"] = {"displayname": "Bob"}
+    homeserver.profiles["@alice:example.com"] = {"displayname": "Alice"}
+    _grant(client, OUTSIDER)
+    # Same localpart, another homeserver: no exemption.
+    for name in ("alice@example.com", "bob@example.com"):
+        problem = run(client, ids.check_new_name, client.app, name, OUTSIDER)
+        assert problem is not None and problem.kind == ids.RejectionKind.TAKEN
+    # The widget's create.
+    with pytest.raises(Refused, match="reserved for @bob:example.com"):
+        run(client, _name_for, client.app, OUTSIDER, "bob")
+    # A rename.
+    _transact(client, _message("!dm:example.org", OUTSIDER, "[create profile"))
+    _transact(client, _message("!dm:example.org", OUTSIDER, "[rename alice_other.org bob"))
+    assert homeserver.sent_to("!dm:example.org")[-1]["body"].endswith("bob@example.com is reserved for @bob:example.com.")
+    assert [i.name for i in run(client, client.app.state.repository.list_ids_for_user, OUTSIDER)] == [
+        "alice_other.org@example.com"]
+    # A name nobody holds is still theirs to take.
+    assert run(client, ids.check_new_name, client.app, "nobody@example.com", OUTSIDER) is None
+    # The domain's own user keeps theirs.
+    assert run(client, ids.check_new_name, client.app, "alice@example.com", ALICE_COM) is None

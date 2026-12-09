@@ -4,8 +4,10 @@ with ``as_token`` and ``hs_token``).
 The homeserver registers a second AppService for such a domain whose only
 user is the bot, ``@<bot_localpart>:<matrix_server_name>``. That bot greets
 the domain's users and answers them: it is the one they start a chat with,
-and it makes their notifications room. Everything else (Profile Rooms,
-ghosts, spaces, mirroring) stays with the primary bot.
+and it makes their notifications room. Users of other homeservers granted
+access whose IDs go on that domain (``[allow ... domain <d>``) count as its
+users too. Everything else (Profile Rooms, ghosts, spaces, mirroring) stays
+with the primary bot.
 
 Rooms the domain bot is in, and the primary bot isn't, are recorded in the
 bridge's key/value state (``domain_bot_room:<room ID>`` = the bot's MXID).
@@ -50,6 +52,33 @@ def bot_for_user(config: Any, user_id: str) -> str | None:
     server = user_id.partition(":")[2].lower()
     found = next((d for d in _with_bots(config) if d.matrix_server_name == server), None)
     return mxid(config, found) if found is not None else None
+
+
+def bot_for_domain(config: Any, domain: str) -> str | None:
+    """The bot of the additional domain ``domain``, or None (the primary,
+    or a domain without a bot of its own)."""
+    domain = domain.lower().rstrip(".")
+    found = next((d for d in _with_bots(config) if d.domain == domain), None)
+    return mxid(config, found) if found is not None else None
+
+
+async def bot_for_granted_user(app: Any, user_id: str) -> str | None:
+    """The domain bot that looks after ``user_id``: ``bot_for_user`` for a
+    user of a domain's own server name, or, for a user of another
+    homeserver with a grant of their own (``[allow``, any tier but a ban,
+    third-party access on), the bot of the domain their IDs go on
+    (``bridge.domains.user_domain``, their grant's domain included). None
+    for anyone else. Only for their notifications room and which bot greets
+    them: their Profile Rooms, spaces and ghosts stay the primary bot's."""
+    config = app.state.config
+    found = bot_for_user(config, user_id)
+    if found is not None:
+        return found
+    from bridge import domains, shadow_ids
+
+    if not shadow_ids.is_third_party(config, user_id) or not await shadow_ids.may_use_bridge(app, user_id):
+        return None
+    return bot_for_domain(config, domains.user_domain(config, user_id))
 
 
 def hs_tokens(config: Any) -> list[str]:
