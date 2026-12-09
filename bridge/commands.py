@@ -49,6 +49,8 @@ _COMMAND_KEYWORDS = (
     "posters|allowed|allow|disallow|widget|import|export|status|set|sync|help"
 )
 
+_COMMAND_KEYWORD_SET = frozenset(_COMMAND_KEYWORDS.split("|"))
+
 _COMMAND_RE = re.compile(rf"\b({_COMMAND_KEYWORDS})\b\s*(.*)", re.IGNORECASE)
 
 CREATE_ID_ACTION = "create_id"
@@ -315,23 +317,50 @@ def _render_help_table(intro: str, intro_html: str, commands: list[tuple[str, st
     return body, formatted
 
 
+async def _help_viewer(app: FastAPI, sender: str) -> tuple[bool, Any]:
+    """Whether ``sender`` is a bridge admin, and a test for which help rows
+    they can run. Admins see every row. Everyone else is tested with the
+    same gate the commands go through (``_third_party_refusal``), so the
+    help never lists a command they would be refused."""
+    config = app.state.config
+    if sender and await is_admin(config, app.state.homeserver, sender):
+        return True, lambda _command: True
+    if not sender or not shadow_ids.is_third_party(config, sender):
+        return False, lambda _command: True
+    standing = await _third_party_standing(app, sender)
+    p = config.appservice.command_prefix
+
+    def can_run(command: str) -> bool:
+        words = command[len(p):].split(None, 1) if command.startswith(p) else []
+        keyword = words[0].lower() if words else ""
+        if keyword == "help" or keyword not in _COMMAND_KEYWORD_SET:
+            return True  # "[help" itself and asides are open to anyone
+        return _third_party_refusal(config, standing, keyword, words[1] if len(words) > 1 else "") is None
+
+    return False, can_run
+
+
 async def _handle_help(app: FastAPI, room_id: str, argument: str = "", sender: str = "") -> None:
-    """Sent as an ordinary message, not a notice, so it stands out."""
+    """Sent as an ordinary message, not a notice, so it stands out. Lists
+    only what ``sender`` can run: the Admin section is for bridge admins,
+    and a third party doesn't see what their grant (or lack of one) keeps
+    them from. A section with nothing left in it isn't offered, and asking
+    for one gets the overview, as an unknown section does."""
     config = app.state.config
     p = config.appservice.command_prefix
-    sections = _help_sections(config)
+    admin, can_run = await _help_viewer(app, sender)
+    sections = {
+        key: (title, blurb, visible)
+        for key, (title, blurb, commands) in _help_sections(config).items()
+        if (admin or key != "admin") and (visible := [row for row in commands if can_run(row[0])])
+    }
     key = argument.strip().lower()
     intro = (f'Hi, I\'m the Nostr bridge! Start a message with "{p}" to give me a command (e.g. "{p}help"). '
              f'You can also tag me in place of "{p}":')
     intro_html = (f"Hi, I'm the Nostr bridge! Start a message with <code>{html.escape(p)}</code> to give me a "
                   f"command (e.g. <code>{html.escape(p)}help</code>). You can also tag me in place of "
                   f"<code>{html.escape(p)}</code>:")
-    if key == "admin":
-        if not await is_admin(config, app.state.homeserver, sender):
-            await notice(app, room_id, "Only a bridge admin can use this.")
-            return
-        rows = sections["admin"][2]
-    elif key == "all":
+    if key == "all":
         rows = [row for k, (_t, _b, commands) in sections.items() if k != "admin" for row in commands]
     elif key in sections:
         rows = sections[key][2]
@@ -1012,6 +1041,36 @@ _SHADOW_TIER_BLOCKED_ANY_ARG = frozenset({"dm", "backfill", "link", "unlink", "r
 _SHADOW_TIER_BLOCKED_EXACT = frozenset({("create", "profile"), ("create", "id"), ("create", "room")})
 
 
+async def _third_party_standing(app: FastAPI, sender: str) -> str | None:
+    """Where a third party stands for commands: ``"off"`` (third-party
+    access is off), ``"full"``, ``"shadow"``, or ``None`` (no grant of
+    their own, or banned)."""
+    if not app.state.config.bridge.third_party_access:
+        return "off"
+    return await shadow_ids.resolve_third_party_tier(app, sender)
+
+
+def _third_party_refusal(config: Any, standing: str | None, keyword: str, argument: str) -> str | None:
+    """Why a third party standing where ``standing`` says can't run
+    ``keyword argument``, or None if they can. Shared by the command gate
+    and ``[help``, which hides what this refuses."""
+    words = argument.lower().split()
+    first = words[0] if words else ""
+    if keyword == "delete" and first == "profile":
+        return None
+    if standing == "off":
+        return "Third-party access is currently disabled."
+    if standing is None:
+        return f"Commands are only available to users on {local_servers_text(config)}."
+    if standing == "shadow":
+        p = config.appservice.command_prefix
+        if keyword in _SHADOW_TIER_BLOCKED_ANY_ARG:
+            return f'"{p}{keyword}" is disabled for third-party accounts at shadow tier.'
+        if (keyword, first) in _SHADOW_TIER_BLOCKED_EXACT:
+            return f'"{p}{keyword} {first}" is disabled for third-party accounts at shadow tier.'
+    return None
+
+
 async def _third_party_refused(app: FastAPI, room_id: str, sender: str, keyword: str, argument: str) -> bool:
     """The command gate. Users of this homeserver pass. A third party needs
     third-party access on and their own grant (mxid or homeserver: a room
@@ -1023,28 +1082,16 @@ async def _third_party_refused(app: FastAPI, room_id: str, sender: str, keyword:
     config = app.state.config
     if not shadow_ids.is_third_party(config, sender):
         return False
-    words = argument.lower().split()
-    first = words[0] if words else ""
-    if keyword == "delete" and first == "profile":
+    standing = await _third_party_standing(app, sender)
+    refusal = _third_party_refusal(config, standing, keyword, argument)
+    if refusal is None:
         return False
-    if not config.bridge.third_party_access:
+    if standing == "off":
         logger.info("Ignoring a command from %s: third-party access is off", sender)
-        await notice(app, room_id, "Third-party access is currently disabled.")
-        return True
-    tier = await shadow_ids.resolve_third_party_tier(app, sender)
-    if tier is None:
+    elif standing is None:
         logger.info("Ignoring a command from %s, who isn't on this homeserver or allowed", sender)
-        await notice(app, room_id, f"Commands are only available to users on {local_servers_text(config)}.")
-        return True
-    if tier == "shadow":
-        p = config.appservice.command_prefix
-        if keyword in _SHADOW_TIER_BLOCKED_ANY_ARG:
-            await notice(app, room_id, f'"{p}{keyword}" is disabled for third-party accounts at shadow tier.')
-            return True
-        if (keyword, first) in _SHADOW_TIER_BLOCKED_EXACT:
-            await notice(app, room_id, f'"{p}{keyword} {first}" is disabled for third-party accounts at shadow tier.')
-            return True
-    return False
+    await notice(app, room_id, refusal)
+    return True
 
 
 _ALLOW_RULE_TYPES = ("mxid", "homeserver", "room")
@@ -1354,7 +1401,7 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
         if residue.strip(" \t@:,"):
             await notice(app, room_id, f'Not sure what you mean. Try "{prefix}help" to see what I can do.')
         else:
-            await _handle_help(app, room_id)
+            await _handle_help(app, room_id, "", sender)
         return True
 
     keyword, argument = parsed

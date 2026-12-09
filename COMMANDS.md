@@ -126,6 +126,8 @@ Following, messaging, and everyday commands. These act as your Active identity, 
 
 Without a section, lists the sections with a line about each. `[help <section>` shows that section's commands, as a table: `[help profile`, `[help general`, `[help advanced`, `[help admin` (bridge admins only) or `[help danger`. `[help all` shows every section but Admin.
 
+Help only lists what you can run. The Admin section is shown to bridge admins only. A third party at shadow tier doesn't see the commands that tier blocks, and one without a grant (or while third-party access is off) sees only `[help`, asides and `[delete profile`. A section with nothing left in it isn't listed, and asking for it shows the list of sections, as an unknown section name does.
+
 ### `[ <message>`
 
 An aside. A message that starts with `[` and a space (or with one of the other bots' prefixes and a space, or is just a prefix) stays in Matrix: it isn't posted to Nostr, and no bot answers it. `[ help` is an aside too, not a command.

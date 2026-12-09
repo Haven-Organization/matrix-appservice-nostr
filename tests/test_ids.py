@@ -430,8 +430,9 @@ def test_owner_knock_and_join(client, homeserver) -> None:
 def test_help_sections(client, homeserver) -> None:
     send(client, message("[help"))
     overview = last_body(homeserver)
-    for section in ("profile", "general", "advanced", "admin", "danger"):
+    for section in ("profile", "general", "advanced", "danger"):
         assert f"[help {section}\n" in overview
+    assert "[help admin" not in overview
     send(client, message("[help profile"))
     body = last_body(homeserver)
     for command in ("[create profile [<id>]", "[id\n", "[create room"):
@@ -444,8 +445,10 @@ def test_help_sections(client, homeserver) -> None:
         assert command in danger
     send(client, message("[help all"))
     assert "[link" in last_body(homeserver) and "[ban" not in last_body(homeserver)
-    # The admin section only for admins.
+    # The admin section only for admins: anyone else gets the overview.
     send(client, message("[help admin"))
-    assert last_body(homeserver) == "Only a bridge admin can use this."
+    assert last_body(homeserver) == overview
+    send(client, message("[help", sender="@admin:example.org"))
+    assert "[help admin\n" in last_body(homeserver)
     send(client, message("[help admin", sender="@admin:example.org"))
     assert "[ban <npub|handle|IP>" in last_body(homeserver)
