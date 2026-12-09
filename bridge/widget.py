@@ -772,6 +772,24 @@ async def admin_disallow(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+@router.post("/widget/api/admin/revoke")
+async def admin_revoke(request: Request) -> JSONResponse:
+    """Delete one grant row outright, whatever its tier (a ban included), for
+    the Access list's Revoke/Unban button. Unlike disallow, an mxid row is
+    removed rather than turned into a ban. IDs made under it stay."""
+    from bridge import shadow_ids
+    from bridge.commands import _ALLOW_RULE_TYPES
+
+    body = await _body(request)
+    await _admin(request)
+    rule_type, value = body.get("rule_type"), body.get("value")
+    if rule_type not in _ALLOW_RULE_TYPES or not isinstance(value, str) or not value.strip():
+        raise HTTPException(400, f"rule_type must be one of {', '.join(_ALLOW_RULE_TYPES)}, and a value is required.")
+    await request.app.state.repository.remove_third_party_allow(rule_type, value.strip())
+    await shadow_ids.load_grant_domains(request.app)
+    return JSONResponse({"ok": True})
+
+
 # -- keys ------------------------------------------------------------------------------
 
 

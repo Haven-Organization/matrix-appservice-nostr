@@ -1750,9 +1750,9 @@ PAGE = Page(build_page(r"""<!doctype html>
               el("div", { class: "name", text: g.rule_type + ": " + g.value }),
               el("div", { class: "note", text: "tier: " + g.tier + (g.domain ? " · new IDs on " + g.domain : "") + " · granted by " + g.granted_by }),
             ]),
-            small(banned
-              ? plainButton("Unban", (e) => doAction("/widget/api/admin/allow", { rule_type: g.rule_type, value: g.value, tier: "shadow" }, e.currentTarget).then(loadGrants))
-              : dangerButton("Revoke", (e) => doAction("/widget/api/admin/disallow", { rule_type: g.rule_type, value: g.value }, e.currentTarget).then(loadGrants))),
+            // Revoke (Unban on a ban) deletes the row outright; Disallow below is what bans.
+            small((banned ? plainButton : dangerButton)(banned ? "Unban" : "Revoke",
+              (e) => doAction("/widget/api/admin/revoke", { rule_type: g.rule_type, value: g.value }, e.currentTarget).then(loadGrants))),
           ]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });

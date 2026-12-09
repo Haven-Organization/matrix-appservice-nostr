@@ -249,3 +249,48 @@ def test_the_widget_says_who_may_have_a_profile(client, homeserver) -> None:
     client.portal.call(grant, "full")
     assert of(ALICE)["access"] == "eligible" and of(ALICE)["custom"]
 
+
+
+def test_the_access_lists_revoke_deletes_the_grant_outright(client, homeserver) -> None:
+    from tests.test_keys import widget
+
+    repository = client.app.state.repository
+    call = widget(client, homeserver, user=ADMIN)
+
+    async def seed():
+        now = "2026-01-01T00:00:00Z"
+        await repository.add_third_party_allow("mxid", ALICE, "full", granted_by=ADMIN, now=now)
+        await repository.add_third_party_allow("mxid", "@bob:other.org", "shadow", granted_by=ADMIN, now=now)
+        await repository.set_third_party_ban("@eve:other.org", granted_by=ADMIN, now=now)
+        await repository.add_third_party_allow("homeserver", "other.org", "shadow", granted_by=ADMIN, now=now)
+
+    run(client, seed)
+
+    def grants():
+        return {(g["rule_type"], g["value"]): g["tier"] for g in call("/widget/api/admin/grants").json()["grants"]}
+
+    assert grants() == {("mxid", ALICE): "full", ("mxid", "@bob:other.org"): "shadow",
+                        ("mxid", "@eve:other.org"): "banned", ("homeserver", "other.org"): "shadow"}
+    # Not for anyone else, and nothing changes.
+    q = widget(client, homeserver)
+    assert q("/widget/api/admin/revoke", {"rule_type": "mxid", "value": ALICE}).status_code == 403
+    assert len(grants()) == 4
+    assert call("/widget/api/admin/revoke", {"rule_type": "nonsense", "value": "x"}).status_code == 400
+    # Each row goes, whatever its tier, and nothing becomes a ban.
+    for key in [("mxid", ALICE), ("mxid", "@bob:other.org"), ("mxid", "@eve:other.org"), ("homeserver", "other.org")]:
+        assert call("/widget/api/admin/revoke", {"rule_type": key[0], "value": key[1]}).status_code == 200
+        assert key not in grants()
+    assert grants() == {}
+    # Disallow still bans an mxid.
+    assert call("/widget/api/admin/disallow", {"rule_type": "mxid", "value": ALICE}).status_code == 200
+    assert grants() == {("mxid", ALICE): "banned"}
+
+
+def test_the_access_list_uses_revoke_not_disallow() -> None:
+    import inspect
+
+    import bridge.widget_page as page
+
+    source = inspect.getsource(page)
+    assert '"/widget/api/admin/revoke", { rule_type: g.rule_type, value: g.value }' in source
+    assert '"/widget/api/admin/disallow", { rule_type: g.rule_type' not in source

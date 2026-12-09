@@ -324,7 +324,7 @@ Either way, nothing they already have is deleted: their IDs, keys, followers, fo
 
 Lists every grant, by kind, with its tier (`banned` for a banned user), the domain its new IDs go on where it names one, and who granted it, and whether `bridge.third_party_access` is on.
 
-The [widget](#widget) has the same for admins: a **Third-party access** card listing grants, with a form to add one and a button to revoke each.
+The [widget](#widget) has the same for admins: a **Third-party access** card listing grants, with a form to add or disallow one and a button on each listed grant to revoke it. Revoke (labelled Unban on a ban) deletes the grant outright, whatever its kind or tier, so an `mxid` grant revoked there is gone rather than turned into a ban; the form's Disallow works as `[disallow` does.
 
 ## ⚠️ Danger Zone
 
