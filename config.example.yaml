@@ -74,6 +74,9 @@ bridge:
   # How long a 🔁 reaction waits for the same user's MSC4501 repost or quote
   # record of the post, so only one goes out (0 to 10 seconds, 0: no wait).
   # repost_reaction_grace_seconds: 3
+  # Largest video (MB) converted to MP4 when Nostr apps can't play its format
+  # (needs ffmpeg). 0 turns conversion off.
+  # video_conversion_max_mb: 10
   # Minutes between checks of the global Matrix profile for Profile Rooms
   # with profile sync on (catches banner changes). 0: off.
   # profile_sync_interval_minutes: 20

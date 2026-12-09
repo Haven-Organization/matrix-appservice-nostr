@@ -26,7 +26,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
-from bridge import domains
+from bridge import converted_video, domains
 from bridge import ids, msc4501_records, profile_posters, shadow_ids
 from bridge.commands import message_for_a_bot
 from bridge.media import EncryptedMedia, MediaProblem, publish_matrix_media
@@ -348,9 +348,15 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
     p_tags += [m["pubkey"] for m in mentions]
     recipe["p"] = [pubkey for pubkey in dict.fromkeys(p_tags) if pubkey != author.pubkey]
 
+    prepared = converted_video.Prepared(content)
     if content.get("msgtype") in MEDIA_MSGTYPES:
         try:
-            media = await publish_matrix_media(app, content, domains.http_base(config, author.name))
+            # A video Nostr apps can't play: its MP4, or held while one is made.
+            ready = await converted_video.prepare(app, event, content, edit=bool(edit))
+            if ready is None:
+                return None
+            prepared = ready
+            media = await publish_matrix_media(app, prepared.content, domains.http_base(config, author.name))
         except EncryptedMedia:
             from bridge.encrypted_media import hold
 
@@ -420,6 +426,8 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
     )
     if row is not None:
         logger.info("Published %s from %s as %s", row.id, event_id, domains.handle(config, author.name))
+        if prepared.notice:
+            await converted_video.tell(app, room_id, event_id)
         if parent is not None and not edit:
             await notify_local_author(app, author, parent, "reply", theirs=(room_id, event_id))
     return row

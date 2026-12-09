@@ -1137,6 +1137,32 @@ share it: one question, one copy.
 The copy is remembered as a `media_copies` row with the source
 `encrypted:<mxc>`: bookkeeping, like the other copies.
 
+## Converted videos
+
+A new post whose video Nostr apps can't play (not MP4 or WebM) is converted
+to MP4 with ffmpeg before it's published, up to
+`bridge.video_conversion_max_mb` (`bridge.converted_video`, using
+`bridge.video_conversion`, the same file in all three bridges). The siblings
+share one MP4, with the same turns as encrypted media:
+
+- **Held.** The post isn't published yet. In the background, the bridge waits
+  `encrypted_media.wait_seconds` times its place in `encrypted_media.bridges`,
+  then reads the post's `software.haven.converted_video` relations from the
+  other listed bots.
+- **Announced.** With a `url`, that MP4 is used. Without one, another bridge
+  is converting it: its next announcement publishes the post here (after 10
+  minutes without one, the original goes out). With `failed`, the original
+  goes out. With none, this bridge announces it is converting (if others are
+  listed), converts, uploads the MP4 as the bot and announces `url` and
+  `info` (or `failed`). Every announcement has `source_url`, the post's mxc.
+- **Then** the post is handled again, as for encrypted media.
+- **Unconverted** (too large, conversion off or failed): the original is
+  published and the bot says so once in the post's thread.
+
+"Source mxc -> MP4" is remembered in the key-value store
+(`converted_video:<mxc>`), and a reposted or edited video uses it; edits are
+never converted.
+
 ## Bookkeeping tables
 
 Following the siblings' schema style. One SQLite/Postgres schema, one

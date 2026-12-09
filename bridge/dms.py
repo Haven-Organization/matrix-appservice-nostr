@@ -406,8 +406,15 @@ async def send_dm(app: FastAPI, local: NostrId, recipient: str, event: dict[str,
         return
     tags: list[list[str]] = [["p", recipient]]
     kind = 14
+    prepared = None
     if content.get("msgtype") in MEDIA_MSGTYPES:
-        url, file_tags = await _encrypted_file(app, content, domains.http_base(app.state.config, local.name))
+        from bridge import converted_video
+
+        # A video Nostr apps can't play: its MP4, or held while one is made.
+        prepared = await converted_video.prepare(app, event, content)
+        if prepared is None:
+            return
+        url, file_tags = await _encrypted_file(app, prepared.content, domains.http_base(app.state.config, local.name))
         text, kind = url, FILE_MESSAGE_KIND
         tags += file_tags
     else:
@@ -455,6 +462,10 @@ async def send_dm(app: FastAPI, local: NostrId, recipient: str, event: dict[str,
     if not relays:
         relays = list(app.state.config.nostr.publish_relays)
     publish_in_background(app, to_recipient, relays=relays, scope="dm")
+    if prepared is not None and prepared.notice:
+        from bridge.converted_video import tell
+
+        await tell(app, room_id, event.get("event_id", ""))
 
 
 async def open_dm(app: FastAPI, local: NostrId, pubkey: str) -> str:

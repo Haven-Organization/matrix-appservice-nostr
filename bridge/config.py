@@ -142,6 +142,9 @@ class BridgeSection:
     # MSC4501 repost or quote record of the post follows (only one of them
     # goes out). 0 to 10 seconds; 0 reposts at once.
     repost_reaction_grace_seconds: float = 3.0
+    # Largest video, in MB, converted to MP4 when Nostr apps can't play its
+    # format (bridge.converted_video). 0: never converted.
+    video_conversion_max_mb: float = 10.0
     # Minutes between checks of the owners' global Matrix profiles for
     # Profile Rooms with profile sync on (bridge.profile_sync). 0: off.
     profile_sync_interval_minutes: int = 20
@@ -401,6 +404,20 @@ class BridgeConfig:
     grant_domains: dict = field(default_factory=dict, compare=False, repr=False, metadata={"runtime": True})
 
 
+def _video_conversion_max_mb(raw: dict[str, Any]) -> float:
+    """``bridge.video_conversion_max_mb``: 0, null or blank turns it off."""
+    value = raw.get("video_conversion_max_mb", 10)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return 0.0
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        raise ConfigError("bridge.video_conversion_max_mb must be a number of MB (0 turns it off)") from None
+    if parsed < 0:
+        raise ConfigError("bridge.video_conversion_max_mb must not be negative")
+    return parsed
+
+
 def _encrypted_media_section(raw: dict[str, Any]) -> EncryptedMediaSection:
     bridges = raw.get("bridges") or []
     if not isinstance(bridges, list) or not all(isinstance(b, str) and _MXID_RE.match(b) for b in bridges):
@@ -608,6 +625,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4144_per_message_profiles=bool(bridge_raw.get("msc4144_per_message_profiles", True)),
         repost_reaction_grace_seconds=min(10.0, max(0.0, float(bridge_raw.get("repost_reaction_grace_seconds", 3.0)))),
+        video_conversion_max_mb=_video_conversion_max_mb(bridge_raw),
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         use_msc4589_formatted_displayname=bool(bridge_raw.get("use_msc4589_formatted_displayname", False)),
         use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),

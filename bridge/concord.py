@@ -1877,8 +1877,14 @@ async def _outgoing(app: FastAPI, event: dict[str, Any], content: dict[str, Any]
         from bridge.dms import _encrypted_file
         from bridge.media import EncryptedMedia, MediaProblem
 
+        from bridge import converted_video
+
         try:
-            url, file_tags = await _encrypted_file(app, content)
+            # A video Nostr apps can't play: its MP4, or held while one is made.
+            prepared = await converted_video.prepare(app, event, content)
+            if prepared is None:
+                return None
+            url, file_tags = await _encrypted_file(app, prepared.content)
         except EncryptedMedia:
             from bridge.encrypted_media import hold
 
@@ -1893,6 +1899,8 @@ async def _outgoing(app: FastAPI, event: dict[str, Any], content: dict[str, Any]
                         f"decryption-key {fields['decryption-key']}", f"decryption-nonce {fields['decryption-nonce']}",
                         f"x {fields['x']}", f"ox {fields['ox']}"]]
         has_media = True
+        if prepared.notice:
+            await converted_video.tell(app, event.get("room_id", ""), event.get("event_id", ""))
     if not text and not has_media:
         return None
     # A Matrix reply is Concord's inline quote (a kind 9 with a q tag), and a

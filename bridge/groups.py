@@ -787,8 +787,14 @@ async def _outgoing(app: FastAPI, group: Group, event: dict[str, Any], content: 
     text = message_body(content)
     tags: list[list[str]] = []
     if content.get("msgtype") in MEDIA_MSGTYPES:
+        from bridge import converted_video
+
         try:
-            media = await publish_matrix_media(app, content)
+            # A video Nostr apps can't play: its MP4, or held while one is made.
+            prepared = await converted_video.prepare(app, event, content)
+            if prepared is None:
+                return None
+            media = await publish_matrix_media(app, prepared.content)
         except EncryptedMedia:
             from bridge.encrypted_media import hold
 
@@ -803,6 +809,8 @@ async def _outgoing(app: FastAPI, group: Group, event: dict[str, Any], content: 
         if media.width and media.height:
             imeta.append(f"dim {media.width}x{media.height}")
         tags.append(imeta)
+        if prepared.notice:
+            await converted_video.tell(app, event.get("room_id", ""), event.get("event_id", ""))
     if not text:
         return None
     thread_root = relates.get("event_id") if relates.get("rel_type") == "m.thread" else None

@@ -38,7 +38,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
-from bridge import domains, msc4501_records
+from bridge import converted_video, domains, msc4501_records
 from bridge.homeserver_client import HomeserverError
 from bridge.media import MediaProblem, publish_matrix_media
 from bridge.notes import MEDIA_MSGTYPES, SHARE_CONVERTERS, SHARE_VERSION, event_kind_of, repost_kind, repost_v1
@@ -134,6 +134,7 @@ async def maybe_publish_share(request: Request, event: dict[str, Any]) -> bool:
 
 async def _media_of(app: FastAPI, author, content: dict[str, Any], event: dict[str, Any]) -> dict[str, Any] | None:
     try:
+        content = await converted_video.with_known_copy(app, content)
         media = await publish_matrix_media(app, content, domains.http_base(app.state.config, author.name))
     except MediaProblem as exc:
         logger.info("Repost %s: leaving the media out (%s)", event.get("event_id"), exc)

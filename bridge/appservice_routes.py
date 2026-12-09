@@ -212,7 +212,7 @@ _HANDLERS = (
 
 
 async def handle_event(request: Request, event: dict[str, Any]) -> None:
-    from bridge import encrypted_media
+    from bridge import converted_video, encrypted_media
     from bridge.remote import maybe_add_formatted_displayname_on_join
 
     # Never claims the event: a ghost's join just gets its MSC4589
@@ -222,6 +222,10 @@ async def handle_event(request: Request, event: dict[str, Any]) -> None:
     # Another bridge's decrypted copy of a forwarded encrypted file.
     if event.get("type") == encrypted_media.ANNOUNCE_TYPE:
         await encrypted_media.on_announce(request.app, event)
+        return
+    # Another bridge's MP4 of a video (bridge.converted_video).
+    if event.get("type") == converted_video.ANNOUNCE_TYPE:
+        await converted_video.on_announce(request.app, event)
         return
     # Other bots and bridges' ghosts: their messages, reactions, votes and
     # redactions are never acted on (they're not people with Nostr IDs, even
