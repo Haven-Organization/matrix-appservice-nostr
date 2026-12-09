@@ -86,13 +86,20 @@ def room_link_html(room_id: str, label: str | None = None) -> str:
     return f'<a href="https://matrix.to/#/{html.escape(room_id)}">{html.escape(label or room_id)}</a>'
 
 
-async def invite_to_room(app: FastAPI, room_id: str, user_id: str) -> None:
-    """Invite ``user_id`` unless they're already in the room. Best-effort."""
+async def invite_to_room(app: FastAPI, room_id: str, user_id: str, *, via_domain_bot: bool = True) -> None:
+    """Invite ``user_id`` unless they're already in the room. Best-effort.
+    A user with a domain bot of their own is invited by it
+    (``bridge.inviting``) unless ``via_domain_bot`` is off (DM rooms)."""
     homeserver = app.state.homeserver
     bot = bot_mxid(app.state.config)
     try:
         if user_id not in await homeserver.get_joined_members(room_id, as_user_id=bot):
-            await homeserver.invite_user(room_id, user_id, as_user_id=bot)
+            if via_domain_bot:
+                from bridge.inviting import invite_into_bridge_room
+
+                await invite_into_bridge_room(app, room_id, user_id, bot)
+            else:
+                await homeserver.invite_user(room_id, user_id, as_user_id=bot)
     except HomeserverError as exc:
         # M_FORBIDDEN here is typically "already invited".
         logger.info("Invite of %s to %s: %s", user_id, room_id, exc)

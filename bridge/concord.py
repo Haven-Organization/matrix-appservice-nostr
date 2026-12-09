@@ -42,7 +42,7 @@ from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice, room_link_html
 from bridge.nostr import event as nostr_event
 from bridge.nostr import nip19, nip44, secp256k1
-from bridge.users import bot_mxid, is_bridge_user
+from bridge.users import bot_mxid, is_bot, is_bridge_user
 
 logger = logging.getLogger(__name__)
 
@@ -579,11 +579,16 @@ async def _ensure_rooms(app: FastAPI, community: Community, users: list[str], ag
         "A Concord community, bridged from Nostr. " + WARNING.lstrip("⚠️ "))
     made: set[str] = set()  # rooms made now
     if community.space is None:
+        from bridge.inviting import creation_invites, invite_after_creation
+
+        invite_now, invite_later = await creation_invites(app, bot, users)
         community.space = await homeserver.create_room(
-            as_user_id=bot, name=community.name, topic=topic, invite=users, room_type="m.space",
+            as_user_id=bot, name=community.name, topic=topic, invite=invite_now, room_type="m.space",
             preset="private_chat", history_visibility="shared",
         )
         made.add(community.space)
+        # Users with a domain bot of their own: invited by it.
+        await invite_after_creation(app, community.space, invite_later, bot)
     # The icon, if already uploaded, goes in with each new room so the invite
     # shows it: a client keeps what it saw in an invite it declined.
     shown = community.shown
@@ -1198,7 +1203,10 @@ async def _power_levels(app: FastAPI, community: Community) -> None:
             if users.get(user, 0) != level:
                 users[user] = level
                 changed = True
-        for user in [u for u, level in users.items() if u not in wanted and u != bot and 0 < level < 100]:
+        # The bridge's bots keep theirs (a domain bot there invites its users).
+        config = app.state.config
+        for user in [u for u, level in users.items()
+                     if u not in wanted and not is_bot(config, u) and 0 < level < 100]:
             del users[user]
             changed = True
         if changed:

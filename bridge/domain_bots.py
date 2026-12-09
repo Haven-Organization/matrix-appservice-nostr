@@ -7,7 +7,9 @@ the domain's users and answers them: it is the one they start a chat with,
 and it makes their notifications room. Users of other homeservers granted
 access whose IDs go on that domain (``[allow ... domain <d>``) count as its
 users too. Everything else (Profile Rooms, ghosts, spaces, mirroring) stays
-with the primary bot.
+with the primary bot, but the domain bot invites its users into those
+rooms (``bridge.inviting``): it joins them only for that, and they are
+never recorded as its rooms.
 
 Rooms the domain bot is in, and the primary bot isn't, are recorded in the
 bridge's key/value state (``domain_bot_room:<room ID>`` = the bot's MXID).
@@ -68,8 +70,9 @@ async def bot_for_granted_user(app: Any, user_id: str) -> str | None:
     homeserver with a grant of their own (``[allow``, any tier but a ban,
     third-party access on), the bot of the domain their IDs go on
     (``bridge.domains.user_domain``, their grant's domain included). None
-    for anyone else. Only for their notifications room and which bot greets
-    them: their Profile Rooms, spaces and ghosts stay the primary bot's."""
+    for anyone else. For their notifications room, which bot greets them,
+    and who invites them into the bridge's rooms (``bridge.inviting``):
+    their Profile Rooms, spaces and ghosts stay the primary bot's."""
     config = app.state.config
     found = bot_for_user(config, user_id)
     if found is not None:

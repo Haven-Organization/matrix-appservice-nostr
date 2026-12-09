@@ -32,7 +32,7 @@ from bridge.messages import notice, room_link_html
 from bridge.nostr import event as nostr_event
 from bridge.nostr import nip19
 from bridge.nostr.relay_pool import normalize_relay_url
-from bridge.users import bot_mxid, is_bridge_user
+from bridge.users import bot_mxid, is_bot, is_bridge_user
 
 logger = logging.getLogger(__name__)
 
@@ -226,9 +226,13 @@ async def _space(app: FastAPI, group: Group, users: list[str]) -> str:
         name = str(info.get("name") or name)[:100]
     except Exception:
         pass
+    from bridge.inviting import creation_invites
+
+    # Users with a domain bot of their own are invited by it, by _ensure_room.
+    invite_now, _later = await creation_invites(app, bot_mxid(app.state.config), users)
     space = await app.state.homeserver.create_room(
         as_user_id=bot_mxid(app.state.config), name=name, topic=f"Groups on {group.host}, bridged from Nostr (NIP-29).",
-        invite=users, room_type="m.space", preset="private_chat", history_visibility="shared")
+        invite=invite_now, room_type="m.space", preset="private_chat", history_visibility="shared")
     await repository.set_state(_SPACE.format(group.relay), space)
     return space
 
@@ -249,8 +253,11 @@ async def _ensure_room(app: FastAPI, group: Group, users: list[str]) -> None:
     server = config.homeserver.server_name
     space = await _space(app, group, users)
     if group.room is None:
+        from bridge.inviting import creation_invites
+
+        invite_now, _later = await creation_invites(app, bot, users)
         group.room = await homeserver.create_room(
-            as_user_id=bot, name=group.name or group.id, topic=_topic(group), invite=users, preset="private_chat",
+            as_user_id=bot, name=group.name or group.id, topic=_topic(group), invite=invite_now, preset="private_chat",
             history_visibility="shared",
             initial_state=[{"type": "m.space.parent", "state_key": space, "content": {"via": [server], "canonical": True}}],
         )
@@ -294,7 +301,9 @@ async def _power_levels(app: FastAPI, group: Group) -> None:
         local = await app.state.repository.get_id_by_pubkey(pubkey)
         wanted[local.matrix_user_id if local else ghost_user_id(app, pubkey)] = 50
     levels = await homeserver.get_room_state(group.room, "m.room.power_levels", as_user_id=bot) or {}
-    users = {u: level for u, level in (levels.get("users") or {}).items() if level >= 100 or u == bot or u in wanted}
+    # The bridge's bots keep theirs (a domain bot there invites its users).
+    users = {u: level for u, level in (levels.get("users") or {}).items()
+             if level >= 100 or is_bot(app.state.config, u) or u in wanted}
     users.update(wanted)
     if users != (levels.get("users") or {}):
         await homeserver.send_state_event(group.room, "m.room.power_levels", {**levels, "users": users}, as_user_id=bot)

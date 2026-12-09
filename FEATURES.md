@@ -137,7 +137,9 @@ Every ID's handle is answered at `https://<bridge.domain>/.well-known/nostr.json
 
 The bridge itself is `_@<bridge.domain>`, shown by Nostr apps as just the domain.
 
-**More than one domain** (`bridge.additional_domains`): users of another homeserver, or of another server name of the bridge's own homeserver (`same_homeserver`, then local users needing no grant), can have their IDs on a domain of their own, `name@<their domain>`, with names separate per domain, and an admin's grant can put another homeserver's users' new IDs on any of the bridge's domains. That domain answers NIP-05 for its own IDs only, and its relay address (the same relay) is the one their profiles, relay lists and media links name.
+**More than one domain** (`bridge.additional_domains`): users of another homeserver, or of another server name of the bridge's own homeserver (`same_homeserver`, then local users needing no grant), can have their IDs on a domain of their own, `name@<their domain>`, with names separate per domain, and an admin's grant can put another homeserver's users' new IDs on any of the bridge's domains. That domain answers NIP-05 for its own IDs only, and its relay address (the same relay) is the one their profiles, relay lists and media links name. With a bot of its own (see [INSTALL.md](INSTALL.md#an-additional-domains-own-bot)), that bot is the one inviting its users into their Profile Rooms, spaces, Remote User Rooms, communities and groups: it joins the room for that and stays, at the room's invite level, while the room stays the bridge's bot's. DM rooms are always the bridge's bot's invites.
+
+**Who may invite:** new Profile Rooms and Remote User Rooms let people invite from power level 10 (Haven's "Trusted"), set by `bridge.profile_room_invite_level` and `bridge.ghost_room_invite_level`. A room the bridge made before, or before a change of setting, is brought in line the next time someone joins or leaves it; a room linked or adopted as a Profile Room keeps its own levels.
 
 ## Following Nostr accounts
 
@@ -357,7 +359,7 @@ NIP-29 groups are open chat groups hosted by a relay, which keeps the group's ru
 
 ## Backstage space
 
-With `bridge.backstage_space_enabled` on (off by default), the bridge keeps one hidden space that every ghost joins once. Rooms that ghosts get added to (Remote User Rooms, NIP-29 group rooms, Concord channels, Git repo rooms) get a `restricted`/`knock_restricted` join rule pointing at that space, added alongside any rule a community already has. A ghost then joins with one membership event instead of an invite plus a join, which adds up on a busy homeserver. Remote User Rooms are created that way, and other rooms are converted the first time a ghost needs in; a room whose join rule the bridge isn't allowed to change keeps using invites. DM and notification rooms are never changed.
+With `bridge.backstage_space_enabled` on (off by default), the bridge keeps one hidden space that every ghost joins once. Rooms that ghosts get added to (Remote User Rooms, NIP-29 group rooms, Concord channels, Git repo rooms) get a `restricted`/`knock_restricted` join rule pointing at that space, added alongside any rule a community already has. A ghost then joins with one membership event instead of an invite plus a join, which adds up on a busy homeserver. Remote User Rooms are created that way, and other rooms are converted the first time a ghost needs in; a room whose join rule the bridge isn't allowed to change keeps using invites. DM and notification rooms are never changed. Additional domains' own bots join the space too, so they can join a room to invite their users there.
 
 ## Not supported
 

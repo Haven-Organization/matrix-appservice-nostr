@@ -624,6 +624,7 @@ async def ensure_room(app: FastAPI, remote: RemoteAccount) -> RemoteAccount:
             # sibling bridges; followers stay at the default.
             power_level_users={ghost: 100},
             power_level_events={SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
+            power_level_invite=config.bridge.ghost_room_invite_level,
             join_rule=join_rule,
             join_rule_allow=allow,
             history_visibility="world_readable" if config.bridge.world_readable_remote_rooms else None,

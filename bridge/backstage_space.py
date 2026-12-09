@@ -19,6 +19,10 @@ ghost-created room or have no ghosts in them), so they're excluded from
 this feature for free, the same way the ActivityPub bridge's DM/Chat/
 Notification rooms are.
 
+Each additional domain's own bot (``bridge.domain_bots``) is a member of
+the space too (``join_domain_bots_to_backstage_space``), so it can join a
+bridge room on its own when it invites its users there.
+
 A target room may already be ``restricted`` to something else (e.g. a
 Concord channel restricted to its own community Space, or a Git repo room
 restricted to its own Git Space), this always APPENDS our space's
@@ -130,6 +134,22 @@ async def join_ghost_to_backstage_space(app: FastAPI, ghost_mxid: str) -> bool:
         logger.warning("Could not join ghost %s to backstage space", ghost_mxid, exc_info=True)
         return False
     return True
+
+
+async def join_domain_bots_to_backstage_space(app: FastAPI) -> int:
+    """Make each additional domain's own bot (``bridge.domain_bots``) a
+    member of the backstage space, as a ghost is made one, so it can join a
+    bridge room on its own to invite its users there (``bridge.inviting``).
+    Returns how many are members afterwards. Safe to repeat."""
+    from bridge.domain_bots import all_bots
+
+    if not app.state.config.bridge.backstage_space_enabled:
+        return 0
+    joined = 0
+    for domain_bot in all_bots(app.state.config):
+        if await join_ghost_to_backstage_space(app, domain_bot):
+            joined += 1
+    return joined
 
 
 async def creation_join_rule(app: FastAPI, join_rule: str) -> tuple[str, list[dict[str, Any]] | None]:

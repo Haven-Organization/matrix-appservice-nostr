@@ -19,6 +19,7 @@ from fastapi import FastAPI
 
 from bridge import domains
 from bridge.homeserver_client import HomeserverError
+from bridge.inviting import creation_invites, invite_after_creation
 from bridge.messages import invite_to_room
 from bridge.msc4501 import (
     SOCIAL_PROFILE_ROOM_TYPE,
@@ -64,10 +65,13 @@ async def create_profile_room(
             avatar_mxc = avatar if isinstance(avatar, str) and avatar.startswith("mxc://") else None
         except HomeserverError:
             pass
+    bot = bot_mxid(config)
+    # A user with a domain bot of their own is invited by it, once the room exists.
+    invite_now, invite_later = await creation_invites(app, bot, [owner])
     room_id = await app.state.homeserver.create_room(
-        as_user_id=bot_mxid(config),
+        as_user_id=bot,
         name=None if profile and "m.room.name" in profile else await default_profile_name(app, nostr_id, first=first),
-        invite=[owner],
+        invite=invite_now,
         avatar_mxc=avatar_mxc,
         room_type=SOCIAL_PROFILE_ROOM_TYPE,
         # One below the bot: the owner can change the name, topic and
@@ -76,12 +80,14 @@ async def create_profile_room(
         # Only the bot may say whose profile this is (MSC4501's guidance).
         power_level_events={SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
         join_rule=config.bridge.local_profile_room_join_rule,
+        power_level_invite=config.bridge.profile_room_invite_level,
         initial_state=[
             {"type": SOCIAL_PROFILE_USER_ID_STATE_TYPE, "state_key": "", "content": {"user_id": owner}},
             *({"type": t, "state_key": "", "content": c} for t, c in (profile or {}).items()),
         ],
     )
     await app.state.repository.set_profile_room(nostr_id.id, room_id)
+    await invite_after_creation(app, room_id, invite_later, bot)
     from bridge.room_widget import add_widget_once
 
     await add_widget_once(app, room_id, nostr_id.matrix_user_id)

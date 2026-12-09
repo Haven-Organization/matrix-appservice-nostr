@@ -346,6 +346,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _str_field("bridge.client_picture", "bridge", "client_picture", "Client icon", "Icon URL in the bridge's NIP-89 app announcement. Empty: left out.", check=_http_url("bridge.client_picture")),
         _str_field("bridge.client_website", "bridge", "client_website", "Client website", "Website in the bridge's NIP-89 app announcement. Empty: left out.", check=_http_url("bridge.client_website")),
         _enum_field("bridge.ghost_room_join_rule", "bridge", "ghost_room_join_rule", "Remote User Room join rule", "Join rule of new Remote User Rooms.", _JOIN_RULES),
+        _int_field("bridge.ghost_room_invite_level", "bridge", "ghost_room_invite_level", "Remote User Room invite level", "Power level needed to invite people into Remote User Rooms. 10 is Haven's Trusted level. Applies to new rooms, and to existing ones when someone next joins or leaves.", minimum=0, maximum=100),
         _bool_field("bridge.world_readable_remote_rooms", "bridge", "world_readable_remote_rooms", "World-readable remote rooms", "Whether new Remote User Rooms can be read without joining."),
         _bool_field("bridge.accept_federated_knocks", "bridge", "accept_federated_knocks", "Accept federated knocks", "Let in knocks on Remote User Rooms from users of other homeservers too."),
         _bool_field("bridge.backstage_space_enabled", "bridge", "backstage_space_enabled", "Backstage space", "Keep one space every ghost joins, so ghosts can join bridge rooms themselves instead of being invited each time."),
@@ -371,6 +372,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _str_field("bridge.encryption.pickle_key", "bridge", "encryption.pickle_key", "Encryption pickle key", "Encrypts the bot's keys in the database. Never change it once set.", editable=False, sensitive=True, nullable=True),
         _str_field("bridge.encryption.device_display_name", "bridge", "encryption.device_display_name", "Bot device name", "Name of the bot's encryption device, as other users see it.", editable=False, nullable=True),
         _enum_field("bridge.local_profile_room_join_rule", "bridge", "local_profile_room_join_rule", "Profile Room join rule", "Join rule of new Profile Rooms.", _JOIN_RULES),
+        _int_field("bridge.profile_room_invite_level", "bridge", "profile_room_invite_level", "Profile Room invite level", "Power level needed to invite people into Profile Rooms. 10 is Haven's Trusted level. Applies to new rooms, and to existing ones when someone next joins or leaves.", minimum=0, maximum=100),
         _int_field("bridge.max_ids_per_user", "bridge", "max_ids_per_user", "Max IDs per user", "How many Nostr IDs one Matrix user may hold. Bridge admins are exempt.", minimum=1),
         _int_field("bridge.id_min_length", "bridge", "id_min_length", "ID minimum length", "Shortest name a new ID may have.", minimum=1, maximum=64),
         _int_field("bridge.id_max_length", "bridge", "id_max_length", "ID maximum length", "Longest name a new ID may have.", minimum=1, maximum=64),
@@ -600,6 +602,10 @@ async def reapply(app: Any, old: BridgeConfig, new: BridgeConfig) -> None:
         await sync_bot_profile(state.homeserver, new)
         for domain_bot in all_bots(new):
             await sync_bot_profile(state.homeserver, new, domain_bot)
+    if new.bridge.backstage_space_enabled and not old.bridge.backstage_space_enabled:
+        from bridge.backstage_space import join_domain_bots_to_backstage_space
+
+        run_in_background(app, join_domain_bots_to_backstage_space(app), name="domain bots backstage")
     feeds = getattr(state, "feeds", None)
     if feeds is not None:
         if (old.nostr.publish_relays, old.nostr.fallback_relays, old.webxdc.enabled, old.webxdc.catalog_relays) != (

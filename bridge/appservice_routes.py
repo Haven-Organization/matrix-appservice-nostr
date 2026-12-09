@@ -49,6 +49,7 @@ from bridge.concord_owner import maybe_invite_ghost, maybe_sync_topic
 from bridge.games_room import maybe_handle_card_reaction
 from bridge.groups import maybe_publish as maybe_publish_group
 from bridge import domain_bots, shadow_ids
+from bridge.inviting import maybe_resync_invite_level
 from bridge.users import bot_mxid, is_bot, is_bridge_user, is_local_user, is_other_bot
 from bridge.homeserver_client import HomeserverError
 
@@ -117,7 +118,11 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
 
     A domain bot's room is recorded as its own (``bridge.domain_bots``)
     unless the primary bot is in it too, so the bot's answers there come
-    from it; the primary bot invited into such a room takes it over."""
+    from it; the primary bot invited into such a room takes it over. A
+    domain bot invited by the bridge itself (the bot, another domain bot or
+    a ghost: into a bridge room, to invite its own users there, see
+    ``bridge.inviting``) just joins: no greeting, and the room stays the
+    primary bot's."""
     if event.get("type") != "m.room.member":
         return False
     content = event.get("content") or {}
@@ -129,6 +134,13 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
     inviter = event.get("sender", "")
     homeserver = request.app.state.homeserver
     domain = domain_bots.all_bots(config).get(invited)
+    if domain is not None and is_bridge_user(config, inviter):
+        try:
+            await homeserver.join_room(room_id, as_user_id=invited)
+        except HomeserverError:
+            # Maybe already joined by whoever invited it; never leave.
+            logger.info("Could not join %s on invite from %s", room_id, inviter, exc_info=True)
+        return True
     if domain is None and await domain_bots.room_bot(request.app, room_id) is not None:
         await request.app.state.room_bots.forget(room_id)
     try:
@@ -171,7 +183,8 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
 
 async def maybe_domain_bot_left(request: Request, event: dict) -> bool:
     """A domain's own bot left (or was removed from) a room: the room is no
-    longer its. Returns True if this was that."""
+    longer its, if it was. Returns True if this was that, so nothing else
+    (unfollowing, say) acts on it."""
     if event.get("type") != "m.room.member" or (event.get("content") or {}).get("membership") not in ("leave", "ban"):
         return False
     if not domain_bots.is_domain_bot(request.app.state.config, event.get("state_key", "")):
@@ -182,9 +195,16 @@ async def maybe_domain_bot_left(request: Request, event: dict) -> bool:
     return True
 
 
+async def maybe_check_invite_level(request: Request, event: dict) -> bool:
+    """A real user's member event: maybe check the room's invite level
+    (``bridge.inviting``). Never claims the event."""
+    return await maybe_resync_invite_level(request.app, event)
+
+
 _HANDLERS = (
     maybe_accept_invite,
     maybe_domain_bot_left,
+    maybe_check_invite_level,
     # A Nostr account's ghost invited to a Concord community's rooms: a
     # Direct Invite on Nostr.
     maybe_invite_ghost,

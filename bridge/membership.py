@@ -1,7 +1,8 @@
 """Room membership and state events the bridge reacts to.
 
 - A Profile Room's owner knocking is let straight back in (anyone else's
-  knock is left for the people inside to answer).
+  knock is left for the people inside to answer). A user with a domain bot
+  of their own is let in by it (``bridge.inviting``).
 - The owner joining their Profile Room files it in their space and gets a
   welcome explaining the room; joining the notifications room files that.
 - A change to a Profile Room's name, topic, avatar or banner republishes
@@ -20,6 +21,7 @@ from fastapi import Request
 
 from bridge.homeserver_client import HomeserverError
 from bridge.identity_events import sync_identity
+from bridge.inviting import invite_into_bridge_room
 from bridge.messages import notice
 from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space, profile_room_space_order
@@ -57,7 +59,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
         config = app.state.config
         if await may_use_bridge(app, knocker) or config.bridge.accept_federated_knocks:
             try:
-                await app.state.homeserver.invite_user(room_id, knocker, as_user_id=remote.ghost_user_id)
+                await invite_into_bridge_room(app, room_id, knocker, remote.ghost_user_id)
             except HomeserverError:
                 logger.warning("Could not let %s into %s", knocker, room_id, exc_info=True)
         return True
@@ -66,9 +68,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
         return False
     if knocker == nostr_id.matrix_user_id:
         try:
-            await request.app.state.homeserver.invite_user(
-                room_id, knocker, as_user_id=bot_mxid(request.app.state.config)
-            )
+            await invite_into_bridge_room(app, room_id, knocker, bot_mxid(app.state.config))
         except HomeserverError:
             logger.warning("Could not let %s back into %s", knocker, room_id, exc_info=True)
     return True

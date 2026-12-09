@@ -373,6 +373,9 @@ def create_app(
                 await _wait_for_homeserver(app.state.homeserver, config.homeserver.base_url)
                 await _ensure_bot_user(app.state.homeserver, settings)
                 await _ensure_domain_bots(app.state.homeserver, settings)
+                from bridge.backstage_space import join_domain_bots_to_backstage_space
+
+                run_in_background(app, join_domain_bots_to_backstage_space(app), name="domain bots backstage")
                 app.state.e2ee = await start_e2ee(app, config)
                 tasks.append(asyncio.create_task(_ping_soon(app.state.homeserver, config.appservice.id)))
                 tasks.append(asyncio.create_task(self_check_soon(app)))

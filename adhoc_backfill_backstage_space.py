@@ -16,6 +16,9 @@ pass, for every room a ghost has ever been added to:
   using the exact same key prefixes those modules use internally
   (``nip29:room:``, ``concord:room:``, ``git:room:``).
 
+It also makes each additional domain's own bot (``bridge.domain_bots``) a
+member of the space, as the bridge does at startup.
+
 DM rooms, the per-user Notifications room, and the Games room are never
 reached via ``ensure_ghost_in_room`` at all, so they're out of scope here
 too, same as everywhere else in ``bridge.backstage_space``.
@@ -50,11 +53,13 @@ import types
 from bridge.backstage_space import (
     close_backstage_space,
     ensure_backstage_space,
+    join_domain_bots_to_backstage_space,
     join_ghost_to_backstage_space,
     maybe_upgrade_join_rule,
     open_backstage_space_publicly,
 )
 from bridge.config import ConfigError, load_config
+from bridge.domain_bots import all_bots
 from bridge.homeserver_client import HomeserverClient, HomeserverError
 from bridge.storage import open_repository
 from bridge.users import bot_mxid
@@ -120,6 +125,13 @@ async def run(config_path: str | None, *, public_join: bool = False) -> int:
     homeserver = HomeserverClient(config.homeserver.base_url, as_token=config.appservice.as_token)
     app = types.SimpleNamespace(state=types.SimpleNamespace(config=config, repository=repository, homeserver=homeserver))
     bot = bot_mxid(config)
+    domain_bots = all_bots(config)
+    if domain_bots:
+        async def no_room_bot(_room_id: str) -> None:
+            return None
+
+        # Each domain bot acts with its own registration's token.
+        homeserver.use_domain_bots(bot, {mxid: entry.as_token for mxid, entry in domain_bots.items()}, no_room_bot)
 
     space_room_id = await ensure_backstage_space(app)
     if space_room_id is None:
@@ -155,6 +167,12 @@ async def run(config_path: str | None, *, public_join: bool = False) -> int:
         for ghost_mxid in all_ghosts:
             await join_ghost_to_backstage_space(app, ghost_mxid)
             joined_ghosts.add(ghost_mxid)
+
+    # Each additional domain's own bot, so it can join bridge rooms on its
+    # own to invite its users there.
+    bots_joined = await join_domain_bots_to_backstage_space(app)
+    if domain_bots:
+        print(f"{bots_joined} of {len(domain_bots)} domain bot(s) are members of the backstage space.")
 
     upgraded, skipped = 0, len(rooms) - len(readable_rooms)
     for room_id in readable_rooms:

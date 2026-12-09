@@ -510,8 +510,10 @@ async def rejoin_room(request: Request) -> JSONResponse:
     room = await _recovery_room(app, user, str(body.get("kind") or ""))
     if room is None:
         raise HTTPException(404, "That room hasn't been made yet.")
+    from bridge.inviting import invite_into_bridge_room
+
     try:
-        await app.state.homeserver.invite_user(room, user, as_user_id=bot_mxid(app.state.config))
+        await invite_into_bridge_room(app, room, user, bot_mxid(app.state.config))
     except HomeserverError as exc:
         raise HTTPException(502, "The homeserver refused the invite; try again.") from exc
     return JSONResponse({"ok": True})
@@ -775,8 +777,10 @@ async def admin_room_invite(request: Request) -> JSONResponse:
     if room_id is None or not room_id.startswith("!"):
         raise HTTPException(400, "That isn't a room ID.")
     app = request.app
+    from bridge.inviting import invite_into_bridge_room
+
     try:
-        await app.state.homeserver.invite_user(room_id, user, as_user_id=bot_mxid(app.state.config))
+        await invite_into_bridge_room(app, room_id, user, bot_mxid(app.state.config))
     except HomeserverError as exc:
         if "already in the room" in str(exc).lower():
             raise HTTPException(409, "You're already in that room.") from exc

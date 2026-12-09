@@ -39,11 +39,14 @@ async def ensure_user_space(app: FastAPI, matrix_user_id: str) -> str | None:
     if existing is not None:
         return existing
     config = app.state.config
+    from bridge.inviting import creation_invites, invite_after_creation
+
+    invite_now, invite_later = await creation_invites(app, bot_mxid(config), [matrix_user_id])
     try:
         room_id = await app.state.homeserver.create_room(
             as_user_id=bot_mxid(config),
             name=config.bridge.space_name,
-            invite=[matrix_user_id],
+            invite=invite_now,
             avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
             room_type=_SPACE_ROOM_TYPE,
             power_level_users={matrix_user_id: 99},
@@ -52,6 +55,7 @@ async def ensure_user_space(app: FastAPI, matrix_user_id: str) -> str | None:
         logger.warning("Could not create a space for %s", matrix_user_id, exc_info=True)
         return None
     await repository.set_user_space(matrix_user_id, room_id)
+    await invite_after_creation(app, room_id, invite_later, bot_mxid(config))
     logger.info("Created space %s for %s", room_id, matrix_user_id)
     return room_id
 
@@ -121,15 +125,19 @@ async def replace_user_space(app: FastAPI, matrix_user_id: str) -> str:
         for e in state
         if e.get("type") == "m.space.child" and (e.get("content") or {}).get("via")
     }
+    from bridge.inviting import creation_invites, invite_after_creation
+
+    invite_now, invite_later = await creation_invites(app, bot, [matrix_user_id])
     new_space = await homeserver.create_room(
         as_user_id=bot,
         name=config.bridge.space_name,
-        invite=[matrix_user_id],
+        invite=invite_now,
         avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
         room_type=_SPACE_ROOM_TYPE,
         power_level_users={matrix_user_id: 99},
     )
     await repository.set_user_space(matrix_user_id, new_space)
+    await invite_after_creation(app, new_space, invite_later, bot)
     for child, content in children.items():
         await add_room_to_space(app, matrix_user_id, child, order=content.get("order"))
         try:

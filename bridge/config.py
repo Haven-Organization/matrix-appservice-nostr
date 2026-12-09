@@ -111,6 +111,9 @@ class BridgeSection:
     # Join rule of a Remote User Room: "knock" (default: anyone may ask, and
     # is let straight in), "invite" or "public".
     ghost_room_join_rule: str = "knock"
+    # Power level needed to invite in new Remote User Rooms (0-100). 10 is
+    # Haven's "Trusted" level.
+    ghost_room_invite_level: int = 10
     # Remote User Rooms readable without joining (history_visibility:
     # world_readable). Off by default.
     world_readable_remote_rooms: bool = False
@@ -176,6 +179,9 @@ class BridgeSection:
     # Join rule of a Profile Room: "knock" (only its owner's knock is let
     # in), "invite" or "public".
     local_profile_room_join_rule: str = "knock"
+    # Power level needed to invite in new Profile Rooms (0-100). 10 is
+    # Haven's "Trusted" level.
+    profile_room_invite_level: int = 10
     # -- Nostr IDs (see DESIGN.md, "Nostr IDs") --
     # How many IDs one Matrix user may hold. Bridge admins are exempt.
     max_ids_per_user: int = 5
@@ -404,6 +410,22 @@ class BridgeConfig:
     grant_domains: dict = field(default_factory=dict, compare=False, repr=False, metadata={"runtime": True})
 
 
+def _invite_level(raw: dict[str, Any], key: str) -> int:
+    """``bridge.<key>``: a power level from 0 to 100, 10 when unset."""
+    value = raw.get(key, 10)
+    if value is None or value == "":
+        return 10
+    if isinstance(value, bool):
+        raise ConfigError(f"bridge.{key} must be a whole number from 0 to 100")
+    try:
+        level = int(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"bridge.{key} must be a whole number from 0 to 100") from None
+    if not 0 <= level <= 100:
+        raise ConfigError(f"bridge.{key} must be a whole number from 0 to 100")
+    return level
+
+
 def _video_conversion_max_mb(raw: dict[str, Any]) -> float:
     """``bridge.video_conversion_max_mb``: 0, null or blank turns it off."""
     value = raw.get("video_conversion_max_mb", 10)
@@ -613,6 +635,8 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         client_picture=str(bridge_raw.get("client_picture", BridgeSection.client_picture) or "").strip(),
         client_website=str(bridge_raw.get("client_website", BridgeSection.client_website) or "").strip(),
         ghost_room_join_rule=_choice(bridge_raw, "ghost_room_join_rule", ("public", "invite", "knock"), "knock"),
+        ghost_room_invite_level=_invite_level(bridge_raw, "ghost_room_invite_level"),
+        profile_room_invite_level=_invite_level(bridge_raw, "profile_room_invite_level"),
         world_readable_remote_rooms=bool(bridge_raw.get("world_readable_remote_rooms", False)),
         accept_federated_knocks=bool(bridge_raw.get("accept_federated_knocks", False)),
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),

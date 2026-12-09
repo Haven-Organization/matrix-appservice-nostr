@@ -53,8 +53,9 @@ _BIO_LIMIT = 2000
 def link_bot(config: Any, user: str) -> str:
     """The bot the widget invites into a room to be adopted. Always the
     primary bot, for users of an additional domain too: a domain's own bot
-    only greets its users and keeps their notifications room, and Profile
-    Rooms stay with the primary bot (``bridge.domain_bots``)."""
+    greets its users, keeps their notifications room and invites them into
+    rooms, but Profile Rooms stay with the primary bot
+    (``bridge.domain_bots``)."""
     return bot_mxid(config)
 
 

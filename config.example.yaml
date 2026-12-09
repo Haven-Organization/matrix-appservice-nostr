@@ -59,6 +59,10 @@ bridge:
   # notifications_room_as_dm: true      # false: an ordinary room, not a DM with the bot
   # local_profile_room_join_rule: knock   # knock | invite | public
   # ghost_room_join_rule: knock           # knock | invite | public
+  # Power level needed to invite into Profile Rooms and Remote User Rooms
+  # (0-100). 10 is Haven's "Trusted" level.
+  # profile_room_invite_level: 10
+  # ghost_room_invite_level: 10
   # world_readable_remote_rooms: false
   # accept_federated_knocks: false
   # dm_rooms_as_direct: false

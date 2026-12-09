@@ -96,17 +96,22 @@ class FakeHomeserver(HomeserverClient):
 
     async def create_room(self, *, as_user_id, name=None, topic=None, invite=None, avatar_mxc=None, room_type=None,
                           power_level_users=None, power_level_events=None, is_direct=False, preset="private_chat",
-                          join_rule=None, join_rule_allow=None, history_visibility=None, initial_state=None):
+                          join_rule=None, join_rule_allow=None, history_visibility=None, initial_state=None,
+                          power_level_invite=None):
         room_id = f"!room{next(self._ids)}:example.org"
         self.created.append({"room_id": room_id, "name": name, "invite": invite, "room_type": room_type,
                              "power_level_users": power_level_users, "power_level_events": power_level_events,
                              "join_rule": join_rule, "join_rule_allow": join_rule_allow, "is_direct": is_direct, "initial_state": initial_state,
-                             "avatar_mxc": avatar_mxc, "preset": preset})
+                             "avatar_mxc": avatar_mxc, "preset": preset,
+                             "power_level_invite": power_level_invite})
         room = self._room(room_id)
         room["members"].add(as_user_id)
         self._store(room_id, "m.room.create", {"type": room_type} if room_type else {}, as_user_id, "")
         users = {as_user_id: 100, **(power_level_users or {})}
-        self._store(room_id, "m.room.power_levels", {"users": users, "events": power_level_events or {}}, as_user_id, "")
+        levels = {"users": users, "events": power_level_events or {}}
+        if power_level_invite is not None:
+            levels["invite"] = power_level_invite
+        self._store(room_id, "m.room.power_levels", levels, as_user_id, "")
         if join_rule:
             self._store(room_id, "m.room.join_rules", {"join_rule": join_rule, **({"allow": join_rule_allow} if join_rule_allow else {})}, as_user_id, "")
         for state in initial_state or []:

@@ -472,7 +472,8 @@ async def open_dm(app: FastAPI, local: NostrId, pubkey: str) -> str:
     """``[dm``: the DM room with an account, the user (re-)invited."""
     remote = await remotes.get_or_create_remote(app, pubkey)
     room_id = await ensure_dm_room(app, local, remote)
-    await invite_to_room(app, room_id, local.matrix_user_id)
+    # Always the bot, never a domain's own bot: a DM room stays as it was made.
+    await invite_to_room(app, room_id, local.matrix_user_id, via_domain_bot=False)
     return room_id
 
 

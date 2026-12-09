@@ -418,3 +418,309 @@ def test_a_grantee_never_gets_a_domain_users_name(client, homeserver):
     assert run(client, ids.check_new_name, client.app, "nobody@example.com", OUTSIDER) is None
     # The domain's own user keeps theirs.
     assert run(client, ids.check_new_name, client.app, "alice@example.com", ALICE_COM) is None
+
+
+# Inviting: a domain bot invites its own users into bridge rooms
+# (bridge.inviting), and the invite level settings.
+
+GHOST = "@nostr_abc:example.org"
+
+
+def _inviter(client, default, invitee):
+    from bridge.inviting import inviter_for
+
+    return run(client, inviter_for, client.app, default, invitee)
+
+
+def test_who_invites_whom(client):
+    # A user of the domain's server name: its bot, whoever would invite.
+    assert _inviter(client, BOT, ALICE_COM) == COM_BOT
+    assert _inviter(client, GHOST, ALICE_COM) == COM_BOT
+    assert _inviter(client, COM_BOT, ALICE_COM) == COM_BOT
+    # A user of the primary server name: as before.
+    assert _inviter(client, BOT, "@q:example.org") == BOT
+    assert _inviter(client, GHOST, "@q:example.org") == GHOST
+    # Another homeserver's user: only a grantee whose IDs go on the domain.
+    assert _inviter(client, BOT, OUTSIDER) == BOT
+    _grant(client, OUTSIDER)
+    assert _inviter(client, BOT, OUTSIDER) == COM_BOT
+    _grant(client, "@carol:other.org", tier="banned")
+    assert _inviter(client, BOT, "@carol:other.org") == BOT
+    _grant(client, "@dave:other.org", domain=None)
+    assert _inviter(client, BOT, "@dave:other.org") == BOT
+
+
+def _room_by_bot(homeserver, *, invite_level=50, version=None):
+    room = f"!r{next(_txn)}:example.org"
+    homeserver._room(room)["members"].add(BOT)
+    homeserver._store(room, "m.room.create", {"room_version": version} if version else {}, BOT, "")
+    users = {} if version == "12" else {BOT: 100}
+    homeserver._store(room, "m.room.power_levels", {"users": users, "invite": invite_level}, BOT, "")
+    return room
+
+
+def _ready(client, room, helper=BOT):
+    from bridge.inviting import ensure_bot_can_invite
+
+    return run(client, ensure_bot_can_invite, client.app, room, COM_BOT, helper)
+
+
+def test_the_domain_bot_joins_and_is_raised_to_the_invite_level(client, homeserver):
+    room = _room_by_bot(homeserver)
+    assert _ready(client, room)
+    assert (room, COM_BOT) in homeserver.joined
+    assert not [i for i in homeserver.invited_by if i[1] == COM_BOT]  # joined on its own
+    levels = homeserver.state_of(room, "m.room.power_levels")
+    assert levels["users"][COM_BOT] == 50 and levels["users"][BOT] == 100 and levels["invite"] == 50
+    assert homeserver._room(room)["state"][("m.room.power_levels", "")]["sender"] == BOT
+    # Never recorded as its room: the bot still acts as itself there.
+    assert run(client, client.app.state.room_bots.get, room) is None
+    # Already able: nothing more.
+    before = homeserver._room(room)["state"][("m.room.power_levels", "")]["event_id"]
+    assert _ready(client, room)
+    assert homeserver._room(room)["state"][("m.room.power_levels", "")]["event_id"] == before
+
+
+def test_a_domain_bot_that_cannot_join_is_invited(client, homeserver, monkeypatch):
+    from bridge.homeserver_client import HomeserverError
+
+    room = _room_by_bot(homeserver, invite_level=0)
+    real_join = homeserver.join_room
+    refused = []
+
+    async def join_room(room_id, *, as_user_id):
+        if as_user_id == COM_BOT and not refused:
+            refused.append(room_id)
+            raise HomeserverError(403, "M_FORBIDDEN", "You are not invited to this room.")
+        await real_join(room_id, as_user_id=as_user_id)
+
+    monkeypatch.setattr(homeserver, "join_room", join_room)
+    assert _ready(client, room)
+    assert (room, COM_BOT, BOT) in homeserver.invited_by and (room, COM_BOT) in homeserver.joined
+    # Invite level 0: no power needed.
+    assert COM_BOT not in homeserver.state_of(room, "m.room.power_levels")["users"]
+
+
+def test_room_v12_creators_raise_the_domain_bot(client, homeserver):
+    room = _room_by_bot(homeserver, version="12")
+    assert _ready(client, room)
+    levels = homeserver.state_of(room, "m.room.power_levels")
+    assert levels["users"] == {COM_BOT: 50}
+
+
+def test_without_power_the_usual_inviter_invites(client, homeserver):
+    from bridge.inviting import invite_into_bridge_room
+
+    room = _room_by_bot(homeserver)
+    homeserver._room(room)["members"].add(GHOST)
+    homeserver._room(room)["members"].discard(BOT)  # nobody with power but the ghost, at 0
+    assert not _ready(client, room, helper=GHOST)
+    assert run(client, invite_into_bridge_room, client.app, room, ALICE_COM, GHOST) == GHOST
+    assert homeserver.invited_by[-1] == (room, ALICE_COM, GHOST)
+    # A room made on another homeserver: as before, without joining it.
+    elsewhere = f"!far{next(_txn)}:other.org"
+    homeserver._room(elsewhere)["members"].add(BOT)
+    homeserver._store(elsewhere, "m.room.create", {}, "@someone:other.org", "")
+    assert run(client, invite_into_bridge_room, client.app, elsewhere, ALICE_COM, BOT) == BOT
+    assert (elsewhere, COM_BOT) not in homeserver.joined
+
+
+def test_a_domain_user_is_invited_into_their_rooms_by_their_bot(client, homeserver, relay_pool):
+    from bridge.nostr import nip19
+    from tests.test_federation import Stranger, command
+
+    alice = create_id_for(client, ALICE_COM)
+    profile_room = alice.profile_room_id
+    rooms = run(client, client.app.state.repository.get_user_rooms, ALICE_COM)
+    assert (profile_room, ALICE_COM, COM_BOT) in homeserver.invited_by
+    assert (rooms.space_room_id, ALICE_COM, COM_BOT) in homeserver.invited_by
+    assert not [c for c in homeserver.created if c["room_id"] in (profile_room, rooms.space_room_id) and c["invite"]]
+    # The rooms stay the bot's.
+    for room in (profile_room, rooms.space_room_id):
+        assert homeserver._room(room)["state"][("m.room.create", "")]["sender"] == BOT
+        assert run(client, client.app.state.room_bots.get, room) is None
+    # Following: the Remote User Room's invite too.
+    stranger = Stranger()
+    command(client, f"[follow {nip19.npub_encode(stranger.pubkey)}", sender=ALICE_COM)
+    remote = run(client, client.app.state.repository.get_remote_account, stranger.pubkey)
+    assert (remote.room_id, ALICE_COM, COM_BOT) in homeserver.invited_by
+    assert run(client, client.app.state.room_bots.get, remote.room_id) is None
+    # A DM room: always the bot.
+    command(client, f"[dm {nip19.npub_encode(stranger.pubkey)}", sender=ALICE_COM)
+    dm_room = run(client, client.app.state.repository.get_dm_room, alice.id, stranger.pubkey)
+    assert dm_room and not [i for i in homeserver.invited_by if i[0] == dm_room and i[2] == COM_BOT]
+    assert (dm_room, COM_BOT) not in homeserver.joined
+    # A user of the primary server name: the bot, as before.
+    q = create_id_for(client, "@q:example.org")
+    assert not [i for i in homeserver.invited_by if i[0] == q.profile_room_id and i[2] == COM_BOT]
+
+
+def create_id_for(client, user, name=None):
+    from tests.test_federation import create_id
+
+    return create_id(client, user=user, name=name)
+
+
+def _member(room, user, membership, sender=None):
+    return {"type": "m.room.member", "event_id": f"$mem{next(_txn)}", "room_id": room, "sender": sender or user,
+            "state_key": user, "content": {"membership": membership}}
+
+
+def test_a_knock_is_let_in_by_the_knockers_bot(client, homeserver, relay_pool):
+    _q, _alice, _raw, remote, _mirrored = _followed_post_for(client, homeserver, relay_pool)
+    _transact(client, _member(remote.room_id, ALICE_COM, "knock"))
+    assert (remote.room_id, ALICE_COM, COM_BOT) in homeserver.invited_by
+    assert run(client, client.app.state.room_bots.get, remote.room_id) is None
+    # A Profile Room owner's own knock, too.
+    alice = create_id_for(client, ALICE_COM)
+    homeserver.invited_by.clear()
+    _transact(client, _member(alice.profile_room_id, ALICE_COM, "knock"))
+    assert homeserver.invited_by == [(alice.profile_room_id, ALICE_COM, COM_BOT)]
+
+
+def _followed_post_for(client, homeserver, relay_pool):
+    from tests.test_federation import _followed_post
+
+    return _followed_post(client, homeserver, relay_pool)
+
+
+def test_invites_from_the_bridge_are_accepted_quietly(client, homeserver):
+    room = f"!quiet{next(_txn)}:example.org"
+    homeserver.room_state[(room, "m.room.encryption")] = {"algorithm": "m.megolm.v1.aes-sha2"}
+    for inviter in (BOT, GHOST):
+        _transact(client, _invite(room, inviter), token=COM_HS_TOKEN)
+    assert homeserver.joined.count((room, COM_BOT)) == 2
+    assert run(client, client.app.state.room_bots.get, room) is None
+    assert _by(homeserver, room) == [] and homeserver.left == []
+    # Its leaving changes nothing either.
+    _transact(client, _member(room, COM_BOT, "leave", sender=BOT), token=COM_HS_TOKEN)
+    assert run(client, client.app.state.room_bots.get, room) is None and _by(homeserver, room) == []
+
+
+def test_domain_bots_join_the_backstage_space(repository, homeserver, relay_pool):
+    from bridge.backstage_space import (
+        ensure_backstage_space,
+        join_domain_bots_to_backstage_space,
+    )
+
+    config = parse_config(raw_config(bridge={"additional_domains": EXTRA, "backstage_space_enabled": True}))
+    with make_client(config, repository, homeserver, relay_pool) as client:
+        assert run(client, join_domain_bots_to_backstage_space, client.app) == 1
+        space = run(client, ensure_backstage_space, client.app)
+        assert (space, COM_BOT, BOT) in homeserver.invited_by and COM_BOT in homeserver._room(space)["members"]
+        assert run(client, client.app.state.room_bots.get, space) is None
+        # Safe to repeat (the fake keeps no member state: invited again, joined again).
+        assert run(client, join_domain_bots_to_backstage_space, client.app) == 1
+
+
+def test_switching_the_backstage_space_on_joins_the_domain_bots(client, homeserver):
+    from dataclasses import replace
+
+    from bridge.backstage_space import ensure_backstage_space
+    from bridge.bridge_settings import reapply
+
+    old = client.app.state.config
+    new = replace(old, bridge=replace(old.bridge, backstage_space_enabled=True))
+    client.app.state.config = new
+    run(client, reapply, client.app, old, new)
+    settle(client)
+    space = run(client, ensure_backstage_space, client.app)
+    assert COM_BOT in homeserver._room(space)["members"]
+
+
+def test_new_rooms_get_the_invite_levels(client, homeserver, relay_pool):
+    from dataclasses import replace
+
+    q, _alice, _raw, remote, _mirrored = _followed_post_for(client, homeserver, relay_pool)
+    assert homeserver.state_of(q.profile_room_id, "m.room.power_levels")["invite"] == 10
+    assert homeserver.state_of(remote.room_id, "m.room.power_levels")["invite"] == 10
+    config = client.app.state.config
+    client.app.state.config = replace(config, bridge=replace(config.bridge, profile_room_invite_level=25,
+                                                             ghost_room_invite_level=40))
+    second = create_id_for(client, "@q:example.org", name="qtwo")
+    assert second.id != q.id
+    created = {c["room_id"]: c for c in homeserver.created}
+    assert created[second.profile_room_id]["power_level_invite"] == 25
+    from bridge.nostr import nip19
+    from tests.test_federation import Stranger, command
+
+    stranger = Stranger()
+    command(client, f"[follow {nip19.npub_encode(stranger.pubkey)}")
+    other = run(client, client.app.state.repository.get_remote_account, stranger.pubkey)
+    assert homeserver.state_of(other.room_id, "m.room.power_levels")["invite"] == 40
+
+
+def test_invite_level_settings_parse_and_are_live():
+    from bridge.bridge_settings import _REGISTRY
+    from bridge.config import ConfigError
+
+    parsed = parse_config(raw_config())
+    assert parsed.bridge.profile_room_invite_level == 10 and parsed.bridge.ghost_room_invite_level == 10
+    for key in ("profile_room_invite_level", "ghost_room_invite_level"):
+        assert getattr(parse_config(raw_config(bridge={key: 0})).bridge, key) == 0
+        with pytest.raises(ConfigError):
+            parse_config(raw_config(bridge={key: 101}))
+        setting = _REGISTRY[f"bridge.{key}"]
+        assert setting.editable and setting.value_type == "int"
+
+
+def _set_invite(homeserver, room, level, users=None):
+    levels = dict(homeserver.state_of(room, "m.room.power_levels"))
+    levels["invite"] = level
+    if users:
+        levels["users"] = {**levels["users"], **users}
+    homeserver._store(room, "m.room.power_levels", levels, BOT, "")
+
+
+def test_an_existing_rooms_invite_level_is_brought_in_line(client, homeserver, relay_pool):
+    from bridge import inviting
+
+    q, _alice, _raw, remote, _mirrored = _followed_post_for(client, homeserver, relay_pool)
+    room = q.profile_room_id
+    homeserver._room(room)["members"].add(COM_BOT)
+    _set_invite(homeserver, room, 0, {COM_BOT: 0})
+    # The bridge's own users' member events don't count.
+    for who in (BOT, COM_BOT, remote.ghost_user_id):
+        _transact(client, _member(room, who, "join"))
+    assert homeserver.state_of(room, "m.room.power_levels")["invite"] == 0
+    _transact(client, _member(room, "@friend:example.org", "join"))
+    levels = homeserver.state_of(room, "m.room.power_levels")
+    assert levels["invite"] == 10 and levels["users"][COM_BOT] == 10
+    assert levels["users"]["@q:example.org"] == 99 and levels["users"][BOT] == 100
+    # Once per room per cooldown.
+    _set_invite(homeserver, room, 50)
+    _transact(client, _member(room, "@friend:example.org", "leave"))
+    assert homeserver.state_of(room, "m.room.power_levels")["invite"] == 50
+    client.app.state.invite_level_checked[room] -= inviting.RESYNC_COOLDOWN_SECONDS
+    _transact(client, _member(room, "@friend:example.org", "join"))
+    assert homeserver.state_of(room, "m.room.power_levels")["invite"] == 10
+    # A Remote User Room, with its own setting.
+    _set_invite(homeserver, remote.room_id, 0)
+    _transact(client, _member(remote.room_id, "@friend:example.org", "join"))
+    assert homeserver.state_of(remote.room_id, "m.room.power_levels")["invite"] == 10
+    # Any other room is left alone.
+    other = _room_by_bot(homeserver, invite_level=0)
+    _transact(client, _member(other, "@friend:example.org", "join"))
+    assert homeserver.state_of(other, "m.room.power_levels")["invite"] == 0
+
+
+def test_group_power_levels_keep_a_domain_bots_level(client, homeserver):
+    from bridge.groups import Group, _power_levels
+
+    room = _room_by_bot(homeserver)
+    _set_invite(homeserver, room, 50, {COM_BOT: 50, "@old:example.org": 50})
+    run(client, _power_levels, client.app, Group(relay="wss://groups.example", id="g", room=room))
+    users = homeserver.state_of(room, "m.room.power_levels")["users"]
+    assert users == {BOT: 100, COM_BOT: 50}
+
+
+def test_a_linked_profile_rooms_invite_level_is_left_alone(client, homeserver):
+    from bridge.inviting import resync_invite_level
+
+    q = create_id_for(client, "@q:example.org")
+    room = q.profile_room_id
+    _set_invite(homeserver, room, 0)
+    # As if the owner had made the room and linked it.
+    homeserver._store(room, "m.room.create", {}, "@q:example.org", "")
+    assert not run(client, resync_invite_level, client.app, room)
+    assert homeserver.state_of(room, "m.room.power_levels")["invite"] == 0

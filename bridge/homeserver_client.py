@@ -249,10 +249,12 @@ class HomeserverClient:
         join_rule_allow: list[dict[str, Any]] | None = None,
         history_visibility: str | None = None,
         initial_state: list[dict[str, Any]] | None = None,
+        power_level_invite: int | None = None,
     ) -> str:
         """Create a room as ``as_user_id``. Returns the room ID.
 
-        ``power_level_users`` is applied on top of the defaults. The creator
+        ``power_level_users`` is applied on top of the defaults, and
+        ``power_level_invite`` (the level needed to invite) too. The creator
         must not be given a level in a v12+ room (creators are implicitly
         above every level there) but must be listed in an older one, so that
         is handled here."""
@@ -287,6 +289,8 @@ class HomeserverClient:
             override["users"] = users
         if power_level_events:
             override["events"] = dict(power_level_events)
+        if power_level_invite is not None:
+            override["invite"] = power_level_invite
         if override:
             body["power_level_content_override"] = override
         result = await self._request("POST", "/_matrix/client/v3/createRoom", json_body=body, as_user_id=as_user_id)
