@@ -2,8 +2,8 @@
 
 A message is a command when it starts with the command prefix (`[` by default, `appservice.command_prefix`) followed straight away by a command, or when it tags the bot (`@nostrbot:example.org status`). Only the first line counts, and case doesn't matter. A `[` followed by anything else (`[citation needed]`) is an ordinary message. A command sent in a Profile Room is never published.
 
-- Every command **except `[help` and `[delete profile`** only works for users of the bridge's own homeserver, unless a bridge admin has allowed them: an exact MXID or a whole homeserver (see [`[allow`](#allow-mxidhomeserverroom-value-fullshadow)). Anyone else is told commands aren't available to them. The whole feature can be switched off with `bridge.third_party_access` (on by default, see [CONFIG.md](CONFIG.md)). This stops someone on another server from squatting names on your domain or using your bridge's reputation, while letting an admin open it up to people they trust.
-- An allowed user of another homeserver gets one of two tiers, set per grant: **shadow** (the default): `[follow`, `[join` and replying, reacting and voting, as a Nostr ID the bridge makes for them that always mirrors their Matrix display name and avatar; no `[create profile`/`[create room`/`[link`/`[unlink`/`[rename`, no `[dm`, no `[backfill`. Or **full**: the ability to make their own profiles with `[create profile`, after which they're like a local user. A local user goes through the same shadow stage automatically, with no grant involved: it's how every ID starts until `[create profile` (see [Shadow IDs](#shadow-ids)).
+- Every command **except `[help` and `[delete profile`** only works for users of the bridge's own homeserver, unless a bridge admin has allowed them: an exact MXID or a whole homeserver (see [`[allow`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only)). Anyone else is told commands aren't available to them. The whole feature can be switched off with `bridge.third_party_access` (on by default, see [CONFIG.md](CONFIG.md)). This stops someone on another server from squatting names on your domain or using your bridge's reputation, while letting an admin open it up to people they trust.
+- An allowed user of another homeserver gets one of three tiers, set per grant: **shadow** (the default): `[follow`, `[join` and replying, reacting and voting, as a Nostr ID the bridge makes for them that always mirrors their Matrix display name and avatar; no `[create profile`/`[create room`/`[link`/`[unlink`/`[rename`, no `[dm`, no `[backfill`. Or **full**: the ability to make their own profiles with `[create profile`, after which they're like a local user. Or **matrix-only**: into the bridge's rooms, but no Nostr identity, nothing they do bridged and no commands but `[help`. A local user goes through the same shadow stage automatically, with no grant involved: it's how every ID starts until `[create profile` (see [Shadow IDs](#shadow-ids)).
 
 The same sections are shown by `[help`, laid out like matrix-appservice-activitypub's. Keep this file and `_help_sections` in `bridge/commands.py` in sync.
 
@@ -44,7 +44,7 @@ Where a command takes an `<account>`, any of these work: `npub1…`, `nprofile1�
   - [`[ban <npub, handle or IP> [duration] [purge] [reason]`](#ban-npub-handle-or-ip-duration-purge-reason)
   - [`[unban <npub, handle or IP>`](#unban-npub-handle-or-ip)
   - [`[bans`](#bans)
-  - [`[allow`](#allow-mxidhomeserverroom-value-fullshadow)
+  - [`[allow`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only)
   - [`[disallow`](#disallow-mxidhomeserverroom-value)
   - [`[allowed`](#allowed)
 - [⚠️ Danger Zone](#️-danger-zone)
@@ -126,7 +126,7 @@ Following, messaging, and everyday commands. These act as your Active identity, 
 
 Without a section, lists the sections with a line about each. `[help <section>` shows that section's commands, as a table: `[help profile`, `[help general`, `[help advanced`, `[help admin` (bridge admins only) or `[help danger`. `[help all` shows every section but Admin.
 
-Help only lists what you can run. The Admin section is shown to bridge admins only. A third party at shadow tier doesn't see the commands that tier blocks, and one without a grant (or while third-party access is off) sees only `[help`, asides and `[delete profile`. A section with nothing left in it isn't listed, and asking for it shows the list of sections, as an unknown section name does.
+Help only lists what you can run. The Admin section is shown to bridge admins only. A third party at shadow tier doesn't see the commands that tier blocks; one at matrix-only tier sees only `[help`, asides and (if they have an ID from an earlier tier) `[delete profile`; and one without a grant (or while third-party access is off) sees only `[help`, asides and `[delete profile`. A section with nothing left in it isn't listed, and asking for it shows the list of sections, as an unknown section name does.
 
 ### `[ <message>`
 
@@ -178,11 +178,11 @@ Making and running Concord communities (the encrypted, Discord-style communities
 - It works in a community you made here, and in one you joined where your identity has a role that can manage channels. A joined community has to be one from before Concord's staff keys, as made by older versions of Armada; newer ones aren't supported yet.
 - `in <community>` names the community, by its full name (any case). Leave it out if you manage channels in only one, or if the room is already in the community's Space.
 - The room keeps its name, avatar, join rules and power levels, and is added to the community's Space. Its topic becomes the channel's topic.
-- Messages from then on go to the channel; earlier ones stay in Matrix. Anyone on this homeserver who talks there joins the community with their Nostr identity (a shadow one is made for anyone without one). People from other homeservers need [`[allow room`](#allow-mxidhomeserverroom-value-fullshadow) there too.
+- Messages from then on go to the channel; earlier ones stay in Matrix. Anyone on this homeserver who talks there joins the community with their Nostr identity (a shadow one is made for anyone without one). People from other homeservers need [`[allow room`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only) there too.
 - Nobody is invited to it: like every channel, it's listed in the community's Space, and members join it from there if they want.
 - You have to be able to change the room's settings. It can't be end-to-end encrypted, or already bridged as something else.
 
-**`[concord move <channel> [in <community>]`**, run in a room you moderate (or anywhere, by a bridge admin), makes that room a channel's Matrix side in place of the room it has, in any community you're in (not only ones you manage: nothing changes in the community itself). The new room goes into the community's Space and the old one comes out of it, keeping its history; nothing said there reaches the community any more. The new room can be on another homeserver once the bot is in it, as long as it isn't end-to-end encrypted; people from other homeservers need [`[allow room`](#allow-mxidhomeserverroom-value-fullshadow) there before their messages go out.
+**`[concord move <channel> [in <community>]`**, run in a room you moderate (or anywhere, by a bridge admin), makes that room a channel's Matrix side in place of the room it has, in any community you're in (not only ones you manage: nothing changes in the community itself). The new room goes into the community's Space and the old one comes out of it, keeping its history; nothing said there reaches the community any more. The new room can be on another homeserver once the bot is in it, as long as it isn't end-to-end encrypted; people from other homeservers need [`[allow room`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only) there before their messages go out.
 
 **`[concord rename <new name>`**, run in a channel's room, renames the channel in the community. It needs the same right as adding one. A room you attached keeps its own Matrix name.
 
@@ -297,13 +297,13 @@ Lifts a ban, including an automatic one.
 
 Lists the current bans, manual and automatic, with when each ends and why.
 
-### `[allow mxid|homeserver|room <value> [full|shadow]`
+### `[allow mxid|homeserver|room <value> [full|shadow|matrix-only]`
 
-**Syntax:** `[allow mxid @user:example.org [full|shadow] [domain <domain>]`, `[allow homeserver example.org [full|shadow] [domain <domain>]` (the tier is `shadow` if you don't say), or `[allow room [!roomid:example.org|#alias:example.org]` (no tier: always `shadow`; the room is optional).
+**Syntax:** `[allow mxid @user:example.org [full|shadow|matrix-only] [domain <domain>]`, `[allow homeserver example.org [full|shadow|matrix-only] [domain <domain>]` (the tier is `shadow` if you don't say), or `[allow room [!roomid:example.org|#alias:example.org]` (no tier: always `shadow`; the room is optional).
 
 Lets users of another homeserver use the bridge:
 
-- `mxid`/`homeserver`: one Matrix user, or everyone on a homeserver, at `full` (their own Profile Rooms, DMs, every command) or `shadow` (a Nostr ID the bridge makes for them, mirroring their Matrix display name and avatar; `[follow`, `[join`, replying and reacting everywhere, but nothing that makes or changes a profile). An `mxid` grant takes effect at once. A `homeserver` grant (trusting everyone on a server you don't control) asks for a **confirm** reply first, which must come from a bridge admin.
+- `mxid`/`homeserver`: one Matrix user, or everyone on a homeserver, at `full` (their own Profile Rooms, DMs, every command) or `shadow` (a Nostr ID the bridge makes for them, mirroring their Matrix display name and avatar; `[follow`, `[join`, replying and reacting everywhere, but nothing that makes or changes a profile) or `matrix-only` (see below). An `mxid` grant takes effect at once. A `homeserver` grant (trusting everyone on a server you don't control) asks for a **confirm** reply first, which must come from a bridge admin.
 - `room`: anyone at all, from any homeserver, gets a shadow ID just by replying, reacting or voting in this one already-bridged room, with no vetting of who they are or where they're from. Always `shadow`, and **only** for that room and only for those passive things: it does **not** let them run commands, not even `[follow` (that would follow an account as this bridge, into a room the grant was never meant to cover). Getting in through one room's grant gives nothing in any other room. It's stored even if the bot isn't in the room yet (you're warned, and it applies once the bot is). Takes a room ID, a `#alias:example.org`, or nothing at all, meaning the room you're in, as long as the bridge already uses it for something (a Profile Room, an account's room, a DM, a Concord channel, a group, ...).
 
 - `domain <domain>` (`mxid` and `homeserver` only, one of the bridge's domains: `bridge.domain` or one of `bridge.additional_domains`): the domain the granted users' **new** Nostr IDs go on. Their default name keeps their homeserver in it wherever it is (`@alice:other.org` gets `alice_other.org@example.com`), so it is never the name of that domain's own users; that domain's names are separate from the primary's. Leave it out to keep the grant's current domain (none means the primary domain); name `bridge.domain` to go back to the primary. Their own `mxid` grant's domain counts first, then their homeserver grant's. Users of a homeserver that has an additional domain of its own always get that one. IDs they already have never move: `[rename` keeps an ID on its domain. A room grant can't take a domain, and a ban clears it. Re-running `[allow` to change only the domain still sets the tier, so say `full` again if it was.
@@ -312,11 +312,13 @@ The most specific grant wins: an `mxid` grant (a ban included, see `[disallow`) 
 
 Granting `full` only allows making a profile; it doesn't make one. Until they run `[create profile`, a full-granted user acts through their shadow ID like anyone else.
 
+`matrix-only` is the most limited grant: the user gets into the bridge's rooms like anyone granted (their knocks on account rooms are accepted, by their domain's bot where their grant's domain has one), but has no Nostr identity at all. No shadow ID is ever made for them, and nothing they do (messages, replies, reactions, edits, poll votes, game moves, leaving an account's room) goes out to Nostr. Every command but `[help` is refused with "Your access to this bridge is Matrix-only: you can join its rooms, but nothing you do is bridged.", and so is every widget action (they can sign in to browse). They get no welcome when they start a chat with the bot, and no Notifications room. As with any tier, the most specific grant wins, so a `matrix-only` `mxid` or `homeserver` grant also outranks a `room` grant: their replies in a granted room stay in Matrix too. An ID they already have from an earlier tier isn't deleted; it is simply unused (nothing it had goes out, not even profile updates) until they're granted `shadow` or `full` again, and `[delete profile` stays available to them.
+
 ### `[disallow mxid|homeserver|room <value>`
 
 **Syntax:** `[disallow mxid @user:example.org`, `[disallow homeserver example.org`, or `[disallow room [!roomid:example.org|#alias:example.org]` (the room is optional, as for `[allow room`).
 
-For a `homeserver` or `room`, removes the grant, at once, no confirm needed. For an `mxid`, it **bans** that user instead: a stored ban that outranks any homeserver or room grant they'd otherwise get, so one bad actor can be kept out of an allowed homeserver or room. To lift a ban, `[allow mxid` them again at `full` or `shadow`.
+For a `homeserver` or `room`, removes the grant, at once, no confirm needed. For an `mxid`, it **bans** that user instead: a stored ban that outranks any homeserver or room grant they'd otherwise get, so one bad actor can be kept out of an allowed homeserver or room. To lift a ban, `[allow mxid` them again at `full`, `shadow` or `matrix-only`.
 
 Either way, nothing they already have is deleted: their IDs, keys, followers, follows and any Profile Room stay, just unused. A full ID that loses full access keeps its Profile Room, parked: its posts there stop going to Nostr and its profile goes back to mirroring Matrix, until full access is granted again. [`[delete profile`](#delete-profile-numberid) (which anyone with an ID can always run, allowed or not) actually removes an ID.
 
@@ -391,5 +393,5 @@ A shadow ID:
 
 `[create profile` (with no name) turns it into a full ID **in place**: same key, same handle, same followers, now with a Profile Room whose name and avatar start from your Matrix profile. An ID with a key you brought yourself is never given a mirrored profile: its profile is yours from before.
 
-A user of another homeserver needs a grant first (see [`[allow`](#allow-mxidhomeserverroom-value-fullshadow)), and at shadow tier can't run `[create profile`.
+A user of another homeserver needs a grant first (see [`[allow`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only)), and at shadow tier can't run `[create profile`.
 

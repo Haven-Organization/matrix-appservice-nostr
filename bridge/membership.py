@@ -135,9 +135,11 @@ async def maybe_handle_leave(request: Request, event: dict) -> bool:
     if await app.state.repository.get_remote_account_for_room(room_id) is None:
         return False
     from bridge.follows import unfollow_from_room
+    from bridge.shadow_ids import is_matrix_only
     from bridge.spaces import remove_room_from_space
 
-    done = await unfollow_from_room(app, user, room_id)
+    # At matrix-only, an ID kept from an earlier tier is unused: no unfollow goes out.
+    done = [] if await is_matrix_only(app, user) else await unfollow_from_room(app, user, room_id)
     await remove_room_from_space(app, user, room_id)
     if done:
         logger.info("%s left %s: unfollowed as %s", user, room_id, ", ".join(done))

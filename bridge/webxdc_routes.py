@@ -156,7 +156,7 @@ async def app_file(request: Request, game: str) -> Response:
 
 @router.websocket("/xdc/ws")
 async def player_socket(websocket: WebSocket) -> None:
-    from bridge import ids
+    from bridge import ids, shadow_ids
     from bridge import remote as remotes
     from bridge.nostr import nip19
     from bridge.widget import user_of_session
@@ -184,6 +184,8 @@ async def player_socket(websocket: WebSocket) -> None:
         await websocket.close()
         return
     player = await ids.active_id(app, user)
+    if player is not None and not await shadow_ids.still_allowed(app, player, ""):
+        player = None  # a third party whose grant no longer covers it (or is matrix-only): moves stay unsent
     if local is not None:
         # A room's own game: players are who they are in Matrix.
         relays: list[str] = []

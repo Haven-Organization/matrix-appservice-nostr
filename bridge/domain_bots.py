@@ -68,11 +68,14 @@ async def bot_for_granted_user(app: Any, user_id: str) -> str | None:
     """The domain bot that looks after ``user_id``: ``bot_for_user`` for a
     user of a domain's own server name, or, for a user of another
     homeserver with a grant of their own (``[allow``, any tier but a ban,
-    third-party access on), the bot of the domain their IDs go on
+    matrix-only included, third-party access on), the bot of the domain their IDs go on
     (``bridge.domains.user_domain``, their grant's domain included). None
     for anyone else. For their notifications room, which bot greets them,
     and who invites them into the bridge's rooms (``bridge.inviting``):
-    their Profile Rooms, spaces and ghosts stay the primary bot's."""
+    their Profile Rooms, spaces and ghosts stay the primary bot's. At
+    matrix-only it only invites them: no notifications room is made for
+    them (``notifications.ensure_notifications_room``) and they aren't
+    greeted (``appservice_routes._greets`` wants full)."""
     config = app.state.config
     found = bot_for_user(config, user_id)
     if found is not None:

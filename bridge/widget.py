@@ -78,6 +78,9 @@ async def require_grant(request: Request) -> None:
     tier = await shadow_ids.resolve_third_party_tier(request.app, user) if config.bridge.third_party_access else None
     if tier is None:
         raise HTTPException(403, f"This is only for users of {local_servers_text(config)}.")
+    if tier == shadow_ids.MATRIX_ONLY:
+        # Read-only: browsing (the GETs and _OPEN_TO_ALL above) and delete_profile.
+        raise HTTPException(403, shadow_ids.MATRIX_ONLY_REFUSAL)
     if tier != "full" and path not in _SHADOW_TIER:
         raise HTTPException(403, "Your access to this bridge doesn't include that.")
 
@@ -297,7 +300,7 @@ async def session(request: Request) -> JSONResponse:
         raise HTTPException(403, "Could not verify who you are.")
     # Any of this homeserver's server names is verified by it, as its own.
     foreign = not is_local_server(config, server)
-    outsider = False
+    outsider = read_only = False
     if not foreign:
         host = None if server.lower() == config.homeserver.server_name.lower() else server.lower()
         user = await request.app.state.homeserver.verify_openid_token(token, host=host)
@@ -307,14 +310,16 @@ async def session(request: Request) -> JSONResponse:
         from bridge import shadow_ids
 
         user = await widget_outsiders.verify(request, server, token)
-        granted = config.bridge.third_party_access and await shadow_ids.resolve_third_party_tier(request.app, user) is not None
-        outsider = not granted
+        tier = await shadow_ids.resolve_third_party_tier(request.app, user) if config.bridge.third_party_access else None
+        outsider = tier is None
+        read_only = tier == shadow_ids.MATRIX_ONLY
     else:
         raise HTTPException(403, f"This widget only works for accounts on {local_servers_text(config)}.")
     session_id = _new_session(user, foreign=foreign, outsider=outsider)
     return JSONResponse({
         "session_id": session_id, "matrix_user_id": user, "outsider": outsider,
-        "api": API_VERSION, "api_min": API_MIN,
+        # Matrix-only access: signed in to browse, but every action is refused.
+        "read_only": read_only, "api": API_VERSION, "api_min": API_MIN,
     })
 
 
@@ -386,15 +391,16 @@ async def _room_kind(app, user: str, room_id: str, owned) -> dict[str, Any]:
 async def _default_profile(app, user: str, owned) -> dict[str, Any]:
     """What a bare "create profile" would give the user, and whether they
     may: ``access`` is "eligible", "shadow" (a third party whose grant
-    doesn't include a profile), "not_enabled" (this server leaves them
-    out) or "none"."""
+    doesn't include a profile), "matrix-only" (one with no Nostr identity
+    at all: ``problem`` says so, which the shared page shows as it is),
+    "not_enabled" (this server leaves them out) or "none"."""
     from bridge import shadow_ids
 
     config = app.state.config
     access = "eligible" if ids.user_allowed(config, user) else "not_enabled"
     if shadow_ids.is_third_party(config, user):
         tier = await shadow_ids.resolve_third_party_tier(app, user) if config.bridge.third_party_access else None
-        access = {"full": access, "shadow": "shadow"}.get(tier or "", "none")
+        access = {"full": access, "shadow": "shadow", shadow_ids.MATRIX_ONLY: shadow_ids.MATRIX_ONLY}.get(tier or "", "none")
     local, _, server = user.removeprefix("@").partition(":")
     name = shadow_ids.default_id_name(config, user)
     if len(owned) == 1 and not owned[0].profile_room_id:
@@ -405,10 +411,13 @@ async def _default_profile(app, user: str, owned) -> dict[str, Any]:
             shown = (await app.state.homeserver.get_profile(user)).get("displayname")
         except HomeserverError:
             pass
+    no_identity = access in ("none", shadow_ids.MATRIX_ONLY)
     answer = {
-        "access": access, "handle": f"{local}@{server}" if access == "none" else domains.handle(config, name),
+        "access": access, "handle": f"{local}@{server}" if no_identity else domains.handle(config, name),
         "display_name": shown or local, "custom": access == "eligible",
     }
+    if access == shadow_ids.MATRIX_ONLY:
+        answer["problem"] = shadow_ids.MATRIX_ONLY_REFUSAL
     # For the combined Create Profile (bridge.create_profile): the user's
     # global Matrix profile, the bot to invite into a room to adopt, and the
     # flag the shared page checks for it.

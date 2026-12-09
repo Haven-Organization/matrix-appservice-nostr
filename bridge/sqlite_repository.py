@@ -238,8 +238,8 @@ CREATE TABLE IF NOT EXISTS processed_events (
 );
 
 -- Admin grants letting users of other homeservers use the bridge
--- ([allow). rule_type: mxid, homeserver or room; tier: full, shadow, or
--- banned (mxid rows only). domain: where the granted users' new IDs go
+-- ([allow). rule_type: mxid, homeserver or room; tier: full, shadow,
+-- matrix-only, or banned (mxid rows only). domain: where the granted users' new IDs go
 -- (NULL: the primary domain).
 CREATE TABLE IF NOT EXISTS third_party_allowlist (
     rule_type TEXT NOT NULL,

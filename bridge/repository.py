@@ -161,7 +161,8 @@ class ThirdPartyAllow:
 
     ``rule_type`` is ``mxid`` (one user), ``homeserver`` (everyone on a
     domain) or ``room`` (anyone whose event comes from that room: passive
-    content only, never commands). ``tier`` is ``full`` or ``shadow``, or
+    content only, never commands). ``tier`` is ``full``, ``shadow`` or
+    ``matrix-only`` (into the bridge's rooms, with nothing bridged), or
     for an ``mxid`` row ``banned``; a ``room`` row is always ``shadow``.
     The most specific row wins: mxid (ban included), then homeserver, then
     room. ``granted_by``/``granted_at`` are for the record only.

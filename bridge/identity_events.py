@@ -236,6 +236,10 @@ async def sync_identity(app: FastAPI, nostr_id: NostrId) -> list[Event]:
 
     One sync per ID at a time: a new Profile Room produces several state
     events at once, and two syncs racing would each sign a profile."""
+    from bridge.shadow_ids import is_matrix_only
+
+    if await is_matrix_only(app, nostr_id.matrix_user_id):
+        return []  # an ID kept from an earlier tier: unused, so nothing of it goes out
     async with _lock_for(app, nostr_id.id):
         # Re-read: a rename or room change may have landed while waiting.
         current = await app.state.repository.get_id(nostr_id.id)

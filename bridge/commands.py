@@ -263,11 +263,13 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
             "Admin",
             "Moderating the bridge's relay and who may use the bridge, gated to bridge admins.",
             [
-                (f"{p}allow mxid|homeserver|room <value> [full|shadow] [domain <domain>]",
+                (f"{p}allow mxid|homeserver|room <value> [full|shadow|matrix-only] [domain <domain>]",
                  "Let users of another homeserver use the bridge: one user (mxid) or a whole homeserver, at "
-                 '"full" access (their own Profile Rooms, DMs, everything) or "shadow" (the default: a Nostr '
+                 '"full" access (their own Profile Rooms, DMs, everything), "shadow" (the default: a Nostr '
                  "identity made for them that mirrors their Matrix name and avatar; following, replying and "
-                 "reacting, but no profile of their own). A homeserver asks for a confirm first. domain: which "
+                 'reacting, but no profile of their own) or "matrix-only" (they can join the bridge\'s rooms, '
+                 "but get no Nostr identity and nothing they do is bridged). A homeserver asks for a confirm "
+                 "first. domain: which "
                  "of the bridge's domains their new IDs go on (existing IDs stay put; leaving it out keeps the "
                  "grant's current one). room: anyone "
                  "replying, reacting or voting in that one already-bridged room, always shadow, never covering "
@@ -329,13 +331,18 @@ async def _help_viewer(app: FastAPI, sender: str) -> tuple[bool, Any]:
         return False, lambda _command: True
     standing = await _third_party_standing(app, sender)
     p = config.appservice.command_prefix
+    # At matrix-only, "[delete profile" is only for an ID kept from an earlier tier.
+    nothing_to_delete = standing == shadow_ids.MATRIX_ONLY and not await app.state.repository.list_ids_for_user(sender)
 
     def can_run(command: str) -> bool:
         words = command[len(p):].split(None, 1) if command.startswith(p) else []
         keyword = words[0].lower() if words else ""
         if keyword == "help" or keyword not in _COMMAND_KEYWORD_SET:
             return True  # "[help" itself and asides are open to anyone
-        return _third_party_refusal(config, standing, keyword, words[1] if len(words) > 1 else "") is None
+        argument = words[1] if len(words) > 1 else ""
+        if nothing_to_delete and keyword == "delete":
+            return False
+        return _third_party_refusal(config, standing, keyword, argument) is None
 
     return False, can_run
 
@@ -1043,8 +1050,8 @@ _SHADOW_TIER_BLOCKED_EXACT = frozenset({("create", "profile"), ("create", "id"),
 
 async def _third_party_standing(app: FastAPI, sender: str) -> str | None:
     """Where a third party stands for commands: ``"off"`` (third-party
-    access is off), ``"full"``, ``"shadow"``, or ``None`` (no grant of
-    their own, or banned)."""
+    access is off), ``"full"``, ``"shadow"``, ``"matrix-only"``, or
+    ``None`` (no grant of their own, or banned)."""
     if not app.state.config.bridge.third_party_access:
         return "off"
     return await shadow_ids.resolve_third_party_tier(app, sender)
@@ -1062,6 +1069,8 @@ def _third_party_refusal(config: Any, standing: str | None, keyword: str, argume
         return "Third-party access is currently disabled."
     if standing is None:
         return f"Commands are only available to users on {local_servers_text(config)}."
+    if standing == shadow_ids.MATRIX_ONLY:
+        return shadow_ids.MATRIX_ONLY_REFUSAL
     if standing == "shadow":
         p = config.appservice.command_prefix
         if keyword in _SHADOW_TIER_BLOCKED_ANY_ARG:
@@ -1074,8 +1083,9 @@ def _third_party_refusal(config: Any, standing: str | None, keyword: str, argume
 async def _third_party_refused(app: FastAPI, room_id: str, sender: str, keyword: str, argument: str) -> bool:
     """The command gate. Users of this homeserver pass. A third party needs
     third-party access on and their own grant (mxid or homeserver: a room
-    grant never covers commands, see ``bridge.shadow_ids``), and at shadow
-    tier can't run the commands that make or change a profile. ``[delete
+    grant never covers commands, see ``bridge.shadow_ids``); at shadow
+    tier they can't run the commands that make or change a profile, and at
+    matrix-only tier nothing but ``[help`` (run before this gate). ``[delete
     profile`` is exempt: revoking a grant never deletes an ID, so its owner
     must always be able to delete it themselves. True if refused (and
     told)."""
@@ -1095,7 +1105,7 @@ async def _third_party_refused(app: FastAPI, room_id: str, sender: str, keyword:
 
 
 _ALLOW_RULE_TYPES = ("mxid", "homeserver", "room")
-_ALLOW_TIERS = ("full", "shadow")
+_ALLOW_TIERS = shadow_ids.GRANT_TIERS
 _MXID_RE = re.compile(r"^@[^:\s]+:[A-Za-z0-9.\-]+(?::\d+)?$")
 _ROOM_ID_RE = re.compile(r"^![^:\s]+:[A-Za-z0-9.\-]+(?::\d+)?$")
 _ROOM_ALIAS_RE = re.compile(r"^#[^:\s]+:[A-Za-z0-9.\-]+(?::\d+)?$")
@@ -1107,8 +1117,9 @@ ALLOW_HOMESERVER_ACTION = "allow_homeserver"
 
 def _allow_usage(p: str) -> str:
     return (
-        f"Usage: {p}allow mxid @user:example.org [full|shadow] [domain <domain>] | "
-        f"{p}allow homeserver example.org [full|shadow] [domain <domain>] (tier defaults to shadow if omitted; "
+        f"Usage: {p}allow mxid @user:example.org [full|shadow|matrix-only] [domain <domain>] | "
+        f"{p}allow homeserver example.org [full|shadow|matrix-only] [domain <domain>] (tier defaults to shadow "
+        "if omitted; matrix-only lets them into the bridge's rooms with nothing they do bridged; "
         "domain is where their new Nostr IDs go, one of this bridge's, and is kept if omitted) | "
         f"{p}allow room [!roomid:example.org|#alias:example.org] (always shadow -- passive content only, "
         "doesn't cover commands; room is optional if the CURRENT room is already bridged as something)"
@@ -1228,7 +1239,7 @@ async def _handle_allow(app: FastAPI, room_id: str, sender: str, argument: str) 
     value = parts[1]
     tier = parts[2].lower() if len(parts) == 3 else "shadow"
     if tier not in _ALLOW_TIERS:
-        await notice(app, room_id, f'"{parts[2]}" must be "full" or "shadow".')
+        await notice(app, room_id, f'"{parts[2]}" must be "full", "shadow" or "matrix-only".')
         return
     if rule_type == "mxid":
         if not _MXID_RE.match(value):
@@ -1243,6 +1254,9 @@ async def _handle_allow(app: FastAPI, room_id: str, sender: str, argument: str) 
         await notice(app, room_id, f"{value} doesn't look like a valid homeserver domain.")
         return
     value = value.lower()
+    if _is_own_homeserver(config, value):
+        await notice(app, room_id, f"{value} is this bridge's own homeserver: its users are local and don't need a grant.")
+        return
     undo = f"{p}disallow homeserver {value}"
     plain = (
         f"⚠️ This will let EVERY user on {value} use this bridge at {tier} tier -- that's every account on a "
@@ -1260,6 +1274,15 @@ async def _handle_allow(app: FastAPI, room_id: str, sender: str, argument: str) 
                       args={"homeserver": value, "tier": tier, "domain": domain}, plain=plain, rich=rich)
 
 
+def _is_own_homeserver(config: Any, server: str) -> bool:
+    """One of the names whose users are this bridge's local users (the
+    homeserver's, and each ``same_homeserver`` additional domain's), which
+    a homeserver grant would mean nothing for."""
+    from bridge.additional_domains import is_local_server
+
+    return is_local_server(config, server.rstrip("."))
+
+
 def _domain_note(domain: str | None) -> str:
     return f" Their new Nostr IDs go on {domain}." if domain else ""
 
@@ -1268,7 +1291,7 @@ async def _execute_allow_homeserver(app: FastAPI, room_id: str, sender: str, arg
     """A "confirm" to "[allow homeserver": a bridge-wide admin action, so
     whoever confirms must (still) be an admin."""
     homeserver, tier, domain = args.get("homeserver"), args.get("tier"), args.get("domain")
-    if not isinstance(homeserver, str) or tier not in _ALLOW_TIERS:
+    if not isinstance(homeserver, str) or tier not in _ALLOW_TIERS or _is_own_homeserver(app.state.config, homeserver):
         return
     if domain is not None and not (isinstance(domain, str) and domains.is_ours(app.state.config, domain)):
         await notice(app, room_id, f"{domain} is no longer one of this bridge's domains; nothing was changed.")

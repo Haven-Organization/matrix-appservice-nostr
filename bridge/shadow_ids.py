@@ -20,7 +20,13 @@ access (``[allow``, stored as ``ThirdPartyAllow`` rows):
   posting replies and reacting, all as a shadow ID; no commands that make
   or change a profile, no DMs). ``full`` only allows making a profile; it
   doesn't make one, so until they run ``[create profile`` they act through
-  their shadow ID like anyone else.
+  their shadow ID like anyone else. Or at ``matrix-only``: let into the
+  bridge's rooms like anyone granted (knocks on account rooms accepted,
+  invited by their domain's bot), but with no Nostr identity at all.
+  Nothing they do goes out, no shadow ID is ever made for them, every
+  command but ``[help`` and ``[delete profile`` is refused, and they get
+  no welcome and no Notifications room. An ID they already had from an
+  earlier tier is kept, unused, until they delete it.
 - ``room``: anyone, from any homeserver, gets a shadow ID just by replying,
   reacting or voting in that one room. Always ``shadow``, only for that
   room, and only for passive content: never commands, not even
@@ -30,7 +36,9 @@ access (``[allow``, stored as ``ThirdPartyAllow`` rows):
 The most specific grant wins: an ``mxid`` row (including a ban, which
 ``[disallow mxid`` stores) over a ``homeserver`` row, over a ``room`` row
 for the room the action happens in. Everything is checked again at every
-action, never cached on the ID, so a change takes effect at once. Taking
+action, never cached on the ID, so a change takes effect at once. So an
+``mxid`` or ``homeserver`` grant at matrix-only also outranks a room grant:
+such a user's replies in a granted room stay in Matrix too. Taking
 a grant away never deletes anything: a full ID whose grant drops to shadow
 keeps its Profile Room, parked: its profile goes back to mirroring Matrix
 and the room's posts stop going out, until full access is granted again.
@@ -125,10 +133,25 @@ def _is_generated(nostr_id: NostrId) -> bool:
 
 # -- tiers ----------------------------------------------------------------------------------
 
+FULL = "full"
+SHADOW = "shadow"
+MATRIX_ONLY = "matrix-only"
+BANNED = "banned"
+# What an mxid or homeserver grant may be (a ban is stored by [disallow).
+# From most to least: full > shadow > matrix-only > no grant (or banned).
+# Any of these lets someone into the bridge's rooms (``may_use_bridge``);
+# only ``IDENTITY_TIERS`` give them a Nostr identity whose activity goes out.
+GRANT_TIERS = (FULL, SHADOW, MATRIX_ONLY)
+IDENTITY_TIERS = frozenset({FULL, SHADOW})
+MATRIX_ONLY_REFUSAL = (
+    "Your access to this bridge is Matrix-only: you can join its rooms, but nothing you do is bridged."
+)
+
 
 async def resolve_third_party_tier(app: FastAPI, mxid: str, room_id: str = "") -> str | None:
-    """``full``, ``shadow`` or ``None`` for a third party right now. Pass
-    ``room_id`` only where a room grant may count (passive content)."""
+    """``full``, ``shadow``, ``matrix-only`` or ``None`` for a third party
+    right now. Pass ``room_id`` only where a room grant may count (passive
+    content)."""
     return await app.state.repository.resolve_third_party_tier(
         mxid=mxid, homeserver=homeserver_of(mxid), room_id=room_id
     )
@@ -159,13 +182,15 @@ async def still_allowed(app: FastAPI, nostr_id: NostrId, room_id: str) -> bool:
     now. A local user's always may. A third party's needs third-party
     access on and a grant (theirs, their homeserver's, or this room's) that
     isn't a ban. Getting in through one room's grant counts in that room
-    only. ``False`` means: drop the action, as if they had no ID."""
+    only. A matrix-only grant never does: their ID, if they have one from
+    an earlier tier, is unused. ``False`` means: drop the action, as if
+    they had no ID."""
     config = app.state.config
     if not is_third_party(config, nostr_id.matrix_user_id):
         return True
     if not config.bridge.third_party_access:
         return False
-    return await resolve_third_party_tier(app, nostr_id.matrix_user_id, room_id) is not None
+    return await resolve_third_party_tier(app, nostr_id.matrix_user_id, room_id) in IDENTITY_TIERS
 
 
 async def may_post_from_profile_room(app: FastAPI, nostr_id: NostrId) -> bool:
@@ -179,13 +204,30 @@ async def may_post_from_profile_room(app: FastAPI, nostr_id: NostrId) -> bool:
 
 async def may_use_bridge(app: FastAPI, mxid: str) -> bool:
     """A local user, or a third party with access on and their own grant
-    (not a room's): who the bridge lets into an account's room and so on."""
+    (not a room's), at any tier, matrix-only included: who the bridge lets
+    into an account's room and so on. Whether what they do there goes out
+    is ``still_allowed``'s question."""
     config = app.state.config
     if not mxid.startswith("@") or is_bridge_user(config, mxid):
         return False
     if not is_third_party(config, mxid):
         return True
     return config.bridge.third_party_access and await resolve_third_party_tier(app, mxid) is not None
+
+
+async def is_matrix_only(app: FastAPI, mxid: str) -> bool:
+    """A third party whose own grant is matrix-only right now (third-party
+    access on): in the bridge's rooms, but with no Nostr identity in use."""
+    config = app.state.config
+    if not mxid.startswith("@") or is_bridge_user(config, mxid) or not is_third_party(config, mxid):
+        return False
+    return config.bridge.third_party_access and await resolve_third_party_tier(app, mxid) == MATRIX_ONLY
+
+
+async def may_use_identity(app: FastAPI, mxid: str) -> bool:
+    """``may_use_bridge``, but not at matrix-only: someone who may act on
+    Nostr through an ID of theirs (so is worth telling about commands)."""
+    return await may_use_bridge(app, mxid) and not await is_matrix_only(app, mxid)
 
 
 # -- making shadow IDs ------------------------------------------------------------------------
@@ -209,7 +251,7 @@ async def may_have_shadow(app: FastAPI, sender: str, room_id: str) -> bool:
     """Whether ``sender`` may be given a new shadow ID for something done
     in ``room_id``: a local user always (unless ``bridge.id_allowed_users``
     leaves them out); a third party with access on and a grant that covers
-    this room."""
+    this room, never at matrix-only."""
     config = app.state.config
     if not sender.startswith("@") or is_bridge_user(config, sender):
         return False
@@ -217,7 +259,7 @@ async def may_have_shadow(app: FastAPI, sender: str, room_id: str) -> bool:
         return ids.user_allowed(config, sender)
     if not config.bridge.third_party_access:
         return False
-    return await resolve_third_party_tier(app, sender, room_id) is not None
+    return await resolve_third_party_tier(app, sender, room_id) in IDENTITY_TIERS
 
 
 async def ensure_shadow_id(app: FastAPI, sender: str, room_id: str) -> ShadowResolution:

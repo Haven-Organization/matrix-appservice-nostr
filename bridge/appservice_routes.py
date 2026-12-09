@@ -98,7 +98,7 @@ async def _greets(request: Request, inviter: str, domain_bot: str | None) -> boo
     A local user is the primary bot's, and a domain bot's when they're on
     its server name. A user of another homeserver needs a grant of their
     own at full tier (the welcome is about making a profile, which shadow
-    tier can't), and for a domain bot their IDs must go on its domain."""
+    and matrix-only tiers can't), and for a domain bot their IDs must go on its domain."""
     app = request.app
     config = app.state.config
     if shadow_ids.is_third_party(config, inviter):

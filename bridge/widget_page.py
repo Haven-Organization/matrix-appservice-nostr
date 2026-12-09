@@ -183,6 +183,11 @@ PAGE = Page(build_page(r"""<!doctype html>
   // nothing for them, so only these are asked of it.
   let outsider = false;
   const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|prefs$|direct_login\/)/;
+  // Matrix-only access (a grant with no Nostr identity): signed in to browse,
+  // but the bridge refuses every action, so they aren't sent.
+  let readOnly = false;
+  const READ_ONLY = "Your access to this bridge is Matrix-only: you can join its rooms, but nothing you do is bridged.";
+  const FOR_READ_ONLY = /^\/widget\/api\/(session|prefs$|known\/|browse\/|delete_profile$)/;
 
   async function establishSession() {
     const creds = await getOpenIdToken();
@@ -191,7 +196,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
     });
     if (tooOld(session) || !acceptSession(session)) throw new Error(NO_BRIDGE);
-    sessionId = session.session_id; outsider = !!session.outsider;
+    sessionId = session.session_id; outsider = !!session.outsider; readOnly = !!session.read_only;
   }
 
   // A bundled copy older than its bridge has to do without it.
@@ -221,6 +226,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
     if (bridge.absent) throw new Error(NO_BRIDGE);
     if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("That needs a profile.");
+    if (readOnly && opts.method && opts.method !== "GET" && !FOR_READ_ONLY.test(path)) throw new Error(READ_ONLY);
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     let body;
@@ -1720,7 +1726,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   function renderAdminAccessSubTab(app) {
     const RULE_TYPES = ["mxid", "homeserver", "room"];
     const typeSelect = dropdown(RULE_TYPES, "mxid", () => syncTierVisibility(), "Rule type");
-    const tierSelect = dropdown(["shadow", "full"], "shadow", null, "Tier");
+    const tierSelect = dropdown(["shadow", "full", "matrix-only"], "shadow", null, "Tier");
     const valueInput = el("input", { type: "text", placeholder: "@user:example.org, example.org, !room:example.org, or #alias:example.org" });
     // Filled in once the grants load, and only when the bridge has more than one domain.
     const domainSlot = el("span", {});
@@ -1760,7 +1766,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Third-party access" }),
-      el("div", { class: "sub", text: "Let a user, a homeserver, or a single already-bridged room's replies and reactions use this bridge. Mxid and homeserver grants are shadow (an identity made for them, mirroring their Matrix name and avatar) or full (their own profiles); a room is always shadow. A homeserver grant asks for a confirm reply in the room." }),
+      el("div", { class: "sub", text: "Let a user, a homeserver, or a single already-bridged room's replies and reactions use this bridge. Mxid and homeserver grants are shadow (an identity made for them, mirroring their Matrix name and avatar), full (their own profiles) or matrix-only (they can join the bridge's rooms, but get no identity and nothing they do is bridged); a room is always shadow. A homeserver grant asks for a confirm reply in the room." }),
       statusLine,
       el("div", { class: "row" }, [typeSelect, tierSelect, domainSlot]),
       el("div", { class: "row" }, [
@@ -2138,7 +2144,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
         });
         if (myGeneration !== startGeneration) return;
-        if (!tooOld(session) && acceptSession(session)) { sessionId = session.session_id; outsider = !!session.outsider; }
+        if (!tooOld(session) && acceptSession(session)) { sessionId = session.session_id; outsider = !!session.outsider; readOnly = !!session.read_only; }
       }
       if (bridge.absent) outsider = true;
       signIn.ok();

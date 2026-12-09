@@ -67,10 +67,15 @@ async def _discard_room(app: FastAPI, room_id: str, matrix_user_id: str, creator
 
 async def ensure_notifications_room(app: FastAPI, matrix_user_id: str) -> str | None:
     """Get-or-create the user's notifications room. Returns its room ID, or
-    ``None`` if it couldn't be created."""
+    ``None`` if it couldn't be created, or isn't made: a third party at
+    matrix-only tier never gets one (one kept from an earlier tier stays)."""
     existing = (await app.state.repository.get_user_rooms(matrix_user_id)).notifications_room_id
     if existing is not None:
         return existing
+    from bridge.shadow_ids import is_matrix_only
+
+    if await is_matrix_only(app, matrix_user_id):
+        return None
     try:
         return await _create_notifications_room(app, matrix_user_id)
     except HomeserverError:

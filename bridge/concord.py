@@ -1790,9 +1790,9 @@ async def maybe_publish(request: Request, event: dict[str, Any]) -> bool:
             await notice(app, room_id, f"{why}, so what you send here stays in Matrix.")
         return True
     if member is None:
-        from bridge.shadow_ids import may_use_bridge
+        from bridge.shadow_ids import may_use_identity
 
-        if await may_use_bridge(app, sender):  # anyone else isn't told about commands they can't run
+        if await may_use_identity(app, sender):  # anyone else isn't told about commands they can't run
             await notice(app, room_id, f'Join the community first: "{config.appservice.command_prefix}join <invite link>".')
         return True
     secret = await app.state.signer.secret_key(member.pubkey)

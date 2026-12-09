@@ -715,9 +715,9 @@ async def maybe_publish(request: Request, event: dict[str, Any]) -> bool:
     if member is None:
         member = await _join_quietly(app, group, sender, room_id)
     if member is None:
-        from bridge.shadow_ids import may_use_bridge
+        from bridge.shadow_ids import may_use_identity
 
-        if await may_use_bridge(app, sender):  # anyone else isn't told about commands they can't run
+        if await may_use_identity(app, sender):  # anyone else isn't told about commands they can't run
             await notice(app, room_id, f'Join the group first: "{config.appservice.command_prefix}join {group.host}\'{group.id}".')
         return True
     built = await _outgoing(app, group, event, content)
