@@ -1743,8 +1743,8 @@ PAGE = Page(build_page(r"""<!doctype html>
       api("/widget/api/admin/grants").then((data) => {
         statusLine.textContent = "Third-party access is currently " + (data.third_party_access ? "ON" : "OFF") + ".";
         if (!domainSelect && (data.domains || []).length > 1) {
-          domainSelect = dropdown([{ value: "", label: "domain: as before" }].concat(
-            data.domains.map((d) => ({ value: d, label: "new IDs on " + d }))), "", null, "Domain for new IDs");
+          domainSelect = dropdown([{ value: "", label: "Domain: keep" }].concat(
+            data.domains.map((d) => ({ value: d, label: d }))), "", null, "Domain");
           domainSlot.appendChild(domainSelect);
         }
         list.innerHTML = "";
@@ -1754,7 +1754,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           list.appendChild(el("div", { class: "list-item" }, [
             el("div", { class: "meta" }, [
               el("div", { class: "name", text: g.rule_type + ": " + g.value }),
-              el("div", { class: "note", text: "tier: " + g.tier + (g.domain ? " · new IDs on " + g.domain : "") + " · granted by " + g.granted_by }),
+              el("div", { class: "note", text: "tier: " + g.tier + (g.domain ? " · on " + g.domain : "") + " · granted by " + g.granted_by }),
             ]),
             // Revoke (Unban on a ban) deletes the row outright; Disallow below is what bans.
             small((banned ? plainButton : dangerButton)(banned ? "Unban" : "Revoke",

@@ -1380,7 +1380,7 @@ async def _handle_allowed(app: FastAPI, room_id: str, sender: str) -> None:
         matching = [g for g in grants if g.rule_type == rule_type]
         if matching:
             lines.append(f"{rule_type}:")
-            lines.extend(f"- {g.value}: {g.tier}{f', new IDs on {g.domain}' if g.domain else ''} (by {g.granted_by})"
+            lines.extend(f"- {g.value}: {g.tier}{f', on {g.domain}' if g.domain else ''} (by {g.granted_by})"
                          for g in matching)
     await notice(app, room_id, "\n".join(lines))
 

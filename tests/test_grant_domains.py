@@ -85,7 +85,7 @@ def test_allow_with_a_domain(client, homeserver) -> None:
     assert _grants(client)[("mxid", ALICE)].domain == "example.com"
     assert domains.user_domain(client.app.state.config, ALICE) == "example.com"
     command(client, "[allowed", sender=ADMIN)
-    assert f"- {ALICE}: full, new IDs on example.com (by {ADMIN})" in _bodies(homeserver)[-1]
+    assert f"- {ALICE}: full, on example.com (by {ADMIN})" in _bodies(homeserver)[-1]
     # Leaving the domain out keeps it; naming another changes it.
     command(client, f"[allow mxid {ALICE} shadow", sender=ADMIN)
     assert _grants(client)[("mxid", ALICE)].domain == "example.com"
