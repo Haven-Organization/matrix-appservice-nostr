@@ -258,3 +258,33 @@ def test_a_gone_room_is_made_again_on_rebridging(client, homeserver, relay_pool)
     assert back.space == state.space and new_room != room
     assert run(client, client.app.state.repository.get_state, concord._ROOM.format(room)) is None
     assert run(client, client.app.state.repository.get_state, concord._ROOM.format(new_room))
+
+
+def test_detach_names_a_room_from_anywhere_and_never_lists_communities(client, homeserver, relay_pool) -> None:
+    q, community, alice, state, room, earlier_id = joined(client, homeserver, relay_pool)
+    dm = "!admindm:example.org"
+    # Outside its rooms with nothing named: how to name one, no list.
+    send(client, message("[concord detach", sender=ADMIN, room=dm))
+    body = homeserver.sent_to(dm)[-1]["body"]
+    assert body.startswith("This isn't a room of a bridged Concord community.") and "PosterChan" not in body
+    # A room that isn't one of its rooms.
+    send(client, message("[concord detach !elsewhere:example.org", sender=ADMIN, room=dm))
+    assert homeserver.sent_to(dm)[-1]["body"].startswith("!elsewhere:example.org isn't a room of a bridged")
+    # An alias that doesn't resolve.
+    send(client, message("[concord detach #nowhere:example.org", sender=ADMIN, room=dm))
+    assert homeserver.sent_to(dm)[-1]["body"].startswith("Couldn't resolve #nowhere:example.org")
+    # Its channel room by ID, its Space by alias, and a matrix.to link.
+    homeserver.aliases["#posterchan:example.org"] = state.space
+    for target in (room, "#posterchan:example.org", f"https://matrix.to/#/{room}?via=example.org"):
+        send(client, message(f"[concord detach {target}", sender=ADMIN, room=dm))
+        ask, ask_id = _asked(homeserver, dm)
+        assert ask["body"].startswith("⚠️ Detach the Concord community PosterChan from this bridge"), target
+    # A room ID without a server part (room version 12), behind a remote alias.
+    v12 = "!bXZiBiwK41CO-5jBWCnazhG2uTQywYXrC81Q48tiDb8"
+    run(client, client.app.state.repository.set_state, concord._ROOM.format(v12), community.id)
+    homeserver.aliases["#chat:remote.example"] = v12
+    send(client, message("[concord detach #chat:remote.example", sender=ADMIN, room=dm))
+    ask, ask_id = _asked(homeserver, dm)
+    assert ask["body"].startswith("⚠️ Detach the Concord community PosterChan from this bridge")
+    send(client, message("confirm", sender=ADMIN, room=dm, reply_to=ask_id))
+    assert run(client, concord.load, client.app, community.id).removed

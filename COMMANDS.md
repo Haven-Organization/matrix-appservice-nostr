@@ -335,7 +335,7 @@ The [widget](#widget) has the same for admins: a **Third-party access** card lis
 
 ### `[concord detach [<community>]`
 
-Takes a Concord community off the bridge for everyone, so nothing more goes between its Matrix rooms and the community. Run it in the community's Space or one of its channel rooms, or name the community (any case). It warns first and waits for your "confirm" reply. Then:
+Takes a Concord community off the bridge for everyone, so nothing more goes between its Matrix rooms and the community. Run it in the community's Space or one of its channel rooms, or name one of those rooms from anywhere (a room ID, a `#alias` or a matrix.to link), or name the community itself (its name in any case, or its id). It warns first and waits for your "confirm" reply. Then:
 
 - Each identity on this bridge that's in the community (full IDs and shadow IDs alike) posts a Leave on the community's Guestbook, and the community comes off its Concord community list. An identity on a remote signer can't sign one, so it's skipped.
 - Its Space, channel rooms and repository rooms stop being bridged: nothing anyone says there (local users, shadow IDs, guests with a room grant) goes out, and nothing from the community comes in. Each gets a notice saying so. Nobody is taken out of the rooms, and their history stays. Disappearing-message timers of those rooms and Direct Invites to it waiting here are dropped.

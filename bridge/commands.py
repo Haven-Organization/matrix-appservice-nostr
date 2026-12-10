@@ -287,7 +287,7 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                 (f"{p}concord detach [<community>]",
                  "Take a Concord community off the bridge for everyone, after a confirm: its identities here leave "
                  "it on Nostr, and nothing said in its Space or rooms goes out or comes in any more (nobody is taken "
-                 f'out of the rooms). Run in one of its rooms, or name it. "{p}join" with a new invite brings it back, '
+                 f'out of the rooms). Run in one of its rooms, or name one of its rooms (room ID or alias) or the community. "{p}join" with a new invite brings it back, '
                  "in the same rooms."),
             ],
         ),

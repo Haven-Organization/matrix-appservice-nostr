@@ -1264,28 +1264,43 @@ async def maybe_invite_ghost(request: Any, event: dict[str, Any]) -> bool:
 DETACH_ACTION = "concord_detach"
 
 
-async def _detach_target(app: FastAPI, room_id: str, which: str) -> tuple[Community | None, str]:
-    """The bridged community named ``which`` (any case, or its id), or
-    with none named, the one whose Space or channel room this is; else
-    ``None`` and what to say."""
-    p = app.state.config.appservice.command_prefix
-    communities = [c for c in await concord.all_communities(app) if not c.removed]
-    if which:
-        found = [c for c in communities if c.name.casefold() == which.casefold() or c.id == which]
-        if len(found) == 1:
-            return found[0], ""
-        if found:
-            return None, f'More than one community here is called {which}: run "{p}concord detach" in one of its rooms.'
-        return None, f'No community called "{which}" is bridged here.'
+async def _community_of_room(app: FastAPI, communities: list[Community], room_id: str) -> Community | None:
+    """The community whose Space, channel room or repository room this is."""
     mapped = await app.state.repository.get_state(concord._ROOM.format(room_id))
     community = next((c for c in communities if mapped and c.id == mapped.partition("|")[0]), None)
-    community = community or await _by_room(app, communities, room_id)
-    if community is not None:
-        return community, ""
-    names = ", ".join(c.name for c in communities)
-    if not names:
-        return None, "No Concord community is bridged here."
-    return None, f'Which community ({names})? Say "{p}concord detach <community>", or run it in one of its rooms.'
+    return community or await _by_room(app, communities, room_id)
+
+
+async def _detach_target(app: FastAPI, room_id: str, which: str) -> tuple[Community | None, str]:
+    """The bridged community ``which`` names: one of its rooms (room ID,
+    alias or matrix.to link), its name (any case) or its id. With none
+    named, the one whose room this is. Else ``None`` and what to say;
+    bridged communities aren't listed."""
+    from bridge.commands import _ROOM_ALIAS_RE, _ROOM_ID_RE
+
+    p = app.state.config.appservice.command_prefix
+    usage = (f'Run "{p}concord detach" in one of the community\'s rooms, or name it: '
+             f'"{p}concord detach <room ID, #alias or community name>".')
+    communities = [c for c in await concord.all_communities(app) if not c.removed]
+    target = which.removeprefix("https://matrix.to/#/").partition("?")[0] if which else room_id
+    if which and _ROOM_ALIAS_RE.match(target):
+        try:
+            target = await app.state.homeserver.resolve_room_alias(target)
+        except HomeserverError as exc:
+            return None, f"Couldn't resolve {which}: {exc}"
+    if not which or _ROOM_ID_RE.match(target):
+        community = await _community_of_room(app, communities, target)
+        if community is not None:
+            return community, ""
+        return None, (f"{which} isn't a room of a bridged Concord community. {usage}" if which
+                      else f"This isn't a room of a bridged Concord community. {usage}")
+    found = [c for c in communities if c.name.casefold() == which.casefold() or c.id == which]
+    if len(found) == 1:
+        return found[0], ""
+    if found:
+        return None, (f'More than one community here is called {which}: name one of its rooms instead '
+                      f'("{p}concord detach <room ID or #alias>").')
+    return None, f'No community called "{which}" is bridged here.'
 
 
 async def _detach_problem(app: FastAPI, community: Community) -> str:
