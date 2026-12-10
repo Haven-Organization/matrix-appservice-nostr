@@ -1113,7 +1113,7 @@ async def _third_party_refused(app: FastAPI, room_id: str, sender: str, keyword:
 _ALLOW_RULE_TYPES = ("mxid", "homeserver", "room")
 _ALLOW_TIERS = shadow_ids.GRANT_TIERS
 _MXID_RE = re.compile(r"^@[^:\s]+:[A-Za-z0-9.\-]+(?::\d+)?$")
-_ROOM_ID_RE = re.compile(r"^![^:\s]+:[A-Za-z0-9.\-]+(?::\d+)?$")
+_ROOM_ID_RE = re.compile(r"^!\S+$")  # v12 room IDs have no ":server"
 _ROOM_ALIAS_RE = re.compile(r"^#[^:\s]+:[A-Za-z0-9.\-]+(?::\d+)?$")
 # A server name: a domain, maybe with a port. Just enough to keep obvious
 # garbage out of the grants.
