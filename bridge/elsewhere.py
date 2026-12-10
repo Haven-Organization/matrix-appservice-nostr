@@ -6,7 +6,8 @@ user of its homeserver:
 
 - a post: in their Profile Room; a reply: in the thread of the post it
   answers, in whichever room that post is shown (their Profile Room if the
-  post isn't in Matrix);
+  post isn't in Matrix). Both carry the posted-elsewhere marker
+  (``bridge.posted_elsewhere``), so the sibling bridges publish them too;
 - a reaction: on the post it reacts to, as a Matrix reaction would be;
 - a repost: a 🔁 on the post, and the repost card in their Profile Room;
 - a deletion: what it deletes is redacted;
@@ -36,6 +37,7 @@ from fastapi import FastAPI
 
 from bridge.event_sources import EMBED_FIELD, inline_source
 from bridge.homeserver_client import HomeserverError
+from bridge.posted_elsewhere import marker
 from bridge.repository import EventRow, NostrId
 from bridge.users import bot_mxid
 
@@ -137,6 +139,9 @@ async def _post(app: FastAPI, raw: dict[str, Any], local: NostrId):
         return inbound.IngestResult(False, "restricted: this ID has no Profile Room to show it in")
     content = await inbound.message_content(app, raw, as_user_id=bot)
     content.update(await as_them(app, local))
+    # Says it's the owner's own post, so the sibling bridges publish it too
+    # (bridge.posted_elsewhere). Only posts and replies carry it.
+    content.update(marker(local.matrix_user_id))
     # Where the post is on the web, as for every post the bridge shows.
     content["external_url"] = inbound.event_url(app, raw)
     if parent is not None:

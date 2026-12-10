@@ -39,7 +39,7 @@ from bridge.dms import maybe_send_dm
 from bridge.interactions import maybe_handle_reaction
 from bridge.membership import maybe_handle_join, maybe_handle_knock, maybe_handle_leave, maybe_handle_profile_state
 from bridge.messages import notice
-from bridge.profile_posts import maybe_handle_edit, maybe_handle_redaction, maybe_publish_message
+from bridge.profile_posts import maybe_handle_edit, maybe_handle_redaction, maybe_publish_message, publish_posted_elsewhere
 from bridge.polls import maybe_handle_vote, maybe_publish_poll
 from bridge.secret_guard import maybe_catch_secret
 from bridge.shares import maybe_publish_share, repost_relation
@@ -48,7 +48,7 @@ from bridge.git_rooms import maybe_open_issue
 from bridge.concord_owner import maybe_invite_ghost, maybe_sync_topic
 from bridge.games_room import maybe_handle_card_reaction
 from bridge.groups import maybe_publish as maybe_publish_group
-from bridge import domain_bots, shadow_ids
+from bridge import domain_bots, posted_elsewhere, shadow_ids
 from bridge.inviting import maybe_resync_invite_level
 from bridge.users import bot_mxid, is_bot, is_bridge_user, is_local_user, is_other_bot
 from bridge.homeserver_client import HomeserverError
@@ -270,9 +270,15 @@ async def handle_event(request: Request, event: dict[str, Any]) -> None:
     # when they're on this server). Room state they set still counts: another
     # bridge updating the room's name or avatar changes the profile here too.
     # The exceptions: a bridge's card for a repost its user made (published
-    # here too, bridge.shares), and redactions (undoing such a repost).
+    # here too, bridge.shares), redactions (undoing such a repost), and a
+    # sibling bot's post marked as one the room's owner made in another app
+    # (bridge.posted_elsewhere), which goes to the post path alone below
+    # (a marked repost card stays a repost card).
+    elsewhere_owner = None if repost_relation(event) is not None else (
+        await posted_elsewhere.accepted_owner(request.app, event))
     if (
-        "state_key" not in event
+        elsewhere_owner is None
+        and "state_key" not in event
         and is_other_bot(request.app.state.config, event.get("sender", ""))
         and event.get("type") != "m.room.redaction"
         and repost_relation(event) is None
@@ -294,6 +300,11 @@ async def handle_event(request: Request, event: dict[str, Any]) -> None:
         event = resolved
     token = answering(event)  # the bot answers in the event's thread, if it's in one
     try:
+        if elsewhere_owner is not None:
+            # Published as the owner's post, and nothing else: never a
+            # command, a confirmation or anything run as the owner.
+            await publish_posted_elsewhere(request.app, event, elsewhere_owner)
+            return
         for handler in _HANDLERS:
             if await handler(request, event):
                 return

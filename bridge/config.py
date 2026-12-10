@@ -141,6 +141,10 @@ class BridgeSection:
     use_msc4501_post_event_type: bool = False
     set_msc4501_profile_room: bool = False
     msc4144_per_message_profiles: bool = True
+    # Publish a post its owner made in another network's app, shown in their
+    # Profile Room by a sibling bridge's bot with the
+    # software.haven.posted_elsewhere marker, here too, as if posted from Matrix.
+    posts_from_other_apps: bool = True
     # How long a 🔁 reaction waits before reposting, in case the same user's
     # MSC4501 repost or quote record of the post follows (only one of them
     # goes out). 0 to 10 seconds; 0 reposts at once.
@@ -648,6 +652,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         use_msc4501_post_event_type=bool(bridge_raw.get("use_msc4501_post_event_type", False)),
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4144_per_message_profiles=bool(bridge_raw.get("msc4144_per_message_profiles", True)),
+        posts_from_other_apps=bool(bridge_raw.get("posts_from_other_apps", True)),
         repost_reaction_grace_seconds=min(10.0, max(0.0, float(bridge_raw.get("repost_reaction_grace_seconds", 3.0)))),
         video_conversion_max_mb=_video_conversion_max_mb(bridge_raw),
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),

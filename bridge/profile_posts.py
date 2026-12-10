@@ -13,6 +13,9 @@ What gets published (DESIGN.md, "Profile Rooms: who posts"):
   messages are conversation and stay in Matrix.
 - Not edits (Nostr notes are immutable), commands, notices, or anything
   from the bot or a ghost.
+- A post or reply the owner made in another network's app, shown here by
+  a sibling bridge's bot with the posted-elsewhere marker
+  (``bridge.posted_elsewhere``): as the owner's own.
 
 Each note goes into the index with a recipe (``bridge.notes``) and no
 content, then out to the public relays (``bridge.publishing``).
@@ -236,17 +239,31 @@ async def maybe_publish_message(request: Request, event: dict[str, Any]) -> bool
     """Returns True if this message was a post or reply (published or
     deliberately not): anything in a Profile Room, or a reply to a Nostr
     post in any room."""
+    return await _publish_message(request.app, event, event.get("sender", ""))
+
+
+async def publish_posted_elsewhere(app: FastAPI, event: dict[str, Any], owner: str) -> None:
+    """A sibling bridge's bot showing a post (or reply) ``owner`` made in
+    another network's app, in their Profile Room, which
+    ``posted_elsewhere.accepted_owner`` accepted: published as if ``owner``
+    had posted it here, through every check their own post goes through."""
+    await _publish_message(app, event, owner, elsewhere=True)
+
+
+async def _publish_message(app: FastAPI, event: dict[str, Any], sender: str, *, elsewhere: bool = False) -> bool:
+    """``sender``: who posts it. For a post made elsewhere (``elsewhere``),
+    the Profile Room's owner, not the sibling bot that sent the event."""
     if event.get("type") != "m.room.message":
         return False
-    app = request.app
     config = app.state.config
     room_id = event.get("room_id", "")
-    sender = event.get("sender", "")
     content = event.get("content") or {}
     repository = app.state.repository
     profile_id = await repository.get_id_for_profile_room(room_id)
     if is_bridge_user(config, sender) or not sender.startswith("@"):
         return profile_id is not None
+    if elsewhere and (profile_id is None or profile_id.matrix_user_id != sender):
+        return True  # only ever the owner's own Profile Room
     if _is_edit(content) or message_for_a_bot(content, config):
         return profile_id is not None
     if content.get("msgtype") not in POSTABLE_MSGTYPES:
@@ -265,6 +282,8 @@ async def maybe_publish_message(request: Request, event: dict[str, Any]) -> bool
         author: NostrId | None = profile_id
         if not await shadow_ids.may_post_from_profile_room(app, profile_id):
             return True  # a third party's parked room: stays in Matrix
+    elif elsewhere:
+        return True
     elif parent is not None:
         # Answering a post anywhere else is done as the replier's own ID,
         # a shadow one made for them if they have none.

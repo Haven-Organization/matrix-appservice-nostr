@@ -98,7 +98,7 @@ A user of a **different** Matrix homeserver needs a bridge admin's grant to do a
 
 **Your key in other Nostr apps:** if you brought your own key, or exported your ID's key (`[export key`), and use it in another Nostr app, what you do there shows here as if you'd done it in Matrix, sent by the bot under your ID's name and avatar (MSC4144). The bridge watches its publish and fallback relays for events signed by your IDs, as well as its own relay, so it doesn't depend on which relays the other app picks.
 
-- **Posts** go in the ID's Profile Room; **replies** go in the thread of the post they answer, in whichever room that post is shown in.
+- **Posts** go in the ID's Profile Room; **replies** go in the thread of the post they answer, in whichever room that post is shown in. Both carry the `software.haven.posted_elsewhere` marker naming you, so sibling bridges sharing your Profile Room can publish them on their networks too.
 - **Reactions** and **reposts** appear on the post like a Matrix reaction or 🔁 would, and a repost gets its card in your Profile Room.
 - **Deletions** redact what they delete.
 - **Profile edits** change the Profile Room's name, topic, avatar, banner, website and lightning address, and the profile is republished from the room as usual. A shadow ID's profile is always its Matrix profile, so edits to it elsewhere aren't taken.
@@ -107,6 +107,8 @@ A user of a **different** Matrix homeserver needs a bridge admin's grant to do a
 - **Concord channels and NIP-29 groups** already show your messages from other apps, as yours.
 
 The bridge's own events coming back from relays are recognised and skipped, and a list or profile older than the bridge's is ignored.
+
+**Posts from your other networks' apps:** the other way round, a post or reply you made in a Bluesky or fediverse app, shown in your Profile Room by that network's bridge bot with the `software.haven.posted_elsewhere` marker, is published on Nostr as your ID's post, as if you'd posted it from Matrix ([`posts_from_other_apps`](CONFIG.md)). Only a bot listed by its exact Matrix ID in `appservice.other_bot_users` is trusted with the marker, only in your own Profile Room, and only when the marker and the per-message profile both name you. Anyone else putting the marker on a message gets nothing from it, and a marked message is never run as a command.
 
 ## Sharing a room with other bridges
 

@@ -75,6 +75,10 @@ bridge:
   # use_msc4501_post_event_type: false
   # set_msc4501_profile_room: false
   # msc4144_per_message_profiles: true
+  # Publish a post its owner made in another network's app, shown in their
+  # Profile Room by another bridge's bot with the software.haven.posted_elsewhere
+  # marker, here too, as if posted from Matrix.
+  # posts_from_other_apps: true
   # How long a 🔁 reaction waits for the same user's MSC4501 repost or quote
   # record of the post, so only one goes out (0 to 10 seconds, 0: no wait).
   # repost_reaction_grace_seconds: 3
