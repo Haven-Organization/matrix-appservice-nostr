@@ -266,6 +266,9 @@ class Community:
     git: dict[str, dict[str, Any]] = field(default_factory=dict)
     mine: dict[str, dict[str, Any]] = field(default_factory=dict)
     links: list[dict[str, Any]] = field(default_factory=list)
+    # Taken off the bridge by a bridge admin ("[concord detach"): {"by",
+    # "at"}. Only a bridge admin brings it back, with a new invite.
+    detached: dict[str, Any] = field(default_factory=dict)
 
     # -- the roster (CORD-04 §3) --
     def rank(self, pubkey: str) -> int:
@@ -571,6 +574,8 @@ async def _ensure_rooms(app: FastAPI, community: Community, users: list[str], ag
     Each user is invited to the Space once, never to the channels: they join
     the ones they want from the Space (its members may). ``again``: a user
     who asked ("[join"), invited to the Space again if they aren't in it."""
+    if community.removed:
+        return  # off the bridge: no rooms made or changed for it
     homeserver = app.state.homeserver
     config = app.state.config
     bot = bot_mxid(config)
@@ -819,14 +824,25 @@ async def _join(app: FastAPI, room_id: str, sender: str, member, bundle: dict[st
     ``announce`` False when the member's guestbook Join is already out (they
     joined from another Concord app)."""
     invite_relays = tuple(r for r in relays if isinstance(r, str))
-    await notice(app, room_id, f"Joining {bundle.get('name') or 'the community'}… {WARNING}")
     community = await load(app, bundle["community_id"])
+    if community is not None and community.removed and community.detached:
+        from bridge.admins import is_admin
+
+        if not await is_admin(app.state.config, app.state.homeserver, sender):
+            await notice(app, room_id, f"A bridge admin took {community.name} off this bridge, so only a bridge admin "
+                                       "can bring it back.")
+            return False
+    await notice(app, room_id, f"Joining {bundle.get('name') or 'the community'}… {WARNING}")
     if community is None:
         community = _from_bundle(bundle, invite_relays)
+    was_removed = community.removed
     for channel in bundle.get("channels") or []:
         if isinstance(channel, dict) and len(str(channel.get("id", ""))) == 64:
-            community.channels[channel["id"]] = {"name": str(channel.get("name") or "channel")[:64], "private": True,
-                                                 "key": channel.get("key"), "epoch": int(channel.get("epoch") or 0)}
+            # A channel already known keeps its Matrix room (and the rest).
+            info = community.channels.setdefault(channel["id"], {})
+            info.pop("lost", None)
+            info.update({"name": str(channel.get("name") or "channel")[:64], "private": True,
+                         "key": channel.get("key"), "epoch": int(channel.get("epoch") or 0)})
     community.removed = False
     await read_control(app, community)
     await catch_up(app, community)
@@ -839,14 +855,17 @@ async def _join(app: FastAPI, room_id: str, sender: str, member, bundle: dict[st
     if community.shut_out.pop(member.pubkey, None) is not None:
         await app.state.repository.delete_state(_SHUT_OUT_TOLD.format(community.id, member.matrix_user_id))
     users = sorted({m.matrix_user_id for i in community.members if (m := await app.state.repository.get_id(i))})
+    relink = await _reattach(app, community) if was_removed else []
     try:
         await _ensure_rooms(app, community, users, again=sender)
+        await _into_space(app, community, relink)
         await read_guestbook(app, community)
         await _power_levels(app, community)
     except HomeserverError:
         logger.warning("Could not make the rooms of %s", community.id, exc_info=True)
         await notice(app, room_id, "I couldn't make the community's rooms just now; try again in a minute.")
         return False
+    community.detached = {}
     await save(app, community)
     if new_member and announce:
         await _announce_join(app, community, member, bundle)
@@ -866,6 +885,71 @@ async def _join(app: FastAPI, room_id: str, sender: str, member, bundle: dict[st
     return True
 
 
+async def _reattach(app: FastAPI, community: Community) -> list[str]:
+    """A community off the bridge (detached, or every member here gone)
+    being joined again: its Space and rooms that still exist (the bot is
+    still in them) are used again, mapped as they were, instead of new
+    ones; one that's gone is made again as usual. Returns the channel
+    rooms kept whose Space is new, to be put in it."""
+    from bridge import git_rooms
+
+    repository, bot = app.state.repository, bot_mxid(app.state.config)
+    try:
+        alive = set(await app.state.homeserver.get_joined_rooms(as_user_id=bot))
+    except HomeserverError:
+        alive = None  # can't tell: everything is taken to still be there
+
+    def there(room: str | None) -> bool:
+        return bool(room) and (alive is None or room in alive)
+
+    new_space = community.space is not None and not there(community.space)
+    if new_space:
+        community.invited.pop(community.space, None)
+        community.space = None
+    relink = []
+    for channel_id, info in community.channels.items():
+        if not info.get("room"):
+            continue
+        if not there(info["room"]):
+            community.shown.get("rooms", {}).pop(info["room"], None)
+            info.pop("room")
+            info.pop("attached", None)
+            continue
+        await repository.set_state(_ROOM.format(info["room"]), f"{community.id}|{channel_id}")
+        if new_space:
+            relink.append(info["room"])
+            if not info.get("attached"):
+                info["open"] = False  # its join rule follows the new Space
+    if community.git_space and not there(community.git_space):
+        community.git_space = None
+        for info in community.git.values():
+            info.pop("room", None)  # made again, in the new Git Space
+    for address, info in community.git.items():
+        if not info.get("room"):
+            continue
+        if there(info["room"]):
+            await repository.set_state(git_rooms._ROOM.format(info["room"]), f"{community.id}|{address}")
+        else:
+            info.pop("room")
+    return relink
+
+
+async def _into_space(app: FastAPI, community: Community, rooms: list[str]) -> None:
+    """Channel rooms kept from before into the community's new Space."""
+    homeserver, bot = app.state.homeserver, bot_mxid(app.state.config)
+    server = app.state.config.homeserver.server_name
+    for room in rooms:
+        if not community.space:
+            return
+        try:
+            await homeserver.send_state_event(community.space, "m.space.child", {"via": [server], "suggested": True},
+                                              as_user_id=bot, state_key=room)
+            await homeserver.send_state_event(room, "m.space.parent", {"via": [server], "canonical": True},
+                                              as_user_id=bot, state_key=community.space)
+        except HomeserverError:
+            logger.info("Could not put %s in the Space of %s", room, community.id, exc_info=True)
+
+
 # A Direct Invite (CORD-05 §6) waiting for its ID's owner: {"bundle", "from", "at"}.
 _DIRECT = "concord:direct:{}:{}"
 
@@ -883,6 +967,11 @@ async def receive_direct_invite(app: FastAPI, local, sender: str, rumor: dict[st
     community = await load(app, bundle["community_id"])
     if community is not None and local.pubkey in community.banned:
         return False  # CORD-05 §6: refused from a community that banned us
+    if community is not None and community.removed and community.detached:
+        # Taken off the bridge by an admin: not offered, as its owner
+        # couldn't take it ("[join" brings it back for admins only).
+        logger.info("A Direct Invite to %s for %s, which is detached here", local.name, community.id)
+        return False
     if community is not None and local.id in community.members and not community.removed:
         return True  # already in it
     await app.state.repository.set_state(_DIRECT.format(local.id, bundle["community_id"]),
@@ -942,6 +1031,9 @@ async def check_direct_invites(app: FastAPI) -> int:
             continue
         if time.time() - int(record.get("at") or 0) > _DIRECT_WATCH_SECONDS:
             continue
+        known = await load(app, str(bundle.get("community_id") or ""))
+        if known is not None and known.removed and known.detached:
+            continue  # taken off the bridge by an admin: not joined again from another app
         local = await repository.get_id(local_id)
         if local is None:
             continue
@@ -1076,6 +1168,97 @@ async def leave(app: FastAPI, community: Community, sender: str) -> list[str]:
     app.state.feeds.changed()
     logger.info("%s left %s", sender, community.id)
     return [domains.handle(app.state.config, m.name) for m in mine]
+
+
+async def community_rooms(app: FastAPI, community: Community) -> list[str]:
+    """Every Matrix room of ``community``: its Space, its channels' rooms
+    (and any room still mapped to it), its Git Space and repository rooms."""
+    from bridge import git_rooms
+
+    rooms = [community.space, *(info.get("room") for info in community.channels.values()),
+             community.git_space, *(info.get("room") for info in community.git.values())]
+    for prefix in (_ROOM.format(""), git_rooms._ROOM.format("")):
+        for key, value in await app.state.repository.list_state(prefix):
+            if value.partition("|")[0] == community.id:
+                rooms.append(key[len(prefix):])
+    return list(dict.fromkeys(r for r in rooms if r))
+
+
+async def detach(app: FastAPI, community: Community, by: str) -> dict[str, int]:
+    """Take ``community`` off the bridge for everyone ("[concord detach",
+    a bridge admin's): nothing more goes out to it from its rooms or comes
+    in from it. In order: its rooms unmapped and the community marked
+    removed (so the flow stops first), then each member ID here whose key
+    the bridge holds posts a Leave on the Guestbook and takes it off its
+    Community List (one on a remote signer is skipped), a notice goes in
+    each room, and room grants for its rooms are removed. Nobody is taken
+    out of the Matrix rooms. A later "[join" with a new invite brings the
+    same rooms back. Returns the counts for the summary."""
+    from bridge.concord_owner import unlist_membership
+
+    repository = app.state.repository
+    p = app.state.config.appservice.command_prefix
+    rooms = await community_rooms(app, community)
+    member_ids = list(community.members)
+    for room in rooms:
+        # A repository room keeps its record: what comes for it is dropped
+        # while the community is removed (bridge.git_rooms).
+        await repository.delete_state(_ROOM.format(room))
+    community.members, community.present, community.pending = [], [], {}
+    community.removed = True
+    community.detached = {"by": by, "at": int(time.time())}
+    await save(app, community)
+    _index(app).clear()
+    app.state.feeds.changed()
+    # Disappearing-message timers of its rooms and Direct Invites to it
+    # waiting here: nothing more is done for it.
+    room_set = set(rooms)
+    for key, room in await repository.list_state("concord:exp:"):
+        if room in room_set:
+            await repository.delete_state(key)
+    for key, stored in await repository.list_state("concord:direct:"):
+        try:
+            if json.loads(stored)["bundle"]["community_id"] == community.id:
+                await repository.delete_state(key)
+        except (ValueError, KeyError, TypeError):
+            continue
+    left = skipped = 0
+    for id_ref in member_ids:
+        member = await repository.get_id(id_ref)
+        if member is None:
+            continue
+        secret = await app.state.signer.secret_key(member.pubkey)
+        if secret is None:
+            skipped += 1  # a remote signer: it can't sign a Leave here
+            await unlist_membership(app, community, member)  # only forgets it was listed
+            continue
+        try:
+            wrap, _rumor = make_wrap(community.guestbook(), secret, JOIN_KIND, "leave", [])
+            await app.state.relay_pool.publish(wrap, community.relays)
+            await unlist_membership(app, community, member)
+            left += 1
+        except Exception:
+            logger.warning("Could not post the Leave of %s in %s", member.name, community.id, exc_info=True)
+            skipped += 1
+    text = (f"This {{}} is no longer bridged to the Concord community {community.name}: nothing said here goes out "
+            f'to it, and nothing from it comes in. A bridge admin can bring it back with a new invite ("{p}join <link>").')
+    rich = (f"This {{}} is no longer bridged to the Concord community <strong>{html.escape(community.name)}</strong>: "
+            "nothing said here goes out to it, and nothing from it comes in. A bridge admin can bring it back with a "
+            f"new invite (<code>{html.escape(p)}join &lt;link&gt;</code>).")
+    for room in rooms:
+        what = "space" if room in (community.space, community.git_space) else "room"
+        try:
+            await notice(app, room, text.format(what), html_message=rich.format(what))
+        except HomeserverError:
+            logger.info("Could not tell %s it was detached", room, exc_info=True)
+    grants = 0
+    for grant in await repository.list_third_party_allows():
+        if grant.rule_type == "room" and grant.value in room_set:
+            await repository.remove_third_party_allow("room", grant.value)
+            grants += 1
+    logger.info("%s detached %s: %d left, %d skipped, %d rooms, %d room grants", by, community.id, left, skipped,
+                len(rooms), grants)
+    return {"left": left, "skipped": skipped, "rooms": len(rooms), "grants": grants}
 
 
 # -- incoming --------------------------------------------------------------------------------
@@ -1482,6 +1665,8 @@ async def _after_rotation(app: FastAPI, community: Community) -> None:
 
 async def catch_up(app: FastAPI, community: Community) -> None:
     """Rotations missed while away, or before joining, in order."""
+    if community.removed:
+        return
     for _round in range(16):
         moved = False
         for scope, key in rekey_addresses(community).items():
@@ -1761,14 +1946,21 @@ async def maybe_publish(request: Request, event: dict[str, Any]) -> bool:
         return False
     cid, channel_id = mapped.split("|", 1)
     community = await load(app, cid)
-    if community is None or channel_id not in community.channels:
-        return True
+    if community is None or community.detached or channel_id not in community.channels:
+        return True  # off the bridge: nothing goes out, and nobody joins it from here
     member = None
     for id_ref in community.members:
         candidate = await app.state.repository.get_id(id_ref)
         if candidate is not None and candidate.matrix_user_id == sender:
             member = candidate
             break
+    if community.removed:
+        # Nobody here is in it any more: nothing goes out, and nobody joins
+        # it by talking (a new invite does). Someone shut out is told why.
+        member = next((i for i in await app.state.repository.list_ids_for_user(sender)
+                       if i.pubkey in community.banned or i.pubkey in community.shut_out), None)
+        if member is None:
+            return True
     from bridge.shadow_ids import still_allowed
 
     if member is not None and not await still_allowed(app, member, room_id):

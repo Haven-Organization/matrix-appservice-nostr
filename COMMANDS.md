@@ -47,6 +47,7 @@ Where a command takes an `<account>`, any of these work: `npub1…`, `nprofile1�
   - [`[allow`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only)
   - [`[disallow`](#disallow-mxidhomeserverroom-value)
   - [`[allowed`](#allowed)
+  - [`[concord detach [<community>]`](#concord-detach-community)
 - [⚠️ Danger Zone](#️-danger-zone)
   - [`[link <number or id> [keep]`](#link-number-or-id-keep)
   - [`[unlink <number or id>`](#unlink-number-or-id)
@@ -192,6 +193,8 @@ Making and running Concord communities (the encrypted, Discord-style communities
 
 **`[concord invite <who> [in <community>]`** invites one person directly, to a community you own or joined. `<who>` is an npub, a NIP-05 name (`name@domain`), a mention (pill) of their Matrix ghost, or a reply to one of their messages. The invite goes to them over Nostr, encrypted for them, and shows up in their Concord app. Inviting their ghost to the community's Space or one of its rooms from your Matrix client does the same. Someone with an identity on this server is invited to the Space in Matrix instead.
 
+A bridge admin can take a whole community off the bridge with [`[concord detach`](#concord-detach-community).
+
 Not supported yet: roles, bans, private channels and rekeys. A community you joined before this bridge kept its owner's details can't be invited to with `[concord invite` until you `[join` it again.
 
 ### `[play [<link>]`
@@ -329,6 +332,18 @@ Either way, nothing they already have is deleted: their IDs, keys, followers, fo
 Lists every grant, by kind, with its tier (`banned` for a banned user), the domain its new IDs go on where it names one, and who granted it, and whether `bridge.third_party_access` is on.
 
 The [widget](#widget) has the same for admins: a **Third-party access** card listing grants, with a form to add or disallow one and a button on each listed grant to revoke it. Revoke (labelled Unban on a ban) deletes the grant outright, whatever its kind or tier, so an `mxid` grant revoked there is gone rather than turned into a ban; the form's Disallow works as `[disallow` does.
+
+### `[concord detach [<community>]`
+
+Takes a Concord community off the bridge for everyone, so nothing more goes between its Matrix rooms and the community. Run it in the community's Space or one of its channel rooms, or name the community (any case). It warns first and waits for your "confirm" reply. Then:
+
+- Each identity on this bridge that's in the community (full IDs and shadow IDs alike) posts a Leave on the community's Guestbook, and the community comes off its Concord community list. An identity on a remote signer can't sign one, so it's skipped.
+- Its Space, channel rooms and repository rooms stop being bridged: nothing anyone says there (local users, shadow IDs, guests with a room grant) goes out, and nothing from the community comes in. Each gets a notice saying so. Nobody is taken out of the rooms, and their history stays. Disappearing-message timers of those rooms and Direct Invites to it waiting here are dropped.
+- Room grants ([`[allow room`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only)) for those rooms are removed.
+
+It can't detach a community made here whose owner is an identity on this bridge (nobody could write for it after), as its owner can't leave it either.
+
+To bring it back, a bridge admin runs `[join <link>` with a new invite: the same Space and rooms are bridged again (any that are gone are made again). Until then, nobody else can join it here, and Direct Invites to it aren't offered.
 
 ## ⚠️ Danger Zone
 

@@ -263,6 +263,8 @@ async def receive(app: FastAPI, raw: dict[str, Any], *, verified: bool = False, 
         root = await repository.get_event(root_id) if root_id else None
         if root is None or root.kind not in ROOT_KINDS or not root.room_id:
             return False
+        if await _detached_room(app, root.room_id):
+            return True  # its community was taken off the bridge: not shown
     if not verified:
         from bridge.nostr import event as nostr_event
 
@@ -283,6 +285,18 @@ async def receive(app: FastAPI, raw: dict[str, Any], *, verified: bool = False, 
     except HomeserverError:
         logger.info("Could not show git event %s", raw["id"], exc_info=True)
     return True
+
+
+async def _detached_room(app: FastAPI, room_id: str) -> bool:
+    """Whether ``room_id`` is a repository room of a community that is off
+    the bridge ("[concord detach")."""
+    from bridge.concord import load
+
+    mapped = await app.state.repository.get_state(_ROOM.format(room_id))
+    if not mapped:
+        return False
+    community = await load(app, mapped.partition("|")[0])
+    return community is None or community.removed
 
 
 def _status_root(raw: dict[str, Any]) -> str | None:
@@ -502,7 +516,7 @@ async def maybe_open_issue(request: Request, event: dict[str, Any]) -> bool:
 
     community_id, address = mapped.split("|", 1)
     community = await load(app, community_id)
-    info = (community.git if community else {}).get(address)
+    info = (community.git if community and not community.removed else {}).get(address)
     if info is None:
         return True
     author = await shadow_ids.ensure_shadow_id_and_tell(app, sender, room_id)

@@ -35,6 +35,10 @@ messages. This is the owner's side, for a community made here:
   in Matrix does the same. Someone with an ID on this server is invited
   to the Space in Matrix instead.
 
+- ``[concord detach [<community>]`` (bridge admins, after a "confirm"):
+  the community off the bridge for everyone (``concord.detach``). Not one
+  made here whose owner is an ID here, as with leaving.
+
 Not here: roles, bans, private channels, rekeys. Retiring the last link
 should refound a private community (CORD-05 §2, CORD-06); this bridge
 doesn't refound, so the members already in keep their keys.
@@ -59,7 +63,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge import domains
-from bridge import concord
+from bridge import concord, confirm
 from bridge.concord import Community, ConcordProblem, GroupKey, RELAY_DICTIONARY, group_key, hkdf
 from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice, room_link_html
@@ -1254,6 +1258,114 @@ async def maybe_invite_ghost(request: Any, event: dict[str, Any]) -> bool:
     return True
 
 
+# [concord detach (bridge admins)
+
+
+DETACH_ACTION = "concord_detach"
+
+
+async def _detach_target(app: FastAPI, room_id: str, which: str) -> tuple[Community | None, str]:
+    """The bridged community named ``which`` (any case, or its id), or
+    with none named, the one whose Space or channel room this is; else
+    ``None`` and what to say."""
+    p = app.state.config.appservice.command_prefix
+    communities = [c for c in await concord.all_communities(app) if not c.removed]
+    if which:
+        found = [c for c in communities if c.name.casefold() == which.casefold() or c.id == which]
+        if len(found) == 1:
+            return found[0], ""
+        if found:
+            return None, f'More than one community here is called {which}: run "{p}concord detach" in one of its rooms.'
+        return None, f'No community called "{which}" is bridged here.'
+    mapped = await app.state.repository.get_state(concord._ROOM.format(room_id))
+    community = next((c for c in communities if mapped and c.id == mapped.partition("|")[0]), None)
+    community = community or await _by_room(app, communities, room_id)
+    if community is not None:
+        return community, ""
+    names = ", ".join(c.name for c in communities)
+    if not names:
+        return None, "No Concord community is bridged here."
+    return None, f'Which community ({names})? Say "{p}concord detach <community>", or run it in one of its rooms.'
+
+
+async def _detach_problem(app: FastAPI, community: Community) -> str:
+    """Why ``community`` can't be detached, or ``""``. Like leaving, not
+    one made here whose owner is an ID here: nobody could write for it
+    after, and a community can't be handed over yet."""
+    if community.removed:
+        return f"{community.name} isn't bridged any more."
+    if community.control_root:
+        owner = await app.state.repository.get_id_by_pubkey(community.owner)
+        if owner is not None:
+            return (f"{community.name} was made here and its owner, {domains.handle(app.state.config, owner.name)}, is "
+                    "an identity on this bridge: nobody could write for it after, and a community can't be handed "
+                    "over yet.")
+    return ""
+
+
+async def detach(app: FastAPI, room_id: str, sender: str, argument: str) -> None:
+    """``[concord detach [<community>]``: asks for a "confirm" first."""
+    from bridge.admins import is_admin
+
+    p = app.state.config.appservice.command_prefix
+    if not await is_admin(app.state.config, app.state.homeserver, sender):
+        await notice(app, room_id, "Only a bridge admin can detach a community: it stops the bridge for everyone in it.")
+        return
+    community, why = await _detach_target(app, room_id, argument.strip())
+    if community is None:
+        await notice(app, room_id, why)
+        return
+    problem = await _detach_problem(app, community)
+    if problem:
+        await notice(app, room_id, f"Can't detach it: {problem}")
+        return
+    rooms = await concord.community_rooms(app, community)
+    ids = len(community.members)
+    plain = (f"⚠️ Detach the Concord community {community.name} from this bridge, for everyone? Each of its {ids} "
+             "identities on this bridge (full and shadow) posts a Leave on the community and it comes off their "
+             f"Concord community lists; its Space and rooms ({len(rooms)}) stop being bridged, so nothing said there "
+             "goes out to it and nothing from it comes in, for anyone, shadow identities included; and room grants "
+             "for those rooms are removed. Nobody is taken out of the Matrix rooms, and their history stays. A bridge "
+             f'admin can bring it back later with a new invite ("{p}join <link>"), which uses the same rooms again.')
+    rich = (f"<p>⚠️ Detach the Concord community <strong>{html.escape(community.name)}</strong> from this bridge, "
+            f"for everyone? Each of its {ids} identities on this bridge (full and shadow) posts a Leave on the "
+            f"community and it comes off their Concord community lists; its Space and rooms ({len(rooms)}) stop being "
+            "bridged, so nothing said there goes out to it and nothing from it comes in, for anyone, shadow "
+            "identities included; and room grants for those rooms are removed. Nobody is taken out of the Matrix "
+            "rooms, and their history stays. A bridge admin can bring it back later with a new invite "
+            f"(<code>{html.escape(p)}join &lt;link&gt;</code>), which uses the same rooms again.</p>")
+    await confirm.ask(app, room_id, action=DETACH_ACTION, user=sender, args={"community": community.id},
+                      plain=plain, rich=rich)
+
+
+async def _execute_detach(app: FastAPI, room_id: str, sender: str, args: dict[str, Any]) -> None:
+    """A "confirm" to "[concord detach": everything checked again."""
+    from bridge.admins import is_admin
+
+    if not await is_admin(app.state.config, app.state.homeserver, sender):
+        await notice(app, room_id, "Only a bridge admin can confirm this.")
+        return
+    cid = args.get("community")
+    community = await concord.load(app, cid) if isinstance(cid, str) else None
+    if community is None or community.removed:
+        await notice(app, room_id, "That community isn't bridged any more; nothing was changed.")
+        return
+    problem = await _detach_problem(app, community)
+    if problem:
+        await notice(app, room_id, f"Didn't detach it: {problem}")
+        return
+    done = await concord.detach(app, community, sender)
+    skipped = (f" ({done['skipped']} more couldn't sign one: a remote signer)" if done["skipped"] else "")
+    await notice(app, room_id,
+                 f"Detached {community.name}: {done['left']} identit{'y' if done['left'] == 1 else 'ies'} left it on "
+                 f"Nostr{skipped}, {done['rooms']} room{'' if done['rooms'] == 1 else 's'} no longer bridged, "
+                 f"{done['grants']} room grant{'' if done['grants'] == 1 else 's'} removed. Everyone stays in the rooms, "
+                 "with their history.")
+
+
+confirm.register(DETACH_ACTION, _execute_detach)
+
+
 # -- the command -----------------------------------------------------------------------------
 
 
@@ -1279,9 +1391,16 @@ async def handle_command(app: FastAPI, room_id: str, sender: str, argument: str)
         await push_topic(app, room_id, sender, rest)
     elif verb == "move":
         await move_channel(app, room_id, sender, rest)
+    elif verb == "detach":
+        await detach(app, room_id, sender, rest)
     else:
+        from bridge.admins import is_admin
+
         mine = await owned(app, sender)
         have = f" You own: {', '.join(c.name for c in mine)}." if mine else ""
+        if await is_admin(app.state.config, app.state.homeserver, sender):
+            have += (f' As a bridge admin, "{p}concord detach [<community>]" takes a community off the bridge for '
+                     "everyone, after a confirm.")
         await notice(app, room_id,
                      f'Concord communities you own: "{p}concord create <name>" makes one; "{p}concord channel <name>", '
                      f'run in a room, makes that room a channel of it ("{p}concord rename <name>" in a channel\'s '
