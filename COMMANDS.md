@@ -308,6 +308,8 @@ Lets users of another homeserver use the bridge:
 
 - `domain <domain>` (`mxid` and `homeserver` only, one of the bridge's domains: `bridge.domain` or one of `bridge.additional_domains`): the domain the granted users' **new** Nostr IDs go on. Their default name keeps their homeserver in it wherever it is (`@alice:other.org` gets `alice_other.org@example.com`), so it is never the name of that domain's own users; that domain's names are separate from the primary's. Leave it out to keep the grant's current domain (none means the primary domain); name `bridge.domain` to go back to the primary. Their own `mxid` grant's domain counts first, then their homeserver grant's. Users of a homeserver that has an additional domain of its own always get that one. IDs they already have never move: `[rename` keeps an ID on its domain. A room grant can't take a domain, and a ban clears it. Re-running `[allow` to change only the domain still sets the tier, so say `full` again if it was.
 
+Once an `mxid` or `homeserver` grant is made, knocks its users made on account rooms before it are let in too (checked in the background; a follow-up message says how many).
+
 The most specific grant wins: an `mxid` grant (a ban included, see `[disallow`) over a `homeserver` grant, over a `room` grant for the room the action happens in (which only counts for passive things, never commands).
 
 Granting `full` only allows making a profile; it doesn't make one. Until they run `[create profile`, a full-granted user acts through their shadow ID like anyone else.

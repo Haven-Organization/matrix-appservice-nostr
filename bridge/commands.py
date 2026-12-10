@@ -32,6 +32,7 @@ from fastapi import FastAPI, Request
 
 from bridge import domains
 from bridge import confirm, id_deletion, ids, room_links, shadow_ids
+from bridge.pending_knocks import accept_pending_knocks_later
 from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
 from bridge.identity_events import sync_identity
@@ -1248,6 +1249,7 @@ async def _handle_allow(app: FastAPI, room_id: str, sender: str, argument: str) 
         await repository.add_third_party_allow("mxid", value, tier, granted_by=sender, now=_now_iso(), domain=domain)
         await shadow_ids.load_grant_domains(app)
         await notice(app, room_id, f"Allowed {value} to use this bridge at {tier} tier.{_domain_note(domain)}")
+        accept_pending_knocks_later(app, room_id, "Let in {n} knock(s) of theirs from before the grant.", mxid=value)
         return
     # A whole homeserver: everyone on a server you don't control, so confirmed first.
     if not _HOMESERVER_RE.match(value):
@@ -1304,6 +1306,9 @@ async def _execute_allow_homeserver(app: FastAPI, room_id: str, sender: str, arg
     )
     await shadow_ids.load_grant_domains(app)
     await notice(app, room_id, f"Allowed every user on {homeserver} to use this bridge at {tier} tier.{_domain_note(domain)}")
+    accept_pending_knocks_later(
+        app, room_id, "Let in {n} knock(s) from that homeserver from before the grant.", homeserver=homeserver
+    )
 
 
 confirm.register(ALLOW_HOMESERVER_ACTION, _execute_allow_homeserver)

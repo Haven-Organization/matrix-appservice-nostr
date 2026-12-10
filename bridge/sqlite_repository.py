@@ -749,6 +749,14 @@ class SqliteBridgeRepository:
 
         return await self._run(query)
 
+    async def list_remote_accounts_with_rooms(self) -> list[RemoteAccount]:
+        """Every remote account that has a Remote User Room."""
+        def query(conn: Any) -> list[RemoteAccount]:
+            rows = conn.execute(f"SELECT {_REMOTE_COLUMNS} FROM remote_accounts WHERE room_id IS NOT NULL").fetchall()
+            return [_remote(row) for row in rows]
+
+        return await self._run(query)
+
     async def get_remote_account_for_ghost(self, ghost_user_id: str) -> RemoteAccount | None:
         def query(conn: Any) -> RemoteAccount | None:
             row = conn.execute(
