@@ -185,7 +185,7 @@ class HomeserverClient:
         body = await self._request(
             "POST",
             "/_matrix/client/v3/register",
-            json_body={"type": "m.login.application_service", "username": localpart},
+            json_body={"type": "m.login.application_service", "username": localpart, "inhibit_login": True},
             token_user=registration_of,
         )
         return body["user_id"]
