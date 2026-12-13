@@ -52,6 +52,7 @@ from bridge.notes import (
     NOTE_VERSION,
 )
 from bridge.remote import pubkey_of_ghost
+from bridge.post_counts import refresh_counts
 from bridge.publishing import NotifyTarget, publish_in_background
 from bridge.repository import EventRow, NostrId
 from bridge.homeserver_client import HomeserverError
@@ -449,6 +450,9 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
             await converted_video.tell(app, room_id, event_id)
         if parent is not None and not edit:
             await notify_local_author(app, author, parent, "reply", theirs=(room_id, event_id))
+        if not edit:
+            for answered in (parent.id if parent is not None else None, (recipe.get("quote") or {}).get("id")):
+                refresh_counts(app, answered)
     return row
 
 
@@ -510,6 +514,10 @@ async def maybe_handle_redaction(request: Request, event: dict[str, Any]) -> boo
             await guard.record_report(row.pubkey, 1)
         return True
     await _send_deletion(app, author, row, event, also=companion)
+    if row.kind in (6, 7, 16):
+        # A reaction or repost taken back: what it was on.
+        targets = [value for name, value in row.tags if name == "e"]
+        refresh_counts(app, (targets[-1] if row.kind == 7 else targets[0]) if targets else None)
     return True
 
 

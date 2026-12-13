@@ -40,6 +40,7 @@ from bridge.inbound import index_tags, reply_targets
 from bridge.media import EMOJI_IMAGE_MAX_BYTES, publish_matrix_image
 from bridge.notes import reaction_v1, repost_kind, repost_v1
 from bridge.notifications import notify
+from bridge.post_counts import refresh_counts
 from bridge.publishing import NotifyTarget, publish_in_background
 from bridge.repository import EventRow, NostrId
 from bridge.users import is_bridge_user
@@ -179,6 +180,7 @@ async def maybe_handle_reaction(request: Request, event: dict[str, Any]) -> bool
     )
     if row is not None:
         await notify_local_author(app, actor, target, reason, reaction=shown)
+        refresh_counts(app, target.id)
     return True
 
 
@@ -218,6 +220,7 @@ async def _repost(app: FastAPI, event: dict[str, Any], actor: NostrId, target: E
         await msc4501_records.take_repost(app, sender, target.id, event_id)
     await notify_local_author(app, actor, target, "repost")
     await post_repost_card(app, actor, target, room_id=card_room, target_event=card_event, repost=row)
+    refresh_counts(app, target.id)
 
 
 async def reposted_original(app: FastAPI, row: EventRow) -> EventRow | None:

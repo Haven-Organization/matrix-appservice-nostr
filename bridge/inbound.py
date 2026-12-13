@@ -955,6 +955,9 @@ async def _ensure_post_in_matrix(app: FastAPI, raw: dict[str, Any]) -> EventRow 
     content = _with_extras(app, await message_content(app, raw, as_user_id=remote.ghost_user_id), raw, remote, link=event_url(app, raw))
     event_id = await _send(app, remote.room_id, content, sender=remote.ghost_user_id, ts=int(raw["created_at"]) * 1000, event_type=_post_event_type(app))
     await _store(app, raw, room_id=remote.room_id, matrix_event_id=event_id, scope="followed")
+    from bridge.post_counts import refresh_counts
+
+    refresh_counts(app, raw["id"], interaction=False)
     return await repository.get_event(raw["id"])
 
 

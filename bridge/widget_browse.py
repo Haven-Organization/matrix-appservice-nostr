@@ -392,23 +392,79 @@ async def cards(app: FastAPI, events: list[dict[str, Any]], relays: list[str], a
     return out
 
 
-async def _counts(app: FastAPI, ids: list[str], relays: list[str], auth: str | None) -> dict[str, dict[str, int]]:
-    found = await _query(app, relays, [{"kinds": [1, 6, 7], "#e": ids, "limit": 1000}], auth, timeout=_COUNT_TIMEOUT)
-    tallies = {i: {"replies": 0, "reposts": 0, "reactions": 0} for i in ids}
-    for raw in found:
-        if not isinstance(raw, dict):
+COUNT_KINDS = [1, 6, 7, 16, 1111]
+
+
+def tally(events: list[Any], ids: list[str]) -> dict[str, dict[str, Any]]:
+    """What relay events say about the posts ``ids``: per post, ``replies``,
+    ``reposts``, ``likes`` (a "+" or empty kind 7), ``reactions`` (every
+    other kind 7 content, "-" included, to its count) and ``emoji`` (a
+    custom emoji reaction's image, by ``:shortcode:``). Each event counts
+    once however many relays had it, and each author's repost, like or
+    reaction once per post."""
+    from bridge.inbound import reply_targets
+
+    tallies: dict[str, dict[str, Any]] = {
+        i: {"replies": 0, "reposts": 0, "likes": 0, "reactions": {}, "emoji": {}} for i in ids
+    }
+    seen: set[str] = set()
+    acted: set[tuple[Any, ...]] = set()
+    for raw in events:
+        if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or raw["id"] in seen:
             continue
+        seen.add(raw["id"])
         kind = raw.get("kind")
-        if kind == 1:
-            parent = _reply_parent(raw)
+        tags = [t for t in raw.get("tags") or [] if isinstance(t, list) and len(t) >= 2]
+        targets = [t[1] for t in tags if t[0] == "e"]
+        if kind in (1, 1111):
+            parent, _root = reply_targets(raw)
             if parent in tallies:
                 tallies[parent]["replies"] += 1
+            continue
+        if kind in (6, 16):
+            target, key = (targets[0] if targets else None), None
+        elif kind == 7:
+            target = targets[-1] if targets else None
+            key = str(raw.get("content") or "").strip() or "+"
         else:
-            targets = [t[1] for t in raw.get("tags") or [] if isinstance(t, list) and len(t) >= 2 and t[0] == "e"]
-            target = targets[-1] if kind == 7 and targets else (targets[0] if targets else None)
-            if target in tallies:
-                tallies[target]["reposts" if kind == 6 else "reactions"] += 1
+            continue
+        if target not in tallies:
+            continue
+        mark = (target, raw.get("pubkey"), kind in (6, 16), key)
+        if mark in acted:
+            continue
+        acted.add(mark)
+        entry = tallies[target]
+        if key is None:
+            entry["reposts"] += 1
+        elif key == "+":
+            entry["likes"] += 1
+        else:
+            key = key[:64]
+            entry["reactions"][key] = entry["reactions"].get(key, 0) + 1
+            if key.startswith(":") and key.endswith(":") and len(key) > 2:
+                url = next((t[2] for t in tags if t[0] == "emoji" and len(t) >= 3 and t[1] == key[1:-1]), None)
+                if isinstance(url, str) and url.startswith("https://"):
+                    entry["emoji"].setdefault(key, url)
     return tallies
+
+
+async def post_tally(app: FastAPI, ids: list[str], relays: list[str], auth: str | None = None, *,
+                     verify: bool = False) -> dict[str, dict[str, Any]]:
+    """``tally`` of what ``relays`` have on the posts ``ids``. ``verify``:
+    check every event's signature first, for counts that are kept."""
+    found = await _query(app, relays, [{"kinds": COUNT_KINDS, "#e": ids, "limit": 1000}], auth, timeout=_COUNT_TIMEOUT)
+    if verify:
+        found = _verified(found)
+    return tally(found, ids)
+
+
+async def _counts(app: FastAPI, ids: list[str], relays: list[str], auth: str | None) -> dict[str, dict[str, int]]:
+    tallies = await post_tally(app, ids, relays, auth)
+    return {
+        i: {"replies": t["replies"], "reposts": t["reposts"], "reactions": t["likes"] + sum(t["reactions"].values())}
+        for i, t in tallies.items()
+    }
 
 
 # -- feeds --------------------------------------------------------------------------------------

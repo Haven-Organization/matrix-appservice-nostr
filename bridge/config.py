@@ -152,6 +152,11 @@ class BridgeSection:
     # Largest video, in MB, converted to MP4 when Nostr apps can't play its
     # format (bridge.converted_video). 0: never converted.
     video_conversion_max_mb: float = 10.0
+    # Keep the like, repost, reply and reaction counts mirrored posts have
+    # on the relays, in a hidden event on each (bridge.post_counts).
+    post_counts: bool = True
+    # The least time (seconds) between two refreshes of one post's counts.
+    post_counts_refresh_seconds: int = 300
     # Minutes between checks of the owners' global Matrix profiles for
     # Profile Rooms with profile sync on (bridge.profile_sync). 0: off.
     profile_sync_interval_minutes: int = 20
@@ -655,6 +660,8 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         posts_from_other_apps=bool(bridge_raw.get("posts_from_other_apps", True)),
         repost_reaction_grace_seconds=min(10.0, max(0.0, float(bridge_raw.get("repost_reaction_grace_seconds", 3.0)))),
         video_conversion_max_mb=_video_conversion_max_mb(bridge_raw),
+        post_counts=bool(bridge_raw.get("post_counts", True)),
+        post_counts_refresh_seconds=max(0, int(bridge_raw.get("post_counts_refresh_seconds", 300))),
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         use_msc4589_formatted_displayname=bool(bridge_raw.get("use_msc4589_formatted_displayname", False)),
         use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),

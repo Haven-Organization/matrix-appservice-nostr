@@ -470,6 +470,18 @@ class HomeserverClient:
             "GET", f"/_matrix/client/v1/rooms/{quote(room_id, safe='')}/relations/{quote(event_id, safe='')}/{quote(rel_type, safe='')}",
             params=params, as_user_id=as_user_id, room_id=room_id)
 
+    async def latest_relation(self, room_id: str, event_id: str, rel_type: str, event_type: str, *,
+                              as_user_id: str) -> dict[str, Any] | None:
+        """The newest event of ``event_type`` relating to ``event_id`` with
+        ``rel_type``, or None: one page of one event, newest first."""
+        result = await self._request(
+            "GET",
+            f"/_matrix/client/v1/rooms/{quote(room_id, safe='')}/relations/{quote(event_id, safe='')}"
+            f"/{quote(rel_type, safe='')}/{quote(event_type, safe='')}",
+            params={"limit": "1", "dir": "b"}, as_user_id=as_user_id, room_id=room_id)
+        chunk = result.get("chunk") or []
+        return chunk[0] if chunk else None
+
     async def redact_event(self, room_id: str, event_id: str, *, as_user_id: str, reason: str | None = None) -> None:
         await self._request(
             "PUT",

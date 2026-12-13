@@ -287,6 +287,10 @@ async def backfill_posts(app: FastAPI, remote: RemoteAccount, count: int) -> int
             continue
         result = await ingest(app, raw, origin="backfill")
         mirrored += int(result.stored)
+        if result.stored and raw.get("kind") not in (6, 16):
+            from bridge.post_counts import refresh_counts
+
+            refresh_counts(app, raw["id"], interaction=False)
     logger.info("Backfilled %d posts of %s", mirrored, remote.pubkey)
     return mirrored
 

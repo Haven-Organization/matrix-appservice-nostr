@@ -141,6 +141,10 @@ async def import_post(app: FastAPI, raw: dict[str, Any]):
     row = await repository.get_event(raw["id"])
     if row is None or not row.room_id or not row.matrix_event_id:
         raise ImportProblem("I found the post but couldn't bring it into Matrix.")
+    from bridge.post_counts import refresh_counts
+
+    for post in chain:
+        refresh_counts(app, post["id"], interaction=False)
     return row
 
 
