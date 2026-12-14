@@ -734,7 +734,7 @@ async def message_content(
     ``filename``, from the post's own Matrix copy), used instead of
     downloading it again. ``social_body``: also give the post's own text,
     without header and footer, as MSC4501's ``social.body`` (for an event
-    that carries a relation). ``markdown``: see ``render``."""
+    that carries a relation), empty when it's only media. ``markdown``: see ``render``."""
     if raw.get("kind") == 30023:
         raw = _long_form(app, raw)
     attachments = attachments_of(raw)
@@ -792,6 +792,14 @@ async def message_content(
         from bridge.msc4501 import set_social_body
 
         set_social_body(content, own_plain, own_html)
+        if not own_plain.strip() and copied is not None and main is not None:
+            # The poster attached media but wrote nothing: an empty
+            # social.body says there's no caption, where its absence would
+            # leave the header and footer in body as the media's caption.
+            # No social.formatted_body: both empty reads as a plain repost.
+            from bridge.msc4501 import SOCIAL_BODY_FIELD
+
+            content[SOCIAL_BODY_FIELD] = ""
     return content
 
 
