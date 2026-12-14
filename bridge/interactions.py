@@ -38,10 +38,12 @@ from bridge import remote as remotes
 from bridge.event_sources import rebuild, with_client
 from bridge.inbound import index_tags, reply_targets
 from bridge.media import EMOJI_IMAGE_MAX_BYTES, publish_matrix_image
+from bridge.msc4501 import PER_MESSAGE_PROFILE_FIELD
 from bridge.notes import reaction_v1, repost_kind, repost_v1
 from bridge.notifications import notify
 from bridge.post_counts import refresh_counts
 from bridge.publishing import NotifyTarget, publish_in_background
+from bridge.render import profile_name_html
 from bridge.repository import EventRow, NostrId
 from bridge.users import is_bridge_user
 
@@ -277,15 +279,25 @@ async def post_repost_card(app: FastAPI, actor: NostrId, target: EventRow, *, ro
     preview_text, media = await post_preview(app, room_id, target_event)
     link = event_link(app, room_id, target_event)
 
-    async def display(user_id: str) -> tuple[str, str]:
-        try:
-            name = (await homeserver.get_profile(user_id)).get("displayname")
-        except HomeserverError:
-            name = None
-        name = str(name or user_id)
-        return name, f'<a href="https://matrix.to/#/{html.escape(user_id, quote=True)}">{html.escape(name)}</a>'
+    formatted = config.bridge.use_msc4589_formatted_displayname
 
-    author_name, author_html = await display(author_mxid)
+    async def display(user_id: str, per_message: dict | None = None) -> tuple[str, str]:
+        # The post's own per-message profile names its author when it has
+        # one (a post the bot sent for someone); else their profile.
+        if isinstance(per_message, dict) and isinstance(per_message.get("displayname"), str) and per_message["displayname"]:
+            profile = per_message
+        else:
+            try:
+                profile = await homeserver.get_profile(user_id)
+            except HomeserverError:
+                profile = {}
+        name = str(profile.get("displayname") or user_id)
+        inner = profile_name_html(profile, name, formatted=formatted)
+        return name, f'<a href="https://matrix.to/#/{html.escape(user_id, quote=True)}">{inner}</a>'
+
+    author_name, author_html = await display(
+        author_mxid, (original.get("content") or {}).get(PER_MESSAGE_PROFILE_FIELD)
+    )
     reposter_name, reposter_html = await display(actor.matrix_user_id)
     quoted_plain, quoted_html = quote_block(preview_text)
     formatted = (f"<p>🔁 {reposter_html} reposted {author_html}'s "

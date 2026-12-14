@@ -130,7 +130,7 @@ async def actor_parts(app: FastAPI, pubkey: str) -> tuple[str, str]:
     label = f"{name} ({handle})" if name != handle else name
     pill = (
         f'<a href="https://matrix.to/#/{html.escape(mxid, quote=True)}" title="{html.escape(handle, quote=True)}">'
-        f"{profile_name_html(profile, name)}</a>"
+        f"{profile_name_html(profile, name, formatted=app.state.config.bridge.use_msc4589_formatted_displayname)}</a>"
     )
     return label, pill
 

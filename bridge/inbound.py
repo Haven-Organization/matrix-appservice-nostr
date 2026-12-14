@@ -197,7 +197,8 @@ async def _name_pill(app: FastAPI, mxid: str | None, label: str) -> str:
         profile = await app.state.homeserver.get_profile(mxid)
     except HomeserverError:
         profile = {}
-    return f'<a href="https://matrix.to/#/{html.escape(mxid)}">{profile_name_html(profile, label)}</a>'
+    formatted = app.state.config.bridge.use_msc4589_formatted_displayname
+    return f'<a href="https://matrix.to/#/{html.escape(mxid)}">{profile_name_html(profile, label, formatted=formatted)}</a>'
 
 
 def _event_link(room_id: str, event_id: str) -> str:
