@@ -26,6 +26,20 @@ kind 7, "-" included, with ``"mxc"`` for a custom emoji's image),
   end. An interaction's refresh waits ``SETTLE_SECONDS`` first, for the
   relays to have what was just sent. A brand new post arriving live from a subscription isn't asked
   about: it has nothing to count yet.
+- **Net of what Matrix shows.** The post's own Matrix reactions already
+  show some of the same people: a reaction a ghost mirrored in from a
+  kind 7, and a local user's 👍, emoji or 🔁 the bridge signed and
+  published. Each Matrix reaction that stands for a Nostr event
+  (``repository.get_event_by_matrix_event``) has that event left out of
+  the tally, exactly, whether or not a relay returned it; a Matrix
+  reaction the bridge never sent has none and stays out of the count
+  anyway. Reposts shown as an MSC4501 repost record of the post instead
+  (a followed reposter's card, a local user's repost made from a record)
+  are left out the same way (``reposts_shown_in_matrix``), and the same
+  person's same reaction or repost is left out however it was made, as
+  the tally counts each person once. ``matrix_excluded`` lists the
+  numbers this applies to, so a
+  client shows Matrix's count plus this one. Replies aren't netted yet.
 - **Only what's worth storing.** Nothing is sent while a post has no
   counts at all, nor when they haven't changed since the last event.
 
@@ -48,6 +62,10 @@ logger = logging.getLogger(__name__)
 COUNTS_EVENT_TYPE = "software.haven.post_counts"
 
 _NUMBER_FIELDS = ("likes", "reposts", "replies")
+# The numbers netted against the post's Matrix reactions.
+MATRIX_EXCLUDED = ["likes", "reposts", "reactions"]
+# Kinds a Matrix reaction on a post can stand for.
+_REACTION_KINDS = frozenset({6, 7, 16})
 # At most this many emoji reactions kept per post, the most used first.
 _MAX_REACTIONS = 30
 _MAX_RELAYS = 10
@@ -93,9 +111,104 @@ async def _relays_for(app: FastAPI, pubkey: str) -> list[str]:
     )[:_MAX_RELAYS]
 
 
-async def fetch_counts(app: FastAPI, post_id: str, pubkey: str) -> dict[str, Any] | None:
-    """The post's counts as the relays have them, or None if no relay
-    answered at all."""
+async def shown_in_matrix(app: FastAPI, room_id: str, matrix_event_id: str, bot: str) -> set[Any]:
+    """The Nostr reactions and reposts the post's Matrix event's reactions
+    already show (a reaction on a post's own event is to that post):
+    ghosts' mirrored ones and local users' signed ones, by Nostr event id
+    and as (pubkey, reaction) pairs, a repost's reaction being "repost"
+    and a like's "+"."""
+    from bridge.homeserver_client import HomeserverError
+
+    repository = app.state.repository
+    shown: set[str] = set()
+    token = None
+    for _ in range(10):
+        try:
+            page = await app.state.homeserver.get_relations(
+                room_id, matrix_event_id, "m.annotation", as_user_id=bot, from_token=token
+            )
+        except HomeserverError:
+            break
+        for event in page.get("chunk") or []:
+            if event.get("type") != "m.reaction" or not isinstance(event.get("event_id"), str):
+                continue
+            row = await repository.get_event_by_matrix_event(event["event_id"], include_copies=False)
+            if row is None or row.kind not in _REACTION_KINDS:
+                continue
+            shown.add(row.id)
+            # Also the same person's same reaction made another way (from a
+            # Nostr app before reacting here): the tally counts each person
+            # once per reaction, so one shown in Matrix covers them all.
+            if row.kind in (6, 16):
+                shown.add((row.pubkey, "repost"))
+            else:
+                content = event.get("content") or {}
+                key = (content.get("m.relates_to") or {}).get("key")
+                if isinstance(key, str) and key.startswith("mxc://"):
+                    shortcode = content.get("shortcode") or content.get("com.beeper.reaction.shortcode")
+                    key = f":{shortcode.strip(':')}:" if isinstance(shortcode, str) and shortcode.strip(":") else None
+                elif isinstance(key, str):
+                    bare = key.replace("\ufe0f", "")
+                    for tone in "\U0001F3FB\U0001F3FC\U0001F3FD\U0001F3FE\U0001F3FF":
+                        bare = bare.replace(tone, "")
+                    key = "+" if bare == "👍" else key
+                if key:
+                    shown.add((row.pubkey, key))
+        token = page.get("next_batch")
+        if not token:
+            break
+    return shown
+
+
+# The most reposts of one post checked for a Matrix copy per refresh.
+_REPOSTS_CHECKED = 200
+
+
+async def reposts_shown_in_matrix(app: FastAPI, post_id: str, room_id: str, matrix_event_id: str, bot: str) -> set[Any]:
+    """The reposts (kinds 6 and 16) of ``post_id`` that Matrix shows as an
+    MSC4501 repost record of its Matrix event, or as a 🔁 on it: a followed
+    reposter's card, and a local user's repost made from a record or a 🔁.
+    By Nostr event id and as (pubkey, "repost"). A repost with no Matrix
+    event (made only on Nostr, or from the widget) isn't shown, so it
+    stays in."""
+    from bridge.homeserver_client import HomeserverError
+    from bridge.msc4501_records import REPOST_REL_TYPE, relation_of
+    from bridge.notes import is_redacted
+
+    repository = app.state.repository
+    # A card is only kept for readers following the reposter: ask as every
+    # local account, which between them follow everyone with a card.
+    readers = frozenset(i.pubkey for i in await repository.list_all_ids())
+    rows = await repository.query_events(
+        {"kinds": [6, 16], "#e": [post_id]}, limit=_REPOSTS_CHECKED, now=int(time.time()),
+        dm_readers=frozenset(), followed_readers=readers,
+    )
+    shown: set[Any] = set()
+    for row in rows:
+        if not row.room_id or not row.matrix_event_id or (row.pubkey, "repost") in shown:
+            continue
+        try:
+            event = await app.state.homeserver.get_event(row.room_id, row.matrix_event_id, as_user_id=bot)
+        except HomeserverError:
+            continue
+        if not event or is_redacted(event):
+            continue
+        content = event.get("content") or {}
+        reaction = content.get("m.relates_to") or {}
+        relation = relation_of(content) or {}
+        if (
+            (event.get("type") == "m.reaction" and reaction.get("event_id") == matrix_event_id
+             and isinstance(reaction.get("key"), str) and reaction["key"].replace("\ufe0f", "") == "🔁")
+            or (relation.get("rel_type") == REPOST_REL_TYPE and relation.get("event_id") == matrix_event_id)
+        ):
+            shown.add(row.id)
+            shown.add((row.pubkey, "repost"))
+    return shown
+
+
+async def fetch_counts(app: FastAPI, post_id: str, pubkey: str, exclude: frozenset[str] | set[str] = frozenset()) -> dict[str, Any] | None:
+    """The post's counts as the relays have them, less the events
+    ``exclude`` names, or None if no relay answered at all."""
     from bridge.inbound import _emoji_mxc
     from bridge.users import bot_mxid
     from bridge.widget_browse import post_tally
@@ -103,7 +216,7 @@ async def fetch_counts(app: FastAPI, post_id: str, pubkey: str) -> dict[str, Any
     relays = await _relays_for(app, pubkey)
     if not relays:
         return None
-    entry = (await post_tally(app, [post_id], relays, verify=True)).get(post_id)
+    entry = (await post_tally(app, [post_id], relays, verify=True, exclude=exclude)).get(post_id)
     if entry is None:
         return None
     counts: dict[str, Any] = {k: entry[k] for k in _NUMBER_FIELDS}
@@ -130,7 +243,7 @@ async def fetch_counts(app: FastAPI, post_id: str, pubkey: str) -> dict[str, Any
 
 def _comparable(content: dict | None) -> dict[str, Any]:
     content = content or {}
-    return {k: content[k] for k in (*_NUMBER_FIELDS, "reactions") if k in content}
+    return {k: content[k] for k in (*_NUMBER_FIELDS, "reactions", "matrix_excluded") if k in content}
 
 
 def _worth_storing(counts: dict[str, Any]) -> bool:
@@ -159,9 +272,14 @@ async def _refresh(app: FastAPI, post_id: str, *, interaction: bool) -> None:
     fetched_at = (previous or {}).get("fetched_at")
     if not interaction and isinstance(fetched_at, (int, float)) and time.time() * 1000 - fetched_at < _cooldown(config) * 1000:
         return  # refreshed recently, before a restart
+    shown = await shown_in_matrix(app, row.room_id, row.matrix_event_id, bot)
+    shown |= await reposts_shown_in_matrix(app, post_id, row.room_id, row.matrix_event_id, bot)
     async with _FETCHING:
-        counts = await fetch_counts(app, post_id, row.pubkey)
-    if counts is None or _comparable(counts) == _comparable(previous):
+        counts = await fetch_counts(app, post_id, row.pubkey, shown)
+    if counts is None:
+        return
+    counts["matrix_excluded"] = MATRIX_EXCLUDED
+    if _comparable(counts) == _comparable(previous):
         return
     if previous is None and not _worth_storing(counts):
         return

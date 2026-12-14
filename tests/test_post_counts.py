@@ -57,7 +57,7 @@ def test_tally_counts_each_event_and_each_author_once():
 
 
 def test_fetch_counts_shapes_the_tally(monkeypatch):
-    async def fake_tally(app, ids, relays, auth=None, *, verify=False):
+    async def fake_tally(app, ids, relays, auth=None, *, verify=False, exclude=frozenset()):
         assert verify
         return {POST: {"likes": 3, "reposts": 0, "replies": 1, "reactions": {"🔥": 1, ":blob:": 2},
                        "emoji": {":blob:": "https://img.example.org/blob.png"}}}
@@ -85,6 +85,14 @@ def test_fetch_counts_shapes_the_tally(monkeypatch):
 class FakeHomeserver:
     def __init__(self) -> None:
         self.sent: list[dict] = []
+        # The post's Matrix reactions.
+        self.reactions: list[dict] = []
+        # Other Matrix events, by event id (repost cards and records).
+        self.events: dict[str, dict] = {}
+
+    async def get_relations(self, room_id, event_id, rel_type, *, as_user_id, limit=100, from_token=None):
+        assert rel_type == "m.annotation"
+        return {"chunk": [r for r in self.reactions if r["content"]["m.relates_to"]["event_id"] == event_id]}
 
     async def latest_relation(self, room_id, event_id, rel_type, event_type, *, as_user_id):
         mine = [e for e in self.sent if e["content"]["m.relates_to"]["event_id"] == event_id]
@@ -93,6 +101,9 @@ class FakeHomeserver:
     async def send_message_event(self, room_id, content, *, as_user_id, event_type="m.room.message", ts=None):
         self.sent.append({"type": event_type, "sender": as_user_id, "content": content})
         return f"$counts{len(self.sent)}"
+
+    async def get_event(self, room_id, event_id, *, as_user_id, decrypt=False):
+        return self.events.get(event_id)
 
 
 def _config(**bridge):
@@ -122,7 +133,7 @@ def _fresh_state():
 def _feed(monkeypatch, sequence: list[dict | None]):
     calls = []
 
-    async def fake_fetch(app, post_id, pubkey):
+    async def fake_fetch(app, post_id, pubkey, exclude=frozenset()):
         calls.append(post_id)
         return sequence.pop(0)
 
@@ -152,6 +163,111 @@ def test_only_changed_nonzero_counts_are_stored(monkeypatch):
     assert len(sent) == 1  # unchanged
     run(post_counts._refresh(app, POST, interaction=True))
     assert len(sent) == 2 and sent[1]["content"]["likes"] == 0  # back to nothing, said
+
+
+# -- net of what Matrix shows ---------------------------------------------------------------
+
+
+def _reaction(event_id: str, key: str, sender: str = "@someone:example.org") -> dict:
+    return {"type": "m.reaction", "event_id": event_id, "sender": sender,
+            "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$post", "key": key}}}
+
+
+def _stored(app, eid: str, kind: int, matrix_event_id: str, pubkey: str = "c" * 64) -> None:
+    run(app.state.repository.put_event(EventRow(id=eid, pubkey=pubkey, kind=kind, created_at=1, sig="0" * 128,
+                                                source="{}", room_id="!room:example.org",
+                                                matrix_event_id=matrix_event_id)))
+
+
+def test_matrix_reactions_map_to_the_nostr_events_they_stand_for():
+    app = _app()
+    _stored(app, "1" * 64, 7, "$ghost_like")  # a ghost's reaction, mirrored in from a kind 7
+    _stored(app, "2" * 64, 7, "$our_like", pubkey="d" * 64)  # a local user's like, signed here
+    _stored(app, "3" * 64, 6, "$our_repost", pubkey="d" * 64)  # a local user's 🔁, a kind 6
+    app.state.homeserver.reactions = [
+        _reaction("$ghost_like", "👍", "@nostr_cccc:example.org"),
+        _reaction("$our_like", "👍"),
+        _reaction("$our_repost", "🔁"),
+        _reaction("$matrix_only", "🔥"),  # never sent anywhere: nothing to leave out
+    ]
+    shown = run(post_counts.shown_in_matrix(app, "!room:example.org", "$post", BOT))
+    assert shown == {
+        "1" * 64, "2" * 64, "3" * 64,
+        ("c" * 64, "+"), ("d" * 64, "+"), ("d" * 64, "repost"),
+    }
+
+
+def test_the_tally_leaves_out_what_matrix_shows(monkeypatch):
+    from bridge import widget_browse
+
+    events = [
+        _event("1" * 64, 7, "u1", "+"),
+        _event("2" * 64, 7, "u2", "+"),
+        _event("3" * 64, 6, "u2"),
+        _event("4" * 64, 7, "u3", "🔥"),
+    ]
+
+    async def fake_query(app, relays, filters, auth, timeout=None):
+        return list(events)
+
+    monkeypatch.setattr(widget_browse, "_query", fake_query)
+    full = run(widget_browse.post_tally(None, [POST], ["wss://relay.example"]))[POST]
+    net = run(widget_browse.post_tally(None, [POST], ["wss://relay.example"], exclude={"1" * 64, "3" * 64}))[POST]
+    assert (full["likes"], full["reposts"], full["reactions"]) == (2, 1, {"🔥": 1})
+    assert (net["likes"], net["reposts"], net["reactions"]) == (1, 0, {"🔥": 1})
+
+
+def test_a_reaction_shown_in_matrix_covers_the_same_one_made_in_a_nostr_app(monkeypatch):
+    from bridge import widget_browse
+
+    events = [
+        _event("1" * 64, 7, "u1", "+"),  # liked from a Nostr app first
+        _event("2" * 64, 7, "u1", "+"),  # then 👍 in Matrix, signed by the bridge
+        _event("3" * 64, 7, "u2", "+"),
+        _event("4" * 64, 16, "u1"),
+        _event("5" * 64, 7, "u1", "🔥"),
+    ]
+
+    async def fake_query(app, relays, filters, auth, timeout=None):
+        return list(events)
+
+    monkeypatch.setattr(widget_browse, "_query", fake_query)
+    net = run(widget_browse.post_tally(None, [POST], ["wss://relay.example"],
+                                       exclude={"2" * 64, ("u1", "+"), ("u1", "repost")}))[POST]
+    assert (net["likes"], net["reposts"], net["reactions"]) == (1, 0, {"🔥": 1})
+
+
+def test_counts_are_fetched_net_and_marked(monkeypatch):
+    app = _app()
+    _stored(app, "1" * 64, 7, "$our_like")
+    app.state.homeserver.reactions = [_reaction("$our_like", "👍")]
+    asked = []
+
+    async def fake_fetch(app_, post_id, pubkey, exclude=frozenset()):
+        asked.append(set(exclude))
+        return {"likes": 0, "reposts": 0, "replies": 0} if len(asked) == 1 else {"likes": 3, "reposts": 0, "replies": 0}
+
+    monkeypatch.setattr(post_counts, "fetch_counts", fake_fetch)
+    run(post_counts._refresh(app, POST, interaction=True))
+    # Only our own like was there: nothing left once it's taken out.
+    assert asked == [{"1" * 64, ("c" * 64, "+")}] and app.state.homeserver.sent == []
+    run(post_counts._refresh(app, POST, interaction=True))
+    content = app.state.homeserver.sent[0]["content"]
+    assert content["likes"] == 3 and content["matrix_excluded"] == ["likes", "reposts", "reactions"]
+
+
+def test_an_old_event_without_matrix_excluded_is_rewritten_once(monkeypatch):
+    app = _app()
+    app.state.homeserver.sent.append({
+        "type": post_counts.COUNTS_EVENT_TYPE, "sender": BOT,
+        "content": {"likes": 2, "reposts": 0, "replies": 0, "fetched_at": 1, "m.relates_to": {"event_id": "$post"}},
+    })
+    _feed(monkeypatch, [{"likes": 2, "reposts": 0, "replies": 0}, {"likes": 2, "reposts": 0, "replies": 0}])
+    run(post_counts._refresh(app, POST, interaction=True))
+    assert len(app.state.homeserver.sent) == 2
+    assert app.state.homeserver.sent[1]["content"]["matrix_excluded"] == post_counts.MATRIX_EXCLUDED
+    run(post_counts._refresh(app, POST, interaction=True))
+    assert len(app.state.homeserver.sent) == 2  # now unchanged
 
 
 def test_an_import_after_a_recent_event_isnt_fetched_again(monkeypatch):
@@ -242,3 +358,57 @@ def test_settings_parse_and_default(tmp_path):
     raw["bridge"].update({"post_counts": False, "post_counts_refresh_seconds": 60})
     config = parse_config(raw)
     assert config.bridge.post_counts is False and config.bridge.post_counts_refresh_seconds == 60
+
+
+# -- reposts shown as MSC4501 records -------------------------------------------------------
+
+REPOST_REL = "org.matrix.msc4501.social.repost"
+
+
+def _record(event_id: str, target: str, sender: str, **extra) -> dict:
+    return {"event_id": event_id, "type": "m.room.message", "sender": sender,
+            "content": {"body": "x", "org.matrix.msc4501.social.relates_to": {
+                "rel_type": REPOST_REL, "event_id": target, "room_id": "!room:example.org"}, **extra}}
+
+
+def _stored_repost(app, eid: str, pubkey: str, *, room_id=None, matrix_event_id=None, scope="public", kind=6) -> None:
+    run(app.state.repository.put_event(EventRow(
+        id=eid, pubkey=pubkey, kind=kind, created_at=1, sig="0" * 128, source="{}", room_id=room_id,
+        matrix_event_id=matrix_event_id, scope=scope, tags=(("e", POST),),
+    )))
+
+
+def test_reposts_shown_as_records_are_left_out():
+    app = _app()
+    local = run(app.state.repository.insert_id(
+        name="q", matrix_user_id="@q:example.org", pubkey="d" * 64, secret_key="v1:x", key_origin="generated",
+        created_at="2026-12-13T00:00:00Z",
+    ))
+    run(app.state.repository.add_follow(local.id, "e" * 64, "2026-12-13T00:00:00Z"))
+    homeserver = app.state.homeserver
+    homeserver.events = {
+        "$card": _record("$card", "$post", "@nostr_eeee:example.org"),  # a followed reposter's card
+        "$record": _record("$record", "$post", "@q:example.org"),  # a local repost made from a record
+        "$elsewhere": _record("$elsewhere", "$other", "@q:example.org"),  # a record of something else
+    }
+    _stored_repost(app, "1" * 64, "e" * 64, room_id="!ghost:example.org", matrix_event_id="$card", scope="followed")
+    _stored_repost(app, "2" * 64, "d" * 64, room_id="!profile:example.org", matrix_event_id="$record", kind=16)
+    _stored_repost(app, "3" * 64, "f" * 64)  # made only on Nostr or from the widget: no Matrix event
+    _stored_repost(app, "4" * 64, "9" * 64, room_id="!profile:example.org", matrix_event_id="$elsewhere")
+    shown = run(post_counts.reposts_shown_in_matrix(app, POST, "!room:example.org", "$post", BOT))
+    assert shown == {"1" * 64, ("e" * 64, "repost"), "2" * 64, ("d" * 64, "repost")}
+
+
+def test_a_repost_record_is_netted_in_the_stored_counts(monkeypatch):
+    app = _app()
+    app.state.homeserver.events = {"$record": _record("$record", "$post", "@q:example.org")}
+    _stored_repost(app, "2" * 64, "d" * 64, room_id="!profile:example.org", matrix_event_id="$record")
+    asked = []
+
+    async def fake_fetch(app_, post_id, pubkey, exclude=frozenset()):
+        asked.append(set(exclude))
+        return {"likes": 1, "reposts": 0}
+
+    monkeypatch.setattr(post_counts, "fetch_counts", fake_fetch)
+    run(post_counts._refresh(app, POST, interaction=True))
+    assert asked == [{"2" * 64, ("d" * 64, "repost")}]

@@ -450,12 +450,28 @@ def tally(events: list[Any], ids: list[str]) -> dict[str, dict[str, Any]]:
 
 
 async def post_tally(app: FastAPI, ids: list[str], relays: list[str], auth: str | None = None, *,
-                     verify: bool = False) -> dict[str, dict[str, Any]]:
+                     verify: bool = False, exclude: frozenset[str] | set[str] = frozenset()) -> dict[str, dict[str, Any]]:
     """``tally`` of what ``relays`` have on the posts ``ids``. ``verify``:
-    check every event's signature first, for counts that are kept."""
+    check every event's signature first, for counts that are kept.
+    ``exclude``: event ids, and (pubkey, reaction) pairs (a reaction's
+    content, "+" for a like, or "repost"), left out of the tally."""
     found = await _query(app, relays, [{"kinds": COUNT_KINDS, "#e": ids, "limit": 1000}], auth, timeout=_COUNT_TIMEOUT)
     if verify:
         found = _verified(found)
+    if exclude:
+        def excluded(raw: Any) -> bool:
+            if not isinstance(raw, dict):
+                return False
+            if raw.get("id") in exclude:
+                return True
+            kind = raw.get("kind")
+            if kind in (6, 16):
+                return (raw.get("pubkey"), "repost") in exclude
+            if kind == 7:
+                return (raw.get("pubkey"), str(raw.get("content") or "").strip() or "+") in exclude
+            return False
+
+        found = [raw for raw in found if not excluded(raw)]
     return tally(found, ids)
 
 
