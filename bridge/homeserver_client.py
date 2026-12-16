@@ -482,14 +482,17 @@ class HomeserverClient:
         chunk = result.get("chunk") or []
         return chunk[0] if chunk else None
 
-    async def redact_event(self, room_id: str, event_id: str, *, as_user_id: str, reason: str | None = None) -> None:
-        await self._request(
+    async def redact_event(self, room_id: str, event_id: str, *, as_user_id: str, reason: str | None = None) -> str | None:
+        """Redacts ``event_id``. Returns the redaction's event ID."""
+        answer = await self._request(
             "PUT",
             f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/redact/{quote(event_id, safe='')}/{uuid.uuid4().hex}",
             json_body={"reason": reason} if reason else {},
             as_user_id=as_user_id,
             room_id=room_id,
         )
+        redaction = (answer or {}).get("event_id")
+        return redaction if isinstance(redaction, str) else None
 
     # -- media ---------------------------------------------------------------
 

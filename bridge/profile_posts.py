@@ -56,7 +56,8 @@ from bridge.post_counts import refresh_counts
 from bridge.publishing import NotifyTarget, publish_in_background
 from bridge.repository import EventRow, NostrId
 from bridge.homeserver_client import HomeserverError
-from bridge.users import bot_mxid, is_bridge_user, is_other_bot
+from bridge.msc4501 import PER_MESSAGE_PROFILE_FIELD
+from bridge.users import bot_mxid, is_bot, is_bridge_user, is_other_bot
 
 logger = logging.getLogger(__name__)
 
@@ -575,12 +576,27 @@ async def _send_deletion(app: FastAPI, author: NostrId, row: EventRow, event: di
         logger.info("Deleted %s (Matrix event %s)", row.id, event.get("event_id"))
 
 
-async def maybe_handle_edit(request: Request, event: dict[str, Any]) -> bool:
+def _sent_by(config: Any, original: dict[str, Any], sender: str, carried_by_bot: bool) -> bool:
+    """Whether ``original`` is ``sender``'s: sent by them, or, for an edit
+    the widget asked for (``carried_by_bot``), a reply the bot sent for
+    them with their MSC4144 profile (``bridge.widget_actions``)."""
+    if original.get("sender") == sender:
+        return True
+    if not carried_by_bot or not is_bot(config, original.get("sender", "")):
+        return False
+    profile = (original.get("content") or {}).get(PER_MESSAGE_PROFILE_FIELD)
+    return isinstance(profile, dict) and profile.get("id") == sender
+
+
+async def maybe_handle_edit(request: Request, event: dict[str, Any], *, carried_by_bot: bool = False) -> bool:
     """Returns True if this was an edit (m.replace) of a local user's own
     published note or comment. Nostr notes can't change, so the edit
     replaces it: a NIP-09 deletion of the old one, then a new one with the
     edited text, as the same identity, still answering what it answered.
-    Edits of anything else fall through (and are never posted themselves)."""
+    Edits of anything else fall through (and are never posted themselves).
+
+    ``carried_by_bot``: the widget's edit of a reply the bot sent for
+    ``event``'s sender (never set for an event from the homeserver)."""
     content = event.get("content") or {}
     relates = _relates_to(content)
     if event.get("type") != "m.room.message" or relates.get("rel_type") != "m.replace":
@@ -615,7 +631,7 @@ async def maybe_handle_edit(request: Request, event: dict[str, Any]) -> bool:
     edited = edited_view(event, target)
     if original is None or edited is None or is_redacted(original):
         return True
-    if original.get("sender") != sender:
+    if not _sent_by(config, original, sender, carried_by_bot):
         return True  # only a message's own sender can edit it
     new = edited["content"]
     if new.get("msgtype") not in POSTABLE_MSGTYPES or message_for_a_bot(new, config):

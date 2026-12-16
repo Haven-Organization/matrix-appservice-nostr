@@ -1,6 +1,7 @@
 """The widget's post buttons (``bridge.widget_actions``): what the user
 already did to posts, bringing a post in without an invite, likes and
-reactions straight to Nostr, and replies the bot carries for the user."""
+reactions straight to Nostr, replies the bot carries for the user, and
+editing and deleting the user's own posts."""
 
 from __future__ import annotations
 
@@ -219,7 +220,9 @@ def test_a_shadow_grant_opens_the_buttons_but_a_rooms_never_does(client, homeser
     # ...but never the widget's buttons, which ask with no room.
     for path, body in (("mine", {"uris": [note["id"]]}), ("prepare", {"uri": note["id"], "purpose": "reply"}),
                        ("react", {"uri": note["id"], "key": "👍", "nevent": _nevent(note)}),
-                       ("reply", {"uri": note["id"], "content": {"body": "hi"}, "nevent": _nevent(note)})):
+                       ("reply", {"uri": note["id"], "content": {"body": "hi"}, "nevent": _nevent(note)}),
+                       ("own", {"uri": note["id"]}), ("edit", {"uri": note["id"], "content": {"body": "x"}}),
+                       ("delete", {"uri": note["id"]})):
         refused = post(roomer, path, body)
         assert refused.status_code == 403 and "only for users of" in refused.json()["detail"], path
     with pytest.raises(HTTPException) as caught:
@@ -235,3 +238,92 @@ def test_a_shadow_grant_opens_the_buttons_but_a_rooms_never_does(client, homeser
         [mine] = run(client, repository.list_ids_for_user, user)
         assert any(e.pubkey == mine.pubkey for e in relay_pool.of_kind(7))
         assert post(user, "mine", {"uris": [note["id"]]}).json()["posts"][note["id"]]["like"] == {"events": []}
+
+
+
+def _carried_reply(call, relay_pool, note, text="nice one"):
+    answer = call("/widget/api/post/reply", {"uri": note["id"], "nevent": _nevent(note), "content": {"body": text}}).json()
+    [reply] = [e for e in relay_pool.of_kind(1) if e.content.startswith(text)]
+    return answer["room_id"], answer["event_id"], reply
+
+
+def test_a_reply_the_bot_carried_is_edited_and_deleted_as_the_users(client, homeserver, relay_pool) -> None:
+    from bridge.event_sources import rebuild
+
+    call = widget(client, homeserver)
+    repository = client.app.state.repository
+    _alice, note = _a_post(relay_pool)
+    room_id, event_id, reply = _carried_reply(call, relay_pool, note)
+    [q] = ids_of(client)
+    mine = call("/widget/api/post/mine", {"uris": [reply.id, note["id"]]}).json()["posts"]
+    assert mine[reply.id]["own"] == "bridge" and "own" not in mine[note["id"]]
+    own = call("/widget/api/post/own", {"uri": reply.id}).json()
+    assert own == {"room_id": room_id, "event_id": event_id, "uri": reply.id, "by": "bridge", "body": "nice one",
+                   "media": None, "editable": True}
+
+    assert call("/widget/api/post/edit", {"uri": reply.id, "content": {"body": "  "}}).status_code == 400
+    edited = call("/widget/api/post/edit", {"uri": reply.id, "content": {"body": "nicer one", "formatted_body": "<i>nicer</i> one"}})
+    assert edited.status_code == 200, edited.text
+    edit = homeserver._room(room_id)["events"][edited.json()["event_id"]]
+    assert edit["sender"] == bot_mxid(client.app.state.config)
+    assert edit["content"]["m.relates_to"] == {"rel_type": "m.replace", "event_id": event_id}
+    assert edit["content"]["m.new_content"]["body"] == "nicer one"
+    assert edit["content"]["m.new_content"]["com.beeper.per_message_profile"]["id"] == Q
+    # On Nostr as an edit of the user's own: the old reply deleted, a new one
+    # by the same ID, still answering the post.
+    [deletion] = relay_pool.of_kind(5)
+    assert deletion.pubkey == q.pubkey and ("e", reply.id) in deletion.tags
+    new = relay_pool.of_kind(1)[-1]
+    assert new.pubkey == q.pubkey and new.content.startswith("nicer one") and any(t[0] == "e" and t[1] == note["id"] for t in new.tags)
+    assert run(client, rebuild, client.app, run(client, repository.get_event, new.id)).status == "ok"
+    # The old uri is gone; the Matrix event still names it, with its words now.
+    assert call("/widget/api/post/own", {"uri": reply.id}).status_code == 404
+    named = {"room_id": room_id, "event_id": event_id}
+    now = call("/widget/api/post/own", named).json()
+    assert now["uri"] == new.id and now["body"] == "nicer one" and now["formatted_body"] == "<i>nicer</i> one"
+
+    deleted = call("/widget/api/post/delete", named)
+    assert deleted.status_code == 200, deleted.text
+    assert (room_id, event_id, bot_mxid(client.app.state.config)) in homeserver.redactions
+    assert ("e", new.id) in relay_pool.of_kind(5)[-1].tags and relay_pool.of_kind(5)[-1].pubkey == q.pubkey
+    assert run(client, repository.get_event, new.id) is None
+    assert call("/widget/api/post/own", named).status_code == 404
+
+
+def test_only_the_users_own_posts_and_the_bridge_only_changes_its_own(client, homeserver, relay_pool) -> None:
+    from bridge.profile_posts import maybe_handle_edit
+    from tests.test_federation import local_post
+
+    q, _message, posted = local_post(client, homeserver, relay_pool, "my own post")
+    call = widget(client, homeserver)
+    _alice, note = _a_post(relay_pool)
+    # Sent by the user: the widget changes it through their client.
+    assert call("/widget/api/post/mine", {"uris": [posted.id]}).json()["posts"][posted.id]["own"] == "user"
+    own = call("/widget/api/post/own", {"uri": posted.id}).json()
+    assert own["by"] == "user" and own["body"] == "my own post" and own["editable"] is True
+    assert call("/widget/api/post/edit", {"uri": posted.id, "content": {"body": "x"}}).status_code == 409
+    assert call("/widget/api/post/delete", {"uri": posted.id}).status_code == 409
+    assert relay_pool.of_kind(5) == []
+    # Someone else's: not the user's to change.
+    assert call("/widget/api/post/own", {"uri": note["id"]}).status_code == 404
+    assert call("/widget/api/post/delete", {"uri": note["id"]}).status_code == 404
+    assert call("/widget/api/post/own", {"room_id": q.profile_room_id, "event_id": "nope"}).status_code == 400
+    # A reply the bot carried for another user isn't this one's.
+    bob = widget(client, homeserver, user="@bob:example.org")
+    _room, _event, theirs = _carried_reply(bob, relay_pool, note, "bob says")
+    assert call("/widget/api/post/own", {"uri": theirs.id}).status_code == 404
+    assert call("/widget/api/post/delete", {"uri": theirs.id}).status_code == 404
+    # An edit from the homeserver never counts the bot's reply as the user's:
+    # only the widget's route asks for that.
+    room_id, event_id, reply = _carried_reply(call, relay_pool, note, "carried")
+    fake = {"type": "m.room.message", "sender": Q, "room_id": room_id, "event_id": "$fake",
+            "content": {"msgtype": "m.text", "body": "* hijacked", "m.new_content": {"msgtype": "m.text", "body": "hijacked"},
+                        "m.relates_to": {"rel_type": "m.replace", "event_id": event_id}}}
+
+    class _Request:
+        app = client.app
+
+    assert run(client, maybe_handle_edit, _Request(), fake) is True
+    settle(client)
+    assert relay_pool.of_kind(5) == [] and not [e for e in relay_pool.of_kind(1) if "hijacked" in e.content]
+    assert run(client, client.app.state.repository.get_event, reply.id) is not None

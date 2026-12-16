@@ -32,6 +32,17 @@ seen.
   the user isn't in the post's room. The bot sends it in the post's thread
   with an MSC4144 per-message profile naming the user, and it is published
   as their ID's, as if they had sent it.
+- ``POST /widget/api/post/own`` ``{uri}`` or ``{room_id, event_id}``: one
+  of the user's own posts in Matrix, to edit or delete: who sent it
+  (``by``: "user", which the user's client changes itself, or "bridge", a
+  reply the bot sent for them) and its words as they stand. ``mine`` says
+  of such a post ``own``, the same "user" or "bridge".
+- ``POST /widget/api/post/edit`` ``{uri | room_id + event_id, content}``
+  and ``POST /widget/api/post/delete`` (same, without content): a reply
+  the bot sent for the user, edited or redacted, and Nostr told as for the
+  user's own edits and redactions (``bridge.profile_posts``: an edit is a
+  deletion of the old note and a new one, a redaction a deletion). Haven
+  calls these too, signed in the way the widget is (``/widget/api/session``).
 
 No table of its own: everything is a row of the relay index.
 """
@@ -215,6 +226,7 @@ async def post_mine(request: Request) -> JSONResponse:
         elif not any(r["key"] == key for r in mine["reactions"]):
             mine["reactions"].append({"key": key, "events": events})
     rooms: dict[str, bool] = {}
+    pubkeys = await _own_pubkeys(app, user)
     for uri in uris:
         row = await _in_matrix(app, uri)
         if row is None:
@@ -222,6 +234,15 @@ async def post_mine(request: Request) -> JSONResponse:
         if row.room_id not in rooms:
             rooms[row.room_id] = await _is_member(app, user, row.room_id)
         posts[uri].update(room_id=row.room_id, event_id=row.matrix_event_id, member=rooms[row.room_id])
+        if row.pubkey in pubkeys:
+            try:
+                event = await app.state.homeserver.get_event(row.room_id, row.matrix_event_id,
+                                                             as_user_id=bot_mxid(app.state.config))
+            except HomeserverError:
+                continue
+            by = _sent_as(app, user, event, row)
+            if by:
+                posts[uri]["own"] = by
     return JSONResponse({"posts": posts}, headers=_NO_STORE)
 
 
@@ -486,3 +507,191 @@ async def post_reply(request: Request) -> JSONResponse:
         "origin_server_ts": (event or {}).get("origin_server_ts") or int(time.time() * 1000),
     }, user)
     return JSONResponse({"room_id": parent.room_id, "event_id": event_id})
+
+
+# The user's own posts: edit and delete.
+
+# What the bridge made from a Matrix message of the user's, which an edit
+# or redaction of it changes on Nostr (``profile_posts.maybe_handle_edit``).
+_OWN_SOURCES = ("note", "comment", "file", "share")
+# What the bot sends for the user (post/reply): a note or a comment.
+_CARRIED_SOURCES = ("note", "comment")
+
+
+async def _own_pubkeys(app: Any, user: str) -> set[str]:
+    return {i.pubkey for i in await app.state.repository.list_ids_for_user(user)}
+
+
+def _sent_as(app: Any, user: str, event: dict[str, Any] | None, row: EventRow) -> str | None:
+    """"user" for the user's own event, "bridge" for a reply the bot sent
+    for them (their MSC4144 profile on it), else None. Only for what the
+    bridge published from that event (not, say, a post made in another
+    Nostr app that the bot shows with their profile)."""
+    from bridge.notes import is_redacted
+    from bridge.users import is_bot
+
+    if not event or is_redacted(event):
+        return None
+    try:
+        kind = json.loads(row.source).get("kind")
+    except ValueError:
+        return None
+    if event.get("sender") == user and kind in _OWN_SOURCES:
+        return "user"
+    profile = (event.get("content") or {}).get(PER_MESSAGE_PROFILE_FIELD)
+    if (is_bot(app.state.config, event.get("sender", "")) and kind in _CARRIED_SOURCES
+            and isinstance(profile, dict) and profile.get("id") == user):
+        return "bridge"
+    return None
+
+
+async def _own_post(app: Any, user: str, body: dict[str, Any]) -> tuple[EventRow, dict[str, Any], str]:
+    """The user's post the request names, its Matrix event and who sent it.
+    By its Matrix event when the request names one: a post edited on Nostr
+    is a new event there, but the same one in Matrix."""
+    repository = app.state.repository
+    event_id = body.get("event_id")
+    if event_id is not None:
+        room_id = body.get("room_id")
+        if not isinstance(room_id, str) or not isinstance(event_id, str) or not event_id.startswith("$"):
+            raise HTTPException(400, "Name the post by uri, or by room_id and event_id.")
+        row = await repository.get_event_by_matrix_event(event_id, include_copies=False)
+        if row is not None and (row.room_id != room_id or row.matrix_event_id != event_id):
+            row = None
+    else:
+        row = await repository.get_event(_uri(body))
+    if row is None or not row.room_id or not row.matrix_event_id or row.pubkey not in await _own_pubkeys(app, user):
+        raise HTTPException(404, "That isn't one of your posts.")
+    try:
+        event = await app.state.homeserver.get_event(row.room_id, row.matrix_event_id, as_user_id=bot_mxid(app.state.config))
+    except HomeserverError as exc:
+        raise HTTPException(502, "Couldn't read that post from Matrix.") from exc
+    if event is None:
+        raise HTTPException(404, "That post is gone from Matrix.")
+    by = _sent_as(app, user, event, row)
+    if by is None:
+        raise HTTPException(403, "That post can't be changed from here.")
+    return row, event, by
+
+
+async def _current_content(app: Any, row: EventRow, event: dict[str, Any]) -> dict[str, Any]:
+    """The post's content as it stands: its latest edit's, if any."""
+    content = event.get("content") or {}
+    try:
+        edits = (await app.state.homeserver.get_relations(
+            row.room_id, row.matrix_event_id, "m.replace", as_user_id=bot_mxid(app.state.config)
+        )).get("chunk") or []
+    except HomeserverError:
+        edits = []
+    edits = [e for e in edits if e.get("sender") == event.get("sender")
+             and isinstance((e.get("content") or {}).get("m.new_content"), dict)]
+    if edits:
+        latest = max(edits, key=lambda e: e.get("origin_server_ts") or 0)
+        content = latest["content"]["m.new_content"]
+    return content
+
+
+@router.post("/widget/api/post/own")
+async def post_own(request: Request) -> JSONResponse:
+    body = await _body(request)
+    user = _session_user(request)
+    app = request.app
+    row, event, by = await _own_post(app, user, body)
+    content = await _current_content(app, row, event)
+    media = ({k: content[k] for k in ("msgtype", "url", "info", "filename") if k in content}
+             if content.get("msgtype") in _MEDIA_MSGTYPES else None)
+    text = content.get("body") if isinstance(content.get("body"), str) else ""
+    if media and not (isinstance(content.get("filename"), str) and content["filename"] != text):
+        text = ""  # no caption: the body is the file's name
+    # A quote or repost record (MSC4501) is edited from an MSC4501 client;
+    # the words of a plain message or a reply, here.
+    editable = content.get("msgtype") in ("m.text", "m.notice", *_MEDIA_MSGTYPES) and not any(
+        k.startswith("org.matrix.msc4501.") for k in (event.get("content") or {})
+    )
+    out: dict[str, Any] = {
+        "room_id": row.room_id, "event_id": row.matrix_event_id, "uri": row.id, "by": by, "body": text,
+        "media": media, "editable": editable,
+    }
+    if text and content.get("format") == "org.matrix.custom.html" and isinstance(content.get("formatted_body"), str):
+        out["formatted_body"] = content["formatted_body"]
+    return JSONResponse(out, headers=_NO_STORE)
+
+
+def _bridge_sent(by: str) -> None:
+    if by != "bridge":
+        raise HTTPException(409, "You sent this one yourself: change it in Matrix.")
+
+
+@router.post("/widget/api/post/edit")
+async def post_edit(request: Request) -> JSONResponse:
+    from bridge.profile_posts import maybe_handle_edit
+
+    body = await _body(request)
+    user = _session_user(request)
+    app = request.app
+    row, event, by = await _own_post(app, user, body)
+    _bridge_sent(by)
+    content = body.get("content")
+    if isinstance(content, dict) and isinstance(content.get("media"), dict):
+        raise HTTPException(400, "An edit can't change the attachment.")
+    current = await _current_content(app, row, event)
+    words = content.get("body") if isinstance(content, dict) else None
+    edited = _reply_content(body) if isinstance(words, str) and words.strip() else None
+    if current.get("msgtype") in _MEDIA_MSGTYPES:
+        new_content: dict[str, Any] = {k: current[k] for k in ("msgtype", "url", "info", "filename") if k in current}
+        new_content.setdefault("filename", "attachment")
+        new_content["body"] = edited["body"] if edited else new_content["filename"]
+        for key in ("format", "formatted_body"):
+            if edited and key in edited:
+                new_content[key] = edited[key]
+        new_content["m.mentions"] = (edited or {}).get("m.mentions", {})
+    elif edited is None:
+        raise HTTPException(400, "Write something first.")
+    else:
+        new_content = edited
+    profile = (event.get("content") or {}).get(PER_MESSAGE_PROFILE_FIELD)
+    if isinstance(profile, dict):
+        new_content[PER_MESSAGE_PROFILE_FIELD] = profile
+    fallback: dict[str, Any] = {k: v for k, v in new_content.items() if k != "m.mentions"}
+    fallback["body"] = "* " + new_content["body"]
+    if "formatted_body" in new_content:
+        fallback["formatted_body"] = "* " + new_content["formatted_body"]
+    fallback["m.new_content"] = new_content
+    fallback["m.relates_to"] = {"rel_type": "m.replace", "event_id": row.matrix_event_id}
+    fallback["m.mentions"] = new_content.get("m.mentions", {})
+    bot = bot_mxid(app.state.config)
+    try:
+        edit_id = await app.state.homeserver.send_message_event(row.room_id, fallback, as_user_id=bot)
+        sent = await app.state.homeserver.get_event(row.room_id, edit_id, as_user_id=bot)
+    except HomeserverError as exc:
+        raise HTTPException(502, "Couldn't edit the reply in Matrix.") from exc
+    # Published as the user's own edit: the bot only carried it.
+    await maybe_handle_edit(request, {
+        "type": "m.room.message", "sender": user, "room_id": row.room_id, "event_id": edit_id, "content": fallback,
+        "origin_server_ts": (sent or {}).get("origin_server_ts") or int(time.time() * 1000),
+    }, carried_by_bot=True)
+    return JSONResponse({"room_id": row.room_id, "event_id": edit_id})
+
+
+@router.post("/widget/api/post/delete")
+async def post_delete(request: Request) -> JSONResponse:
+    from bridge.profile_posts import maybe_handle_redaction
+
+    body = await _body(request)
+    user = _session_user(request)
+    app = request.app
+    row, _event, by = await _own_post(app, user, body)
+    _bridge_sent(by)
+    # Redacted first: the deletion on Nostr is rebuilt from the redaction,
+    # as any is. Then Nostr is told as for the user's own redaction. The
+    # bot's redaction, coming back from the homeserver, finds the note
+    # already gone (or, if it comes first, deletes it the same way).
+    try:
+        redaction = await app.state.homeserver.redact_event(row.room_id, row.matrix_event_id, as_user_id=bot_mxid(app.state.config))
+    except HomeserverError as exc:
+        raise HTTPException(502, "Couldn't remove it from Matrix.") from exc
+    await maybe_handle_redaction(request, {
+        "type": "m.room.redaction", "sender": user, "room_id": row.room_id, "event_id": redaction or "",
+        "redacts": row.matrix_event_id, "content": {}, "origin_server_ts": int(time.time() * 1000),
+    })
+    return JSONResponse({"ok": True})

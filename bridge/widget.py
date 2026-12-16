@@ -56,8 +56,9 @@ _SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
     "follow", "unfollow", "block", "import", "import_follows", "switch", "rejoin_room", "general_settings",
     "notification_settings", "communities/join", "communities/leave",
     # The posts' buttons: what reacting and replying in Matrix does. Repost
-    # and quote check for a Profile Room themselves (post/prepare).
-    "post/mine", "post/prepare", "post/react", "post/reply",
+    # and quote check for a Profile Room themselves (post/prepare). A grant
+    # for the user or their homeserver, never a room's (asked with no room).
+    "post/mine", "post/prepare", "post/react", "post/reply", "post/own", "post/edit", "post/delete",
 ))
 
 

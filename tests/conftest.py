@@ -246,6 +246,7 @@ class FakeHomeserver(HomeserverClient):
         if event is not None:
             event["content"] = {}
             event.setdefault("unsigned", {})["redacted_because"] = {"sender": as_user_id}
+        return f"$redaction{next(self._ids)}"
 
     async def leave_room(self, room_id, *, as_user_id):
         self._room(room_id)["members"].discard(as_user_id)
