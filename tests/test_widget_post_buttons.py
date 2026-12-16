@@ -163,3 +163,23 @@ def test_a_reply_the_bot_carries_goes_out_as_the_users(client, homeserver, relay
     assert "nice one" in reply.content and any(t[0] == "e" and t[1] == note["id"] for t in reply.tags)
     assert ["p", alice.pubkey] in [list(t) for t in reply.tags]
     assert (room_id, Q) not in homeserver.invites
+
+
+def test_a_carried_reply_can_bring_a_file(client, homeserver, relay_pool) -> None:
+    call = widget(client, homeserver)
+    _alice, note = _a_post(relay_pool)
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(image, "PNG")
+    homeserver.media["mxc://example.org/pic"] = (image.getvalue(), "image/png")
+    media = {"msgtype": "m.image", "url": "mxc://example.org/pic", "filename": "pic.png",
+             "info": {"mimetype": "image/png", "size": len(image.getvalue()), "w": 8, "h": 8, "evil": {"x": 1}}}
+    refused = call("/widget/api/post/reply", {"uri": note["id"], "content": {"body": "", "media": dict(media, url="https://x")}})
+    assert refused.status_code == 400
+    answer = call("/widget/api/post/reply", {"uri": note["id"], "nevent": _nevent(note),
+                                             "content": {"body": "look", "media": media}}).json()
+    carried = homeserver._room(answer["room_id"])["events"][answer["event_id"]]["content"]
+    assert carried["msgtype"] == "m.image" and carried["url"] == "mxc://example.org/pic" and carried["body"] == "look"
+    assert carried["filename"] == "pic.png" and "evil" not in carried["info"]
+    [q] = ids_of(client)
+    [reply] = [e for e in relay_pool.of_kind(1) if e.pubkey == q.pubkey]
+    assert "look" in reply.content and any(t[0] == "imeta" for t in reply.tags)
