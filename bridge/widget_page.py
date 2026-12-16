@@ -1305,6 +1305,19 @@ PAGE = Page(build_page(r"""<!doctype html>
     }).open();
   }
 
+  // Who a reply sent from here shows as until the thread has it: the
+  // account acting (login: the user's own network account).
+  function sentAs(login) {
+    if (login) return { name: login.name || login.handle || "You", handle: login.handle || "" };
+    const a = activeId() || (ctx && ctx.profile) || {};
+    return { name: a.display_name || a.handle, handle: a.handle, avatar: a.avatar_url };
+  }
+  // A reply sent: shown at once under the post in its open thread.
+  function replySent(post, composed, login) {
+    keepSentReply(post.uri, composed, sentAs(login));
+    if (threadView) render();
+  }
+
   // A reply as the user's own key, on Nostr only: a note with NIP-10's
   // marked e tags to a note, a NIP-22 comment to anything else, tagging
   // whom the post did, with an optional content warning.
@@ -1320,6 +1333,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         const media = await remoteMedia(login, composed);
         await publishAs(login, ownEvents.reply(event, composed.body, hintOf(post), media, options.cw(), login.pubkey), post);
         bump(post, "replies", 1);
+        replySent(post, composed, login);
         toast("Replied.", true);
         onChange();
       },
@@ -1348,6 +1362,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           await patiently(() => api("/widget/api/post/reply", { method: "POST", body: { uri: post.uri, content: composed, nevent: post.nevent || undefined } }));
         }
         bump(post, "replies", 1);
+        replySent(post, composed, null);
         if (crossPost && ctx.profile_room && canSend("m.room.message")) {
           const r = await widgetHost.sendEvent(ctx.profile_room, "m.room.message", replyRecordContent(composed, p));
           if (widgetError(r)) toast("Replied, but it couldn't be posted to your profile: " + widgetError(r), false);
@@ -2025,7 +2040,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         return renderLiveCard(p);
       });
       content.appendChild(threadLayout(ancestors, renderLiveCard(data.post, { focused: true }),
-        (data.replies || []).map((reply) => ({ post: renderLiveCard(reply) }))));
+        sentReplyCards(data.post.uri, data.replies).concat((data.replies || []).map((reply) => ({ post: renderLiveCard(reply) })))));
     }).catch((e) => {
       content.innerHTML = "";
       content.appendChild(pageFailed(e, "Couldn't load that thread.", render));
