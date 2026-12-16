@@ -7,11 +7,17 @@ from __future__ import annotations
 import io
 import json
 
+import pytest
+from fastapi import HTTPException
 from PIL import Image
 
+from bridge import shadow_ids
 from bridge.nostr import nip19
 from bridge.users import bot_mxid
-from tests.test_federation import Stranger
+from bridge.widget import _new_session
+from bridge.widget_actions import _acting
+from tests.conftest import settle
+from tests.test_federation import Stranger, run
 from tests.test_ids import ids_of, message, send
 from tests.test_keys import widget
 
@@ -183,3 +189,49 @@ def test_a_carried_reply_can_bring_a_file(client, homeserver, relay_pool) -> Non
     [q] = ids_of(client)
     [reply] = [e for e in relay_pool.of_kind(1) if e.pubkey == q.pubkey]
     assert "look" in reply.content and any(t[0] == "imeta" for t in reply.tags)
+
+
+def test_a_shadow_grant_opens_the_buttons_but_a_rooms_never_does(client, homeserver, relay_pool) -> None:
+    """Other homeservers' users: a grant for their user or their homeserver
+    opens the post buttons; a grant for one room never does, even to
+    someone who already has an ID from it."""
+    app = client.app
+    repository = app.state.repository
+    _alice, note = _a_post(relay_pool)
+    room = "!dm:example.org"
+    roomer, alice, carol = "@dave:fourth.org", "@alice:other.org", "@carol:third.org"
+
+    async def grants():
+        now = "2026-01-01T00:00:00Z"
+        await repository.add_third_party_allow("room", room, "shadow", granted_by="@admin:example.org", now=now)
+        await repository.add_third_party_allow("mxid", alice, "shadow", granted_by="@admin:example.org", now=now)
+        await repository.add_third_party_allow("homeserver", "third.org", "shadow", granted_by="@admin:example.org", now=now)
+
+    run(client, grants)
+
+    def post(user, path, body):
+        headers = {"Authorization": "Bearer " + _new_session(user, foreign=True)}
+        return client.post(f"/widget/api/post/{path}", json={"room_id": room, **body}, headers=headers)
+
+    # The room's grant gives an ID in that room (a reply or reaction there)...
+    made = run(client, shadow_ids.ensure_shadow_id, app, roomer, room).nostr_id
+    assert made is not None
+    # ...but never the widget's buttons, which ask with no room.
+    for path, body in (("mine", {"uris": [note["id"]]}), ("prepare", {"uri": note["id"], "purpose": "reply"}),
+                       ("react", {"uri": note["id"], "key": "👍", "nevent": _nevent(note)}),
+                       ("reply", {"uri": note["id"], "content": {"body": "hi"}, "nevent": _nevent(note)})):
+        refused = post(roomer, path, body)
+        assert refused.status_code == 403 and "only for users of" in refused.json()["detail"], path
+    with pytest.raises(HTTPException) as caught:
+        run(client, _acting, app, roomer)
+    assert caught.value.status_code == 403
+    assert not [e for e in relay_pool.of_kind(7) + relay_pool.of_kind(1) if e.pubkey == made.pubkey]
+
+    # A grant for the user, or for their homeserver: they may.
+    for user in (alice, carol):
+        answer = post(user, "react", {"uri": note["id"], "key": "👍", "nevent": _nevent(note)})
+        assert answer.status_code == 200, answer.text
+        settle(client)
+        [mine] = run(client, repository.list_ids_for_user, user)
+        assert any(e.pubkey == mine.pubkey for e in relay_pool.of_kind(7))
+        assert post(user, "mine", {"uris": [note["id"]]}).json()["posts"][note["id"]]["like"] == {"events": []}
