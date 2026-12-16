@@ -55,6 +55,9 @@ _OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known
 _SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
     "follow", "unfollow", "block", "import", "import_follows", "switch", "rejoin_room", "general_settings",
     "notification_settings", "communities/join", "communities/leave",
+    # The posts' buttons: what reacting and replying in Matrix does. Repost
+    # and quote check for a Profile Room themselves (post/prepare).
+    "post/mine", "post/prepare", "post/react", "post/reply",
 ))
 
 
@@ -497,6 +500,7 @@ async def my_banner(request: Request) -> Response:
 async def context(request: Request) -> JSONResponse:
     from bridge.importing import may_import
     from bridge.shadow_ids import effective_tier
+    from bridge.widget_actions import profile_room
 
     user = _session_user(request)
     app = request.app
@@ -528,6 +532,8 @@ async def context(request: Request) -> JSONResponse:
         "user": user, "domain": domains.user_domain(config, user), "prefix": config.appservice.command_prefix,
         "ids": id_list, "admin": admin, "is_admin": admin,
         "has_profile": bool(owned), "can_import": await may_import(app, user),
+        # Where the post buttons' reposts go: the Active ID's Profile Room.
+        "profile_room": await profile_room(app, user),
         "profile": await _default_profile(app, user, owned), "max_ids": config.bridge.max_ids_per_user,
         "web_viewer_url": config.nostr.web_viewer_url,
         "relays": _browse().configured_relays(app),
@@ -933,8 +939,10 @@ add_bundle_routes(router, _PAGE, "nostr")
 
 
 from bridge.widget_api import router as _more  # noqa: E402  (the rest of the widget's API)
+from bridge.widget_actions import router as _post_buttons  # noqa: E402  (the posts' buttons)
 
 router.include_router(_more)
+router.include_router(_post_buttons)
 
 
 def _browse():

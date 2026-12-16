@@ -246,7 +246,7 @@ Screens DM requests: a first private message from an account the identity doesn'
 
 ### `[widget`
 
-Adds the bridge's widget to the room. The bot needs permission to change the room's settings. The widget lists your IDs and does what the commands do, plus importing and exporting keys and connecting a remote signer.
+Adds the bridge's widget to the room. The bot needs permission to change the room's settings. The widget lists your IDs and does what the commands do, plus importing and exporting keys and connecting a remote signer. Its posts' Reply, Repost, Quote and Like buttons do what replying, reposting (a 🔁) and reacting in Matrix do, for posts in Matrix or not (see [FEATURES.md](FEATURES.md#the-widget)).
 
 ### `[import key`
 

@@ -251,6 +251,14 @@ async def publish_posted_elsewhere(app: FastAPI, event: dict[str, Any], owner: s
     await _publish_message(app, event, owner, elsewhere=True)
 
 
+async def publish_reply_for(app: FastAPI, event: dict[str, Any], user: str) -> None:
+    """A reply the bot carried into a post's thread for ``user``, who isn't
+    in its room (the widget's Reply button, ``bridge.widget_actions``):
+    published as if ``user`` had sent it, through every check their own
+    reply goes through."""
+    await _publish_message(app, {**event, "sender": user}, user)
+
+
 async def _publish_message(app: FastAPI, event: dict[str, Any], sender: str, *, elsewhere: bool = False) -> bool:
     """``sender``: who posts it. For a post made elsewhere (``elsewhere``),
     the Profile Room's owner, not the sibling bot that sent the event."""

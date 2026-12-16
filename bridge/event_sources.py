@@ -14,6 +14,9 @@ Source kinds:
   Only for events that ARE bookkeeping, with no Matrix content behind them:
   relay lists, the media server list, later follow and mute lists. Their
   tags are references (relay URLs, pubkeys) and their content is empty.
+  Also the widget's likes and reactions sent without Matrix, and their
+  deletions (``bridge.widget_actions``): an emoji at most, with the Matrix
+  reaction key it stands for beside the recipe as ``matrix_key``.
 - ``note`` (kind 1) and ``deletion`` (kind 5), version 1: rebuilt from the
   Matrix message or redaction they were made from (``bridge.notes``). If
   that event has been redacted, the event is gone. A note or comment
