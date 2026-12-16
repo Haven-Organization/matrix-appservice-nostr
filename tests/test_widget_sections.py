@@ -507,3 +507,28 @@ def test_custom_emoji_in_names_show_as_images():
     assert author("a" * 64, profile_fields({"content": _json.dumps({"name": "Plain"})}))["display_name_html"] is None
     assert _name_html("a :nope: b:", {"wave": "https://e.example/w.png"}) is None
     assert profile_fields(None) == {}
+
+
+def test_a_thread_shows_the_replies_the_bridge_kept(client, homeserver, relay_pool, monkeypatch) -> None:
+    from bridge import relay_server
+
+    alice, bob = Stranger(), Stranger()
+    root = alice.event(1, "root post", created_at=int(time.time()) - 60)
+    gone = bob.event(1, "its relay is down", [["e", root["id"], "", "root"], ["p", alice.pubkey]])
+    relay_pool.network += [root]
+    asked: list[frozenset] = []
+
+    async def kept(app, filters, *, limit, followed_readers=frozenset()):
+        asked.append(followed_readers)
+        assert filters == [{"kinds": [1, 1111], "#e": [root["id"]]}]
+        return [gone, {**gone, "sig": "0" * 128, "id": "f" * 64}]
+
+    monkeypatch.setattr(relay_server, "query_events", kept)
+    call = widget(client, homeserver)
+    # No ID: public replies only.
+    assert [r["id"] for r in call("/widget/api/browse/thread?ref=" + root["id"]).json()["replies"]] == [gone["id"]]
+    assert asked[-1] == frozenset()
+    send(client, message("[create profile"))
+    client.app.state.__dict__.pop("widget_browse", None)
+    assert [r["id"] for r in call("/widget/api/browse/thread?ref=" + root["id"]).json()["replies"]] == [gone["id"]]
+    assert asked[-1]

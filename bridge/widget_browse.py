@@ -600,7 +600,18 @@ async def thread(app: FastAPI, reference: str, active=None) -> dict[str, Any]:
             break
         ancestors.insert(0, parent)
         current = parent
-    found = _verified(await asking)
+    # And every reply the bridge has kept: those whose relay is gone, or
+    # slow, still show. Followed accounts' too for a user of the bridge
+    # (they are in Matrix for them already), as post_counts reads them.
+    from bridge.relay_server import query_events
+
+    readers = frozenset(i.pubkey for i in await app.state.repository.list_all_ids()) if active is not None else frozenset()
+    try:
+        kept = await query_events(app, [{"kinds": [1, 1111], "#e": [post["id"]]}], limit=100, followed_readers=readers)
+    except Exception:
+        logger.info("Could not read the bridge's own replies to %s", post["id"], exc_info=True)
+        kept = []
+    found = _verified([*(await asking), *kept])
     replies = sorted((e for e in found if _reply_parent(e) == post["id"]), key=lambda e: e["created_at"])
     rendered = await cards(app, [*ancestors, post, *replies], relays, auth)
     by_id = {c["id"]: c for c in rendered}

@@ -418,13 +418,17 @@ async def _on_req(app, connection: Connection, sub_id: str, filters: list[Any], 
     await connection.send(["EOSE", sub_id])
 
 
-async def query_events(app, filters: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]:
-    """Public events matching ``filters``, from the index, rebuilt."""
+async def query_events(
+    app, filters: list[dict[str, Any]], *, limit: int, followed_readers: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
+    """Public events matching ``filters``, from the index, rebuilt; and
+    followed accounts' posts too where one of ``followed_readers`` (local
+    pubkeys) follows their author."""
     now = int(time.time())
     found: dict[str, dict[str, Any]] = {}
     for flt in filters:
         rows = await app.state.repository.query_events(
-            flt, limit=limit, now=now, dm_readers=frozenset(), followed_readers=frozenset()
+            flt, limit=limit, now=now, dm_readers=frozenset(), followed_readers=followed_readers
         )
         for event in await _materialize(app, [row for row in rows if row.id not in found]):
             found[event["id"]] = event
