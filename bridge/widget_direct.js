@@ -228,7 +228,7 @@
     function connect(relay) {
       const existing = connections.get(relay);
       if (existing) return existing;
-      const c = { questions: new Map(), idle: null, socket: new WebSocket(relay) };
+      const c = { questions: new Map(), sent: new Map(), idle: null, socket: new WebSocket(relay) };
       connections.set(relay, c);
       c.open = new Promise((resolve, reject) => {
         c.socket.onopen = resolve;
@@ -237,6 +237,7 @@
           clearTimeout(c.idle);
           reject(new Error("closed"));
           [...c.questions.values()].forEach((q) => q.end(false));
+          [...c.sent.values()].forEach((answer) => answer(false, "closed"));
         };
         c.socket.onerror = c.closed;
         c.socket.onclose = c.closed;
@@ -246,10 +247,12 @@
         if (typeof message.data !== "string" || message.data.length > 1000000) return;
         let data;
         try { data = JSON.parse(message.data); } catch (e) { return; }
+        // A relay's answer to an event sent to it (publish).
+        if (Array.isArray(data) && data[0] === "OK" && c.sent.has(data[1])) { c.sent.get(data[1])(data[2] === true, typeof data[3] === "string" ? data[3] : ""); return; }
         const q = Array.isArray(data) ? c.questions.get(data[1]) : null;
         if (!q) return;
         if (data[0] === "EVENT") { q.got(data[2]); }
-        else if (data[0] === "EOSE") q.end(true);
+        else if (data[0] === "EOSE") { if (!q.lasting) q.end(true); }
         else if (data[0] === "CLOSED") q.end(false);
       };
       return c;
@@ -258,7 +261,8 @@
     function matches(e, f) {
       return isObject(e) && (!f.ids || f.ids.includes(e.id)) && (!f.kinds || f.kinds.includes(e.kind)) && (!f.authors || f.authors.includes(e.pubkey))
         && (!f.until || e.created_at <= f.until)
-        && ["e", "d"].every((name) => !f["#" + name] || list(e.tags).some((t) => Array.isArray(t) && t[0] === name && f["#" + name].includes(t[1])));
+        && (!f.since || e.created_at >= f.since)
+        && ["e", "d", "p"].every((name) => !f["#" + name] || list(e.tags).some((t) => Array.isArray(t) && t[0] === name && f["#" + name].includes(t[1])));
     }
     // What one relay has: {events, answered}. stop(end) is given a way to
     // end it early.
@@ -304,6 +308,56 @@
     }
     async function softQuery(relays, filters, timeout) {
       try { return await query(relays, filters, timeout); } catch (e) { return []; }
+    }
+
+    // Sends a signed event to relays: {accepted: [relay], refused: [[relay,
+    // reason]]}, once each has answered or the time is up.
+    async function publish(relays, event, timeout) {
+      const results = await Promise.all(relays.map((relay) => new Promise((resolve) => {
+        let c;
+        try { c = connect(relay); } catch (e) { resolve([relay, false, "unreachable"]); return; }
+        let timer = null;
+        const answer = (ok, reason) => {
+          clearTimeout(timer);
+          if (c.sent.get(event.id) === answer) c.sent.delete(event.id);
+          resolve([relay, ok, reason]);
+        };
+        timer = setTimeout(() => answer(false, "no answer"), timeout || TIMEOUT);
+        c.sent.set(event.id, answer);
+        c.open.then(() => send(c, ["EVENT", event]), () => answer(false, "unreachable"));
+      })));
+      return {
+        accepted: results.filter((r) => r[1]).map((r) => r[0]),
+        refused: results.filter((r) => !r[1]).map((r) => [r[0], r[2]]),
+      };
+    }
+    // Keeps asking relays for events as they come (onEvent(event), each
+    // checked), until stop(). ready: once asked on every relay that opened,
+    // so an answer to something sent after can't be missed.
+    function listen(relays, filters, onEvent) {
+      const stops = [], seen = new Set();
+      const opened = relays.map((relay) => {
+        let c;
+        try { c = connect(relay); } catch (e) { return Promise.resolve(); }
+        const id = "w" + (++asked);
+        let over = false;
+        const end = () => {
+          if (over) return;
+          over = true;
+          c.questions.delete(id);
+          if (c.socket.readyState === 1) send(c, ["CLOSE", id]);
+          if (!c.questions.size) { clearTimeout(c.idle); c.idle = setTimeout(() => { if (!c.questions.size) c.socket.close(); }, IDLE); }
+        };
+        stops.push(end);
+        clearTimeout(c.idle);
+        c.questions.set(id, { end: end, lasting: true, got: (e) => {
+          if (!filters.some((f) => matches(e, f)) || seen.has(e.id)) return;
+          seen.add(e.id);
+          genuine(e).then((ok) => { if (ok && !over) onEvent(e); });
+        } });
+        return c.open.then(() => { if (!over) send(c, ["REQ", id].concat(filters)); }, () => end());
+      });
+      return { ready: Promise.all(opened), stop: () => stops.forEach((end) => end()) };
     }
 
     // -- profiles --
@@ -554,8 +608,9 @@
     // -- what the page asks for. config: {viewer, discovery, search}, whose
     // relays, like the relays given, are ones the user allowed --
 
-    async function feed(relays, until, config) {
-      const filter = Object.assign({ kinds: FEED_KINDS, limit: PAGE }, until ? { until: until } : {});
+    // authors: only theirs (a follow list), else everyone's.
+    async function feed(relays, until, config, authors) {
+      const filter = Object.assign({ kinds: FEED_KINDS, limit: PAGE }, until ? { until: until } : {}, authors ? { authors: authors } : {});
       const events = (await verified(newestFirst(await query(relays.slice(0, MAX_RELAYS), [filter])).slice(0, PAGE * 2))).slice(0, PAGE);
       return page(events, await cards(events, relays.slice(0, MAX_RELAYS), config, true), PAGE / 2);
     }
@@ -595,15 +650,33 @@
       const pick = (events) => events.map((e) => rendered.get(e.id)).filter(Boolean);
       return { ancestors: pick(ancestors), post: rendered.get(post.id) || null, replies: pick(replies) };
     }
-    const writeCache = new Map();
-    async function writeRelays(pubkey, relays, config) {
-      const kept = writeCache.get(pubkey);
+    // An account's NIP-65 relays (kind 10002): where it posts ("write"),
+    // or where it reads what is meant for it ("read").
+    const outboxCache = new Map();
+    async function listedRelays(pubkey, relays, config, use) {
+      const key = use + " " + pubkey, kept = outboxCache.get(key);
       if (kept && kept[0] > Date.now()) return kept[1];
       const found = newestFirst(await verified(newestPer(await softQuery(relaysOf(config.discovery, relays).slice(0, MAX_RELAYS), [{ kinds: [10002], authors: [pubkey] }]))));
-      const urls = found.length ? tagsOf(found[0], "r").filter((t) => t.length < 3 || t[2] === "write").map((t) => t[1]) : [];
+      const urls = found.length ? tagsOf(found[0], "r").filter((t) => t.length < 3 || t[2] === use).map((t) => t[1]) : [];
       const out = relaysOf(urls).slice(0, 6);
-      writeCache.set(pubkey, [Date.now() + (out.length ? PROFILE_MS : 60000), out]);
+      outboxCache.set(key, [Date.now() + (out.length ? PROFILE_MS : 60000), out]);
+      while (outboxCache.size > 500) outboxCache.delete(outboxCache.keys().next().value);
       return out;
+    }
+    function writeRelays(pubkey, relays, config) { return listedRelays(pubkey, relays, config, "write"); }
+    function readRelays(pubkey, relays, config) { return listedRelays(pubkey, relays, config, "read"); }
+    // The newest of an account's replaceable events of a kind (its follow
+    // list, its media servers), or null.
+    async function newestOf(pubkey, kind, relays, config) {
+      return newestFirst(await verified(newestPer(await softQuery(relaysOf(config.discovery, relays).slice(0, MAX_RELAYS), [{ kinds: [kind], authors: [pubkey] }]))))[0] || null;
+    }
+    // Posts from whom an account follows (its kind 3), read from relays.
+    // {posts, next_until}, or {no_follows: true}.
+    async function followingFeed(pubkey, relays, until, config) {
+      const list3 = await newestOf(pubkey, 3, relays, config);
+      const follows = [...new Set((list3 ? tagsOf(list3, "p") : []).map((t) => t[1]).filter((p) => HEX64.test(p)))];
+      if (!follows.length) return { posts: [], next_until: null, no_follows: true };
+      return feed(relays, until, config, follows.slice(0, MAX_AUTHORS));
     }
     async function account(pubkey, relays, config) {
       const fields = (await profiles([pubkey], relays, config))[pubkey] || {};
@@ -667,6 +740,10 @@
 
     return {
       feed: feed, thread: thread, account: account, accountPosts: accountPosts, writeRelays: writeRelays, search: search, relays: relaysOf, normal: normal,
+      // for acting as the user's own key (widget_signer.js)
+      readRelays: readRelays, followingFeed: followingFeed, newestOf: newestOf, event: find, publish: publish, listen: listen, decode: decode, npubOf: npubOf, neventOf: neventOf,
+      verified: verified, softQuery: softQuery, tagsOf: tagsOf,
+      curve: { P: P, N: N, G: G, NOWHERE: NOWHERE, combine: combine, power: power, sha256: sha256, hex: hex, unhex: unhex, serialize: serialize, genuine: genuine },
       // for the tests
       parts: { contentHtml, mediaOf, replyParent, parseProfile, author, neventOf, decode, genuine, signatureOk, serialize, iso, cards, profileCache, matches, query },
     };

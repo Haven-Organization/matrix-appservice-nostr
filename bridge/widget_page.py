@@ -71,6 +71,8 @@ PAGE = Page(build_page(r"""<!doctype html>
 
 /*DIRECT_JS*/
 
+/*SIGNER_JS*/
+
   // -- Matrix Widget API (postMessage) ---------------------------------------
   // Every bridge action goes through the bridge's own API, signed in with the verified OpenID identity. The one
   // capability asked for, MSC2931 navigate, only lets the client jump to a
@@ -547,8 +549,52 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
   }
   // Acting through the bridge, as one of the user's Nostr IDs (a shadow one
-  // made for a reply or like if they have none).
-  function actingViaBridge() { return !!(ctx && sessionId && !outsider && !readOnly && !bridge.absent); }
+  // made for a reply or like if they have none), unless the user picked
+  // their own Nostr key to act as (actingRemote).
+  function bridgeUsable() { return !!(ctx && sessionId && !outsider && !readOnly && !bridge.absent); }
+  function actingViaBridge() { return bridgeUsable() && !actingRemote(); }
+  // The user's own Nostr keys, each through its signer (widget_signer.js),
+  // kept in this browser by pubkey: {type ("nip46" or "nip07"), pubkey,
+  // name, and for a remote signer its address and the page's own key to
+  // ask it with}.
+  const OWN_KEYS_KEY = "nostr-bridge-own-keys";
+  const ownKeys = {
+    all() { return Object.values(recall(OWN_KEYS_KEY)).filter((l) => l && typeof l.pubkey === "string" && (l.type === "nip46" || l.type === "nip07")); },
+    // Those that can sign here: an extension's only where the page has it.
+    posting() { return this.all().filter((l) => l.type === "nip46" || ownKey.hasExtension()); },
+    keep(login) {
+      const kept = recall(OWN_KEYS_KEY);
+      kept[login.pubkey] = login;
+      remember(OWN_KEYS_KEY, kept);
+    },
+    drop(pubkey) {
+      const kept = recall(OWN_KEYS_KEY);
+      delete kept[pubkey];
+      remember(OWN_KEYS_KEY, kept);
+    },
+  };
+  function keyLabel(login) { return login.name || direct.npubOf(login.pubkey).slice(0, 14) + "\u2026"; }
+  // Who the post buttons act as, kept in this browser by Matrix user
+  // (separate from the bridge's own Active identity): "bridge", or the
+  // pubkey of one of the user's own keys. Unset: the bridge where it can,
+  // else the first such key.
+  const ACTING_KEY = "nostr-bridge-acting-as";
+  function actingChoice() { return recall(ACTING_KEY)[(ctx && ctx.user) || ""] || ""; }
+  function setActing(choice) {
+    const all = recall(ACTING_KEY);
+    all[(ctx && ctx.user) || ""] = choice;
+    remember(ACTING_KEY, all);
+    // What the buttons show is for whoever acted before.
+    if (homeState) homeState.posts.forEach((p) => { p.mine = undefined; });
+  }
+  // The user's own key the buttons act as; null for the bridge (or nobody).
+  function actingRemote() {
+    const accounts = ownKeys.posting();
+    if (!accounts.length) return null;
+    const choice = actingChoice();
+    if (choice === "bridge" && bridgeUsable()) return null;
+    return accounts.find((a) => a.pubkey === choice) || (bridgeUsable() ? null : accounts[0]);
+  }
   let postCapsAsked = null;
   function askPostCaps() {
     if (!postCapsAsked) postCapsAsked = widgetHost.request(postCapabilities(ctx.user)).catch(() => widgetHost.approved);
@@ -560,9 +606,78 @@ PAGE = Page(build_page(r"""<!doctype html>
     return packsLoaded;
   }
   function needSignIn(what) {
-    const choices = [{ label: "OK", primary: !bridge.offer }];
-    if (bridge.offer) choices.unshift({ label: "Sign In", primary: true, run: () => signInToBridge("Nostr") });
-    choiceModal("Sign in to " + what, readOnly ? READ_ONLY : "To " + what + ", sign in to a Nostr bridge with a Nostr ID.", choices);
+    const choices = [{ label: "Cancel" }, { label: "Use my Nostr key", primary: !bridge.offer, run: () => signInToPost() }];
+    if (bridge.offer) choices.push({ label: "Sign In to the Bridge", primary: true, run: () => signInToBridge("Nostr") });
+    choiceModal("Sign in to " + what, (readOnly ? READ_ONLY + " " : "") + "To " + what + ", sign in to a Nostr bridge with a Nostr ID, or use your own Nostr key through a signer (a remote signer like nsec.app or Amber, or a browser extension), which then acts for you from this browser.", choices);
+  }
+  // The user's own Nostr key, through a signer, made the key the buttons
+  // act as. The key stays in the signer; the page keeps only how to reach
+  // it.
+  function signInToPost(then) {
+    let waiting = null; // a nostrconnect:// address waited on
+    const body = modalBody("Your Nostr key");
+    const status = el("div");
+    const busy = (on) => body.querySelectorAll("button.btn").forEach((b) => { b.disabled = on; });
+    async function finish(login) {
+      waiting = null;
+      await relaysKnown();
+      try {
+        const a = await direct.account(login.pubkey, allowedOf(relayList.enabled()), directConfig());
+        if (a.found) login.name = a.display_name;
+      } catch (e) { /* named by its npub, then */ }
+      ownKeys.keep(login);
+      setActing(login.pubkey);
+      closeModal();
+      // Which of its relays it posts to is asked now, not halfway through a post.
+      await keyRelays(login, true).catch(() => null);
+      toast("Signed in. The buttons now act as your Nostr key, " + keyLabel(login) + ".", true);
+      if (then) then(); else render();
+    }
+    function run(connect) {
+      busy(true);
+      status.replaceChildren(el("div", { class: "muted", text: "Waiting for your signer\u2026" }));
+      connect().then(finish, (e) => {
+        busy(false);
+        status.replaceChildren(el("div", { class: "warn", text: e.message || String(e) }));
+      });
+    }
+    // A signer that wants the user to approve the page on its own site first.
+    const onAuthUrl = (url) => {
+      status.replaceChildren(el("div", { class: "warn" }, [
+        el("span", { text: "Approve this page in your signer: " }), el("a", { href: url, target: "_blank", rel: "noopener", text: url }),
+      ]));
+      try { window.open(url, "nostr-bridge-signer", "width=500,height=700"); } catch (e) { /* the link is there */ }
+    };
+    const bunker = el("input", { type: "text", placeholder: "bunker://\u2026", autocomplete: "off" });
+    const relay = el("input", { type: "text", value: "wss://relay.nsec.app", autocomplete: "off" });
+    const shown = el("div");
+    body.appendChild(el("div", { class: "sub", text: "A signer holds your key and signs what this page asks it to. Your key never comes here, and the bridge never sees any of it." }));
+    body.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Remote signer (NIP-46)" })]));
+    body.appendChild(el("div", { class: "sub", text: "Paste the bunker:// address your signer (nsec.app, Amber, \u2026) gives you." }));
+    body.appendChild(el("div", { class: "row" }, [field("Signer address", bunker), primaryButton("Connect", () => run(() => ownKey.connectBunker(bunker.value, { onAuthUrl: onAuthUrl })))]));
+    body.appendChild(el("div", { class: "sub", text: "Or give your signer an address to connect to, through this relay:" }));
+    body.appendChild(el("div", { class: "row" }, [field("Relay", relay), plainButton("Show Address", () => {
+      const url = direct.normal(normalizeRelay(relay.value));
+      if (!url) { status.replaceChildren(el("div", { class: "warn", text: "That isn't a relay address (wss://\u2026)." })); return; }
+      if (waiting) waiting.cancel();
+      waiting = ownKey.connectFromSigner([url], (uri) => {
+        shown.replaceChildren(
+          el("div", { class: "secret", text: uri }),
+          el("div", { class: "row" }, [copyButton(uri, "Copy address"), el("a", { href: uri, target: "_blank", rel: "noopener", text: "Open in your signer app" })]),
+          el("div", { class: "muted", text: "Waiting for your signer to connect\u2026" }),
+        );
+      }, { onAuthUrl: onAuthUrl });
+      waiting.promise.then(finish, (e) => { if (waiting) shown.replaceChildren(el("div", { class: "warn", text: e.message || String(e) })); });
+    })]));
+    body.appendChild(shown);
+    if (ownKey.hasExtension()) {
+      body.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Browser extension (NIP-07)" })]));
+      body.appendChild(el("div", { class: "row" }, [plainButton("Use My Extension", () => run(() => ownKey.connectExtension()))]));
+    }
+    body.appendChild(status);
+    body.appendChild(el("div", { class: "sub small", text: "Amber on Android connects with either address. Signing through Amber straight from Haven isn't available yet. This page never asks for your nsec." }));
+    openModal(body, () => { if (waiting) { const w = waiting; waiting = null; w.cancel(); } });
+    setTimeout(() => bunker.focus(), 0);
   }
   // Without the bridge (signed out, or a user it doesn't serve), what can
   // still be done is in Matrix, through the client: reposts and quotes as
@@ -638,6 +753,205 @@ PAGE = Page(build_page(r"""<!doctype html>
     return ownProfileFound;
   }
 
+  // Acting as the user's own Nostr key (actingRemote).
+
+  // The key's relays (NIP-65): {write, read}, those this page may use.
+  // ask: whether to ask about the ones not answered for yet.
+  const keyRelaysFound = new Map();
+  async function keyRelays(login, ask) {
+    await relaysKnown();
+    if (!keyRelaysFound.has(login.pubkey)) {
+      const base = allowedOf(relayList.enabled());
+      const found = Promise.all([direct.writeRelays(login.pubkey, base, directConfig()), direct.readRelays(login.pubkey, base, directConfig())]);
+      keyRelaysFound.set(login.pubkey, found);
+      found.then(([w, r]) => { if (!w.length && !r.length) keyRelaysFound.delete(login.pubkey); }, () => keyRelaysFound.delete(login.pubkey));
+    }
+    const [write, read] = await keyRelaysFound.get(login.pubkey);
+    if (ask) await askFor(write.concat(read));
+    return { write: allowedOf(write), read: allowedOf(read) };
+  }
+  // A relay the post was seen on, for the tags that point at it.
+  function hintOf(post) {
+    try { return direct.decode(post.nevent || "").relays.map(direct.normal).filter(Boolean)[0] || ""; } catch (e) { return ""; }
+  }
+  // A signer that wants the user to approve something on its own page.
+  function signerApproval(url) {
+    let opened = null;
+    try { opened = window.open(url, "nostr-bridge-signer", "width=500,height=700"); } catch (e) { /* shown instead */ }
+    if (!opened) toast("Approve this in your signer: " + url, false);
+  }
+  // Signed by the user's key and sent to their write relays, and for one
+  // about a post, to its author's read relays this page may use (NIP-65).
+  // Without relays of their own, to those ticked on Home.
+  async function publishAs(login, unsigned, post) {
+    const mine = await keyRelays(login, true);
+    let relays = mine.write.length ? mine.write : await askFor(relayList.enabled());
+    if (post && post.author && post.author.pubkey) {
+      const theirs = await direct.readRelays(post.author.pubkey, allowedOf(relayList.enabled()), directConfig()).catch(() => []);
+      relays = direct.relays(relays, allowedOf(theirs).slice(0, 3));
+    }
+    if (!relays.length) throw new Error("None of your relays may be used here. Allow them in Settings, Where posts come from.");
+    const signed = await ownKey.sign(login, unsigned, { onAuthUrl: signerApproval });
+    const sent = await direct.publish(relays.slice(0, 10), signed);
+    if (!sent.accepted.length) {
+      const said = sent.refused.find((r) => r[1] && r[1] !== "no answer" && r[1] !== "unreachable");
+      throw new Error(said ? "Your relays refused it: " + said[1] : "None of your relays took it.");
+    }
+    return signed;
+  }
+  // The post as a raw event, for a reply's tags.
+  async function rawPost(login, post) {
+    const mine = await keyRelays(login, false).catch(() => ({ write: [], read: [] }));
+    let hints = [];
+    try { hints = direct.decode(post.nevent || "").relays; } catch (e) { /* none */ }
+    const relays = direct.relays(allowedOf(hints), allowedOf(relayList.enabled()), mine.read, mine.write).slice(0, 10);
+    const event = relays.length ? await direct.event(post.id, relays) : null;
+    if (!event) throw new Error("Can't find this post on the relays this page may use.");
+    return event;
+  }
+
+  // What the user's own key did to posts (its kinds 7, 6 and 16 naming
+  // them, less those it took back with a kind 5), asked of its relays in
+  // batches as cards are drawn: {like, repost, reactions}, each event as
+  // {id, kind}, by pubkey and post id.
+  const remoteFound = new Map();
+  const remoteWaiting = new Map();
+  let remoteTimer = null;
+  function remoteMine(post, login) {
+    const found = remoteFound.get(login.pubkey + " " + post.id);
+    const local = matrixRepostOf(post.uri);
+    const network = found && found.repost;
+    return {
+      like: found && found.like ? { network: found.like } : null,
+      repost: network || local ? Object.assign({}, network ? { network: network } : {}, local) : null,
+      reactions: found ? found.reactions.map((r) => ({ key: r.key, network: r.network })) : [],
+    };
+  }
+  function keepRemoteMine(login, post) {
+    const m = post.mine || {};
+    remoteFound.set(login.pubkey + " " + post.id, {
+      like: m.like ? m.like.network : null, repost: m.repost && m.repost.network ? m.repost.network : null,
+      reactions: (m.reactions || []).filter((r) => r.network).map((r) => ({ key: r.key, network: r.network })),
+    });
+    if (remoteFound.size > 2000) remoteFound.delete(remoteFound.keys().next().value);
+  }
+  function wantRemoteMine(post, login, onChange) {
+    if (remoteFound.has(login.pubkey + " " + post.id)) return;
+    if (!remoteWaiting.has(post.id)) remoteWaiting.set(post.id, []);
+    remoteWaiting.get(post.id).push({ post: post, onChange: onChange });
+    clearTimeout(remoteTimer);
+    remoteTimer = setTimeout(() => askRemoteMine(login), 60);
+  }
+  async function askRemoteMine(login) {
+    const batch = new Map(remoteWaiting);
+    remoteWaiting.clear();
+    const askedAt = performance.now();
+    let relays = [];
+    try {
+      const mine = await keyRelays(login, false);
+      relays = direct.relays(mine.write, allowedOf(relayList.enabled())).slice(0, 10);
+    } catch (e) { return; }
+    if (!relays.length) return;
+    const ids = [...batch.keys()];
+    for (let i = 0; i < ids.length; i += 100) {
+      const part = ids.slice(i, i + 100);
+      const events = await direct.verified(await direct.softQuery(relays, [{ kinds: [6, 7, 16], authors: [login.pubkey], "#e": part, limit: 1000 }]));
+      const taken = new Set();
+      if (events.length) {
+        const deletions = await direct.verified(await direct.softQuery(relays, [{ kinds: [5], authors: [login.pubkey], "#e": events.map((e) => e.id).slice(0, 500) }]));
+        deletions.forEach((d) => direct.tagsOf(d, "e").forEach((t) => taken.add(t[1])));
+      }
+      const by = new Map(part.map((id) => [id, { like: null, repost: null, reactions: [] }]));
+      events.filter((e) => !taken.has(e.id) && e.pubkey === login.pubkey).sort((a, b) => a.created_at - b.created_at).forEach((e) => {
+        const es = direct.tagsOf(e, "e").map((t) => t[1]);
+        // NIP-25: a reaction's post is its last e tag; NIP-18: a repost's first.
+        const found = by.get(e.kind === 7 ? es[es.length - 1] : es[0]);
+        if (!found) return;
+        const made = { id: e.id, kind: e.kind };
+        if (e.kind !== 7) found.repost = made;
+        else if (e.content === "+" || e.content === "" || e.content === LIKE_KEY) found.like = made;
+        else if (e.content !== "-" && !found.reactions.some((r) => r.key === e.content)) found.reactions.push({ key: e.content, network: made });
+      });
+      by.forEach((found, id) => {
+        remoteFound.set(login.pubkey + " " + id, found);
+        (batch.get(id) || []).forEach((w) => {
+          // What the user did meanwhile stands.
+          const act = myActs.get(w.post.uri);
+          if (act && (act.at >= askedAt || performance.now() - act.at < 120000)) return;
+          if (actingRemote() !== null && actingRemote().pubkey === login.pubkey) w.post.mine = remoteMine(w.post, login);
+          w.onChange();
+        });
+      });
+    }
+  }
+  // Where a repost or quote goes when acting as one's own key: Nostr,
+  // Matrix (as a card, see linkCardContent) or both. Asked each time
+  // unless the user said not to (kept in this browser, changed in
+  // Settings). Only Nostr outside a Matrix client.
+  const SHARE_TARGET_KEY = "nostr-bridge-share-target";
+  function shareTarget() { return recall(SHARE_TARGET_KEY)[(ctx && ctx.user) || ""] || ""; }
+  function setShareTarget(value) {
+    const all = recall(SHARE_TARGET_KEY);
+    if (value) all[(ctx && ctx.user) || ""] = value; else delete all[(ctx && ctx.user) || ""];
+    remember(SHARE_TARGET_KEY, all);
+  }
+  const SHARE_TARGETS = { matrix: { matrix: true }, network: { network: true }, both: { matrix: true, network: true } };
+  function askShareTarget(verb, login) {
+    if (!inMatrixOnly()) return Promise.resolve(SHARE_TARGETS.network);
+    const kept = SHARE_TARGETS[shareTarget()];
+    if (kept) return Promise.resolve(kept);
+    return new Promise((resolve) => {
+      let remembered = false, answer = null;
+      const body = modalBody(verb + " where?");
+      body.appendChild(el("div", { class: "sub", text: "On Nostr as " + keyLabel(login) + ", in Matrix as a card in your rooms, or both." }));
+      body.appendChild(checkRow("Don't ask again (change it in Settings)", false, (on) => { remembered = on; }));
+      const pick = (value) => () => {
+        answer = value;
+        if (remembered) setShareTarget(value);
+        closeModal();
+      };
+      body.appendChild(modalActions([
+        plainButton("Matrix", pick("matrix")),
+        plainButton("Nostr", pick("network")),
+        primaryButton("Both", pick("both")),
+      ]));
+      openModal(body, () => resolve(answer ? SHARE_TARGETS[answer] : null));
+    });
+  }
+  // The composer's file, put on one of the key's own media servers (its
+  // Blossom list, kind 10063), with an upload authorization the key signs
+  // (BUD-02, kind 24242): [{url, mime, sha256, size}]. Without a server
+  // the file can't go, and the post isn't sent.
+  async function remoteMedia(login, composed) {
+    const file = composed.file;
+    if (!file) return [];
+    const mine = await keyRelays(login, false);
+    const listed = await direct.newestOf(login.pubkey, 10063, direct.relays(mine.write, allowedOf(relayList.enabled())), directConfig());
+    const servers = listed ? direct.tagsOf(listed, "server").map((t) => t[1]).filter((u) => /^https:\/\//.test(u)) : [];
+    if (!servers.length) throw new Error("Your Nostr account names no media server (a Blossom server list, kind 10063), so the file can't go with it. Add one in your Nostr app, or post without the file.");
+    const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer())), (b) => b.toString(16).padStart(2, "0")).join("");
+    const auth = await ownKey.sign(login, ownEvents.uploadAuth(sha256, file.name), { onAuthUrl: signerApproval });
+    const header = "Nostr " + ownKey.b64(new TextEncoder().encode(JSON.stringify(auth)));
+    let problem = "";
+    for (const server of servers.slice(0, 3)) {
+      try {
+        const res = await fetch(server.replace(/\/+$/, "") + "/upload", {
+          method: "PUT", headers: { Authorization: header, "Content-Type": file.type }, body: file, credentials: "omit", referrerPolicy: "no-referrer",
+        });
+        if (!res.ok) { problem = hostOf(server) + " answered " + (res.headers.get("X-Reason") || res.status); continue; }
+        const d = await res.json();
+        if (!d || typeof d.url !== "string" || !/^https:\/\//.test(d.url)) { problem = hostOf(server) + " didn't say where the file is"; continue; }
+        return [{ url: d.url, mime: file.type, sha256: sha256, size: file.size }];
+      } catch (e) { problem = "couldn't reach " + hostOf(server); }
+    }
+    throw new Error("The file couldn't be uploaded to your media server (" + problem + ").");
+  }
+  // A content warning ahead of a reply (NIP-36), as Nostr apps offer.
+  function remoteReplyOptions() {
+    const cw = el("input", { type: "text", placeholder: "Content warning (optional)", maxlength: "500", "aria-label": "Content warning" });
+    return { node: el("div", { class: "row remote-reply-options" }, [cw]), cw: () => cw.value.trim() };
+  }
+
   function sent(r) {
     const problem = widgetError(r);
     if (problem) throw new Error(problem);
@@ -672,6 +986,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   // A like (👍) or reaction: in Matrix when the post is in a room the user
   // is in, otherwise straight to Nostr. Again: undone.
   async function react(post, btn, onChange, key, shortcode) {
+    const login = actingRemote();
+    if (login) { remoteReact(login, post, btn, onChange, key); return; }
     if (!actingViaBridge()) { needSignIn("like posts"); return; }
     const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
     const isLike = key === LIKE_KEY;
@@ -707,6 +1023,36 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
   }
 
+  // A like or reaction as the user's own key: a kind 7 ("+" for a like),
+  // taken back with a kind 5.
+  async function remoteReact(login, post, btn, onChange, key) {
+    const mine = post.mine || (post.mine = remoteMine(post, login));
+    const isLike = key === LIKE_KEY;
+    const current = isLike ? mine.like : (mine.reactions || []).find((r) => r.key === key);
+    postActionBusy(btn, true);
+    try {
+      if (current) {
+        if (current.network) await publishAs(login, ownEvents.deletion(current.network), null);
+        if (isLike) mine.like = null;
+        else mine.reactions = mine.reactions.filter((r) => r.key !== key);
+        bump(post, "reactions", -1);
+      } else {
+        const signed = await publishAs(login, ownEvents.reaction(post, isLike ? "+" : key, hintOf(post)), post);
+        const made = { network: { id: signed.id, kind: signed.kind } };
+        if (isLike) mine.like = made;
+        else (mine.reactions = mine.reactions || []).push(Object.assign({ key: key }, made));
+        bump(post, "reactions", 1);
+      }
+      keepRemoteMine(login, post);
+      acted(post);
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
   function needProfileToRepost(post, onChange) {
     const p = known().profile || {};
     const choices = [{ label: "Quote Post", run: () => openQuote(post, onChange) }];
@@ -725,6 +1071,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   // A repost: a record of the post in the user's Profile Room (and a 🔁 on
   // it where they can react), which the bridge sends out as a repost.
   async function repost(post, btn, onChange) {
+    const login = actingRemote();
+    if (login) { remoteRepost(login, post, btn, onChange); return; }
     if (inMatrixOnly()) { matrixRepost(post, btn, onChange); return; }
     if (!actingViaBridge()) { needSignIn("repost"); return; }
     const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
@@ -755,6 +1103,78 @@ PAGE = Page(build_page(r"""<!doctype html>
     } finally {
       postActionBusy(btn, false);
     }
+  }
+
+  // A repost as the user's own key: a Nostr repost (kind 6, or 16 of
+  // anything but a note), a card in Matrix (see matrixRepost), or both, as
+  // askShareTarget says. Again: all of it is undone (a kind 5, and the
+  // card redacted).
+  async function remoteRepost(login, post, btn, onChange) {
+    const mine = post.mine || (post.mine = remoteMine(post, login));
+    if (mine.repost) {
+      postActionBusy(btn, true);
+      try {
+        if (mine.repost.events) await askPostCaps();
+        if (mine.repost.network) await publishAs(login, ownEvents.deletion(mine.repost.network), null);
+        if (mine.repost.events) { await redactAll(mine.repost.events); keepMatrixRepost(post.uri, null); }
+        mine.repost = null;
+        bump(post, "reposts", -1);
+        keepRemoteMine(login, post);
+        acted(post);
+        onChange();
+      } catch (e) {
+        toast(e.message || String(e), false);
+      } finally {
+        postActionBusy(btn, false);
+      }
+      return;
+    }
+    const where = await askShareTarget("Repost", login);
+    if (!where) return;
+    postActionBusy(btn, true);
+    try {
+      let room = null;
+      if (where.matrix) {
+        room = await matrixRepostRoom();
+        if (!room) { needProfileToRepost(post, onChange); return; }
+        if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
+      }
+      const done = {};
+      if (where.network) {
+        const signed = await publishAs(login, ownEvents.repost(post, hintOf(post)), post);
+        done.network = { id: signed.id, kind: signed.kind };
+      }
+      if (room) {
+        done.events = [{ room_id: room.room_id, event_id: sent(await widgetHost.sendEvent(room.room_id, "m.room.message", linkCardContent({ body: "" }, externalPost(post)))) }];
+        keepMatrixRepost(post.uri, done.events);
+      }
+      mine.repost = done;
+      bump(post, "reposts", 1);
+      keepRemoteMine(login, post);
+      acted(post);
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+  // A Nostr repost as the user's own key, unless it has one already.
+  async function remoteRepostOnce(login, post) {
+    const mine = post.mine || (post.mine = remoteMine(post, login));
+    if (mine.repost && mine.repost.network) return;
+    const signed = await publishAs(login, ownEvents.repost(post, hintOf(post)), post);
+    if (!mine.repost) bump(post, "reposts", 1);
+    mine.repost = Object.assign({}, mine.repost, { network: { id: signed.id, kind: signed.kind } });
+    keepRemoteMine(login, post);
+    acted(post);
+  }
+
+  // A quote as the user's own key (NIP-18): a note with a q tag and the
+  // post's nevent, and the composer's file on the key's media server.
+  async function remoteQuote(login, post, composed) {
+    const media = await remoteMedia(login, composed);
+    return publishAs(login, ownEvents.quote(post, composed.body, hintOf(post), media), post);
   }
 
   // A repost without the bridge: a card in the user's profile room.
@@ -789,7 +1209,12 @@ PAGE = Page(build_page(r"""<!doctype html>
   // it's a plain repost there.
   async function openQuote(post, onChange, initial) {
     const viaBridge = actingViaBridge();
-    if (!viaBridge && !inMatrixOnly()) { needSignIn("quote posts"); return; }
+    const login = actingRemote();
+    if (!viaBridge && !login && !inMatrixOnly()) { needSignIn("quote posts"); return; }
+    // As the user's own key: on Nostr, in Matrix, or both.
+    const where = login ? await askShareTarget("Quote", login) : { matrix: true };
+    if (!where) return;
+    if (!where.matrix) { openNetworkQuote(login, post, onChange, initial); return; }
     await askPostCaps();
     const me = ctx.user;
     const profileRoom = viaBridge ? ctx.profile_room : ((await myMatrixProfile()) || {}).room_id;
@@ -817,17 +1242,25 @@ PAGE = Page(build_page(r"""<!doctype html>
     composer = composerModal({
       title: "Quote post", placeholder: "Add your comment…", rows: 3, preview: previewOf(post), allowEmpty: true, initial: initial,
       footer: el("div", { class: "post-to" }, [el("span", { text: "Post to:" }), postTo]),
-      sendLabel: (text, hasFile) => text.trim() || hasFile ? "Quote Post" : "Repost", packs: myPacks(), attach: (file) => widgetHost.upload(file),
+      // Custom emoji are Matrix pictures, which Nostr can't show.
+      sendLabel: (text, hasFile) => text.trim() || hasFile ? "Quote Post" : "Repost", packs: where.network ? undefined : myPacks(), attach: (file) => widgetHost.upload(file),
       onSend: async (composed) => {
         if (!target) throw new Error("Choose a room to post to.");
         if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
         const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
+        // On Nostr first: if that fails, nothing went to Matrix.
+        if (where.network) {
+          if (saysSomething(composed)) await remoteQuote(login, post, composed);
+          else await remoteRepostOnce(login, post);
+        }
         if (!viaBridge) {
           const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", linkCardContent(composed, externalPost(post))));
-          if (!saysSomething(composed) && !mine.repost) {
-            mine.repost = { events: [{ room_id: target.room_id, event_id: id }] };
+          if (!saysSomething(composed) && !(mine.repost && mine.repost.events)) {
+            const had = !!mine.repost;
+            mine.repost = Object.assign({}, mine.repost, { events: [{ room_id: target.room_id, event_id: id }] });
             keepMatrixRepost(post.uri, mine.repost.events);
-            bump(post, "reposts", 1);
+            if (!had) bump(post, "reposts", 1);
+            acted(post);
           }
           toast(saysSomething(composed) ? "Quoted." : "Reposted.", true);
           onChange();
@@ -853,8 +1286,50 @@ PAGE = Page(build_page(r"""<!doctype html>
   // room, otherwise by the bridge for them (with their name and picture).
   // With a Profile Room, optionally also cross-posted there (Haven's
   // crossPostReplies), only once the reply itself has gone out.
+  // A quote on Nostr only, as the user's own key: no room to pick.
+  function openNetworkQuote(login, post, onChange, initial) {
+    composerModal({
+      title: "Quote post", placeholder: "Add your comment\u2026", rows: 3, preview: previewOf(post), allowEmpty: true, initial: initial,
+      footer: el("span", { class: "muted small", text: "As " + keyLabel(login) + " on Nostr" }),
+      sendLabel: (text, hasFile) => text.trim() || hasFile ? "Quote Post" : "Repost", attach: () => null,
+      onSend: async (composed) => {
+        if (saysSomething(composed)) {
+          await remoteQuote(login, post, composed);
+          toast("Quoted.", true);
+        } else {
+          await remoteRepostOnce(login, post);
+          toast("Reposted.", true);
+        }
+        onChange();
+      },
+    }).open();
+  }
+
+  // A reply as the user's own key, on Nostr only: a note with NIP-10's
+  // marked e tags to a note, a NIP-22 comment to anything else, tagging
+  // whom the post did, with an optional content warning.
+  function openNetworkReply(login, post, onChange) {
+    const options = remoteReplyOptions();
+    composerModal({
+      title: "Reply to " + (post.author.display_name || post.author.handle), placeholder: "Write a reply\u2026", rows: 4,
+      preview: previewOf(post), previewFirst: true, extra: options.node,
+      footer: el("span", { class: "muted small", text: "As " + keyLabel(login) + " on Nostr" }),
+      sendLabel: () => "Reply", attach: () => null,
+      onSend: async (composed) => {
+        const event = await rawPost(login, post);
+        const media = await remoteMedia(login, composed);
+        await publishAs(login, ownEvents.reply(event, composed.body, hintOf(post), media, options.cw(), login.pubkey), post);
+        bump(post, "replies", 1);
+        toast("Replied.", true);
+        onChange();
+      },
+    }).open();
+  }
+
   const CROSS_POST_KEY = "nostr-bridge-cross-post-replies";
   function openReply(post, onChange) {
+    const login = actingRemote();
+    if (login) { openNetworkReply(login, post, onChange); return; }
     if (!actingViaBridge()) { needSignIn("reply"); return; }
     askPostCaps();
     let crossPost = !!recall(CROSS_POST_KEY).on;
@@ -887,13 +1362,21 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function buttonsFor(post, onChange) {
     wantMine(post, onChange);
+    const login = actingRemote();
+    if (post.mine === undefined && login) {
+      const act = myActs.get(post.uri);
+      post.mine = act && performance.now() - act.at < 120000 ? Object.assign({}, act.mine) : remoteMine(post, login);
+      wantRemoteMine(post, login, onChange);
+    }
     if (post.mine === undefined && inMatrixOnly()) post.mine = { like: null, repost: matrixRepostOf(post.uri), reactions: [] };
     const counts = post.counts || { replies: 0, reposts: 0, reactions: 0 };
     const mine = post.mine || {};
     // The reaction picker only where a reaction can land: the post's room in
-    // Matrix, or Nostr itself, which takes any emoji.
-    const picker = actingViaBridge() && (mine.member || mine.reacts) ? () => ({
-      packs: myPacks(),
+    // Matrix, or Nostr itself, which takes any emoji. As the user's own key,
+    // without the room packs: their pictures are Matrix ones (mxc), which
+    // Nostr apps can't show.
+    const picker = login || (actingViaBridge() && (mine.member || mine.reacts)) ? () => ({
+      packs: login ? Promise.resolve([]) : myPacks(),
       chosen: new Set((mine.reactions || []).map((r) => r.key).concat(mine.like ? [LIKE_KEY] : [])),
       onPick: (choice) => react(post, null, onChange, choice.key, choice.shortcode),
     }) : null;
@@ -1040,10 +1523,25 @@ PAGE = Page(build_page(r"""<!doctype html>
     });
   }
 
+  // Following as the user's own key: whom its follow list (kind 3) names,
+  // read from its relays (NIP-65), or else those ticked on Home.
+  function ownFeedKey() { return actingRemote() || ownKeys.posting()[0] || null; }
+  async function loadOwnFollowing(until) {
+    const login = ownFeedKey();
+    if (!login) throw new Error("Use your own Nostr key first (Settings, Post as).");
+    const mine = await keyRelays(login, true);
+    const relays = direct.relays(mine.read.length ? mine.read : await askFor(relayList.enabled()), mine.write).slice(0, 10);
+    if (!relays.length) throw new Error(NOT_ALLOWED);
+    const data = await direct.followingFeed(login.pubkey, relays, until, directConfig());
+    lookUpInMatrix(data.posts);
+    return data;
+  }
+
   // relays: what to read, or null for Following.
   async function loadFeed(source, relaysNow, until, viaBridge) {
     await relaysKnown();
     if (source === "following") return viaBridge();
+    if (source === "own") return loadOwnFollowing(until);
     await askFor(direct.relays(relaysNow()).length ? relaysNow().concat(known().discovery_relays) : []);
     const wanted = relaysNow(); // less any just switched off
     if (!wanted.length) return { posts: [], next_until: null, none: true };
@@ -1124,6 +1622,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   let relaysChanged = false;
   function browseOptions(selected, onAdded, onRemoved) {
     const options = outsider ? [] : [{ value: "following", label: "Following" }];
+    const own = ownFeedKey();
+    if (own) options.push({ value: "own", label: "Following as " + keyLabel(own) });
     options.push({ value: "global", label: "Global" });
     const listed = relayList.all();
     const shown = (url) => url.replace(/^wss:\/\//, "");
@@ -1175,6 +1675,8 @@ PAGE = Page(build_page(r"""<!doctype html>
       const initial = loadBrowseChoice() || (outsider ? "global" : "") || (known().has_profile ? "following" : "global");
       homeState = { source: initial, until: null, posts: [], loading: false, done: false, notice: "", scrollY: 0 };
     }
+    // Following as one's own key, once there's none.
+    if (homeState.source === "own" && !ownFeedKey()) homeState = { source: "global", until: null, posts: [], loading: false, done: false, notice: "", scrollY: 0 };
     const state = homeState;
 
     const search = searchField("Search people or posts, or paste an npub, name@domain or post link", () => runSearch());
@@ -1244,6 +1746,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
     const description = state.source === "following"
       ? "Posts from the accounts your Active identity follows."
+      : state.source === "own" ? "Posts from the accounts your own Nostr key follows, from its relays."
       : state.source === "global" ? "Recent posts on the relays ticked in the list."
       : "Recent posts on " + state.source.slice(6) + ".";
     app.appendChild(el("div", { class: "row" }, [search, primaryButton("Go", runSearch)]));
@@ -1306,7 +1809,8 @@ PAGE = Page(build_page(r"""<!doctype html>
         const data = await loadPage(() => loadFeed(state.source, relaysNow, state.until, () => api(path)));
         if (data.none) { state.notice = NO_RELAYS; state.done = true; return; }
         if (data.needs_id) state.notice = "Create a Nostr identity to see the accounts you follow.";
-        else if (data.no_follows) state.notice = "Your Active identity doesn't follow anyone yet. Search for people above.";
+        else if (data.no_follows) state.notice = state.source === "own" ? "Your Nostr key doesn't follow anyone yet, or its follow list isn't on the relays this page may use."
+          : "Your Active identity doesn't follow anyone yet. Search for people above.";
         state.until = data.next_until || null;
         state.done = !data.next_until;
         const seen = new Set(state.posts.map((p) => p.id));
@@ -2003,6 +2507,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { // nothing else in it for someone browsing
+      renderActingCard(app);
       if (inMatrixOnly()) renderRepostRoomCard(app);
       renderSourcesCard(app);
       return;
@@ -2013,6 +2518,42 @@ PAGE = Page(build_page(r"""<!doctype html>
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
+  }
+
+  // Settings: who the post buttons act as (actingRemote), the user's own
+  // keys kept here, and where reposts and quotes go when acting as one.
+  function renderActingCard(app) {
+    const accounts = ownKeys.posting();
+    const card = el("div", { class: "section" }, [
+      el("h2", { text: "Post as" }),
+      el("div", { class: "sub", text: "Who Reply, Repost, Quote and Like act as here. Your own Nostr key acts from this browser through its signer: the key stays in the signer, and the bridge never sees any of it." }),
+    ]);
+    const current = actingRemote();
+    if (bridgeUsable() || accounts.length) {
+      const options = (bridgeUsable() ? [{ value: "bridge", label: "My bridge identity" }] : [])
+        .concat(accounts.map((a) => ({ value: a.pubkey, label: keyLabel(a) + (a.type === "nip07" ? " (browser extension)" : " (remote signer)") })));
+      card.appendChild(el("div", { class: "row" }, [
+        dropdown(options, current ? current.pubkey : "bridge", (v) => { setActing(v); render(); }, "Post as"),
+      ]));
+    }
+    ownKeys.all().forEach((a) => card.appendChild(el("div", { class: "list-item" }, [
+      el("div", { class: "meta" }, [
+        el("div", { class: "name", text: keyLabel(a) }),
+        el("div", { class: "handle", text: direct.npubOf(a.pubkey).slice(0, 20) + "\u2026 \u00b7 " + (a.type === "nip07" ? "browser extension" + (ownKey.hasExtension() ? "" : ", not here") : "remote signer") }),
+      ]),
+      small(plainButton("Forget", () => { ownKeys.drop(a.pubkey); remoteFound.clear(); render(); })),
+    ])));
+    card.appendChild(el("div", { class: "row" }, [plainButton(accounts.length ? "Add Another Key" : "Use My Nostr Key", () => signInToPost())]));
+    if (current && inMatrixOnly()) {
+      card.appendChild(el("div", { class: "sub", text: "Reposts and quotes go to:" }));
+      card.appendChild(el("div", { class: "row" }, [dropdown([
+        { value: "", label: "Ask each time" },
+        { value: "network", label: "Nostr only" },
+        { value: "matrix", label: "Matrix only" },
+        { value: "both", label: "Both" },
+      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]));
+    }
+    app.appendChild(card);
   }
 
   // Settings, without a bridge: the room the Repost button posts to, the
@@ -2087,6 +2628,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderGeneralSettings(app) {
+    renderActingCard(app);
+    if (actingRemote() && inMatrixOnly()) renderRepostRoomCard(app);
     renderSourcesCard(app);
     renderPreferencesCard(app);
     renderRoomRecoveryCard(app);
@@ -2638,5 +3181,6 @@ PAGE = Page(build_page(r"""<!doctype html>
 </body>
 </html>
 """).replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8"))
+    .replace("/*SIGNER_JS*/", (Path(__file__).parent / "widget_signer.js").read_text(encoding="utf-8"))
     .replace("/*DEFAULT_SOURCES*/null", json.dumps(DEFAULT_SOURCES)),
             nav=[("public", "Home"), ("group", "Communities"), ("user-profile-solid", "Profile"), ("settings", "Settings")])
