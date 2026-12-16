@@ -617,7 +617,12 @@ PAGE = Page(build_page(r"""<!doctype html>
     let waiting = null; // a nostrconnect:// address waited on
     const body = modalBody("Your Nostr key");
     const status = el("div");
-    const busy = (on) => body.querySelectorAll("button.btn").forEach((b) => { b.disabled = on; });
+    let closed = false;
+    const form = el("div");
+    const stop = modalActions([plainButton("Cancel", closeModal)]);
+    stop.classList.add("hidden");
+    // While the signer is waited on, only that is shown.
+    const busy = (on) => { form.classList.toggle("hidden", on); stop.classList.toggle("hidden", !on); };
     async function finish(login) {
       waiting = null;
       await relaysKnown();
@@ -635,8 +640,8 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
     function run(connect) {
       busy(true);
-      status.replaceChildren(el("div", { class: "muted", text: "Waiting for your signer\u2026" }));
-      connect().then(finish, (e) => {
+      status.replaceChildren(el("div", { class: "sub", role: "status", text: "Waiting for your signer to approve this page\u2026" }));
+      connect().then((login) => { if (!closed) return finish(login); }, (e) => {
         busy(false);
         status.replaceChildren(el("div", { class: "warn", text: e.message || String(e) }));
       });
@@ -651,12 +656,12 @@ PAGE = Page(build_page(r"""<!doctype html>
     const bunker = el("input", { type: "text", placeholder: "bunker://\u2026", autocomplete: "off" });
     const relay = el("input", { type: "text", value: "wss://relay.nsec.app", autocomplete: "off" });
     const shown = el("div");
-    body.appendChild(el("div", { class: "sub", text: "A signer holds your key and signs what this page asks it to. Your key never comes here, and the bridge never sees any of it." }));
-    body.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Remote signer (NIP-46)" })]));
-    body.appendChild(el("div", { class: "sub", text: "Paste the bunker:// address your signer (nsec.app, Amber, \u2026) gives you." }));
-    body.appendChild(el("div", { class: "row" }, [field("Signer address", bunker), primaryButton("Connect", () => run(() => ownKey.connectBunker(bunker.value, { onAuthUrl: onAuthUrl })))]));
-    body.appendChild(el("div", { class: "sub", text: "Or give your signer an address to connect to, through this relay:" }));
-    body.appendChild(el("div", { class: "row" }, [field("Relay", relay), plainButton("Show Address", () => {
+    form.appendChild(el("div", { class: "sub", text: "A signer holds your key and signs what this page asks it to. Your key never comes here, and the bridge never sees any of it." }));
+    form.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Remote signer (NIP-46)" })]));
+    form.appendChild(el("div", { class: "sub", text: "Paste the bunker:// address your signer (nsec.app, Amber, \u2026) gives you." }));
+    form.appendChild(el("div", { class: "row" }, [field("Signer address", bunker), primaryButton("Connect", () => run(() => ownKey.connectBunker(bunker.value, { onAuthUrl: onAuthUrl })))]));
+    form.appendChild(el("div", { class: "sub", text: "Or give your signer an address to connect to, through this relay:" }));
+    form.appendChild(el("div", { class: "row" }, [field("Relay", relay), plainButton("Show Address", () => {
       const url = direct.normal(normalizeRelay(relay.value));
       if (!url) { status.replaceChildren(el("div", { class: "warn", text: "That isn't a relay address (wss://\u2026)." })); return; }
       if (waiting) waiting.cancel();
@@ -669,14 +674,14 @@ PAGE = Page(build_page(r"""<!doctype html>
       }, { onAuthUrl: onAuthUrl });
       waiting.promise.then(finish, (e) => { if (waiting) shown.replaceChildren(el("div", { class: "warn", text: e.message || String(e) })); });
     })]));
-    body.appendChild(shown);
+    form.appendChild(shown);
     if (ownKey.hasExtension()) {
-      body.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Browser extension (NIP-07)" })]));
-      body.appendChild(el("div", { class: "row" }, [plainButton("Use My Extension", () => run(() => ownKey.connectExtension()))]));
+      form.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Browser extension (NIP-07)" })]));
+      form.appendChild(el("div", { class: "row" }, [plainButton("Use My Extension", () => run(() => ownKey.connectExtension()))]));
     }
-    body.appendChild(status);
-    body.appendChild(el("div", { class: "sub small", text: "Amber on Android connects with either address. Signing through Amber straight from Haven isn't available yet. This page never asks for your nsec." }));
-    openModal(body, () => { if (waiting) { const w = waiting; waiting = null; w.cancel(); } });
+    form.appendChild(el("div", { class: "sub small", text: "Amber on Android connects with either address. Signing through Amber straight from Haven isn't available yet. This page never asks for your nsec." }));
+    body.append(form, status, stop);
+    openModal(body, () => { closed = true; if (waiting) { const w = waiting; waiting = null; w.cancel(); } });
     setTimeout(() => bunker.focus(), 0);
   }
   // Without the bridge (signed out, or a user it doesn't serve), what can
@@ -1761,7 +1766,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       closeModal();
       onAdded(url);
     }
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
     body.appendChild(modalActions([primaryButton("Add", submit)]));
     openModal(body);
     setTimeout(() => input.focus(), 0);
