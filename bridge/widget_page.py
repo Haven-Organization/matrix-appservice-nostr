@@ -1505,7 +1505,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       repostedBy: b ? { avatar: b.avatar_url, name: b.display_name || b.handle, nameHtml: b.display_name_html, handle: b.handle, onclick: () => openAccountProfile(b.pubkey) } : null,
       time: post.created_at, url: post.url, openTitle: "Open on the web",
       relations: relations, html: post.content_html, focused: !!(opts && opts.focused),
-      onOpen: () => openThreadView(post.nevent || post.id),
+      onOpen: () => openThreadView(post.nevent || post.id, (post.counts && post.counts.replies) || 0),
       media: (post.media || []).map((m) => ({ type: m.type, url: m.url, full: m.full_url, description: m.description, poster: m.thumb })),
       // A real link: the matrix.to click listener (MSC2931 navigate) only
       // handles those.
@@ -1644,7 +1644,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (outsider) throw new Error(NOT_ALLOWED);
     return viaBridge();
   }
-  async function loadThread(ref) {
+  async function loadThread(ref, knownReplies) {
     const viaBridge = () => api("/widget/api/browse/thread?ref=" + encodeURIComponent(ref));
     const relays = await readingRelays();
     if (!relays.length) return viaBridge();
@@ -1655,6 +1655,17 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (top && top.in_reply_to && data.ancestors.length < 10) {
       await signedIn();
       if (!outsider) { try { return await viaBridge(); } catch (e) { /* better than nothing */ } }
+    }
+    // Fewer replies than the card counted (through the bridge, or from
+    // other relays): the bridge asks more relays, the author's included.
+    if (knownReplies > (data.replies || []).length && !bridge.absent) {
+      await signedIn();
+      if (!outsider) {
+        try {
+          const fuller = await viaBridge();
+          if (fuller.post && (fuller.replies || []).length > (data.replies || []).length) return fuller;
+        } catch (e) { /* what the relays here had */ }
+      }
     }
     lookUpInMatrix(data.ancestors.concat([data.post], data.replies).filter(Boolean));
     return data;
@@ -1967,10 +1978,11 @@ PAGE = Page(build_page(r"""<!doctype html>
     render();
   }
 
-  function openThreadView(ref) {
+  // knownReplies: how many replies the card it was opened from counted.
+  function openThreadView(ref, knownReplies) {
     if (!ref) return;
     clearOverlays();
-    threadView = { ref: ref };
+    threadView = { ref: ref, knownReplies: knownReplies || 0 };
     render();
   }
 
@@ -2031,7 +2043,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const content = el("div", {}, [loadingNote()]);
     page.appendChild(content);
     app.appendChild(page);
-    loadThread(view.ref).then((data) => {
+    loadThread(view.ref, view.knownReplies).then((data) => {
       content.innerHTML = "";
       if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
       const ancestors = (data.ancestors || []).map((p) => {
