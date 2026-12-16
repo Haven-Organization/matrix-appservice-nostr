@@ -364,42 +364,68 @@ PAGE = Page(build_page(r"""<!doctype html>
     return ctx.is_admin || ctx.ids.length < ctx.max_ids;
   }
 
+  // Who the post buttons act as: an identity of the bridge's, or the user's
+  // own account. Click for the others, and for adding one.
   function renderIdentityCard(bar) {
     if (!ctx) return;
+    const remote = actingRemote();
+    if (remote) {
+      const p = remoteProfile(remote);
+      bar.appendChild(identityCard(avatarEl(p.avatar, p.name), p.name, p.handle, openAccounts));
+      return;
+    }
     if (!ctx.has_profile) {
-      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", openProfileTab));
+      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "Sign in", "", openAccounts));
       return;
     }
     const active = activeId();
-    const others = ctx.ids.filter((i) => !i.active);
-    const hasDropdownContent = others.length > 0 || canCreateMore();
-    bar.appendChild(identityCard(
-      avatarEl(active && active.avatar_url, active && (active.display_name || active.handle)),
-      active ? (active.display_name || active.handle) : "…",
-      active ? active.handle : "",
-      hasDropdownContent ? () => openIdentitySwitchModal(others) : null,
-    ));
+    const name = active ? (active.display_name || active.handle) : "\u2026";
+    bar.appendChild(identityCard(avatarEl(active && active.avatar_url, name), name, active ? active.handle : "", openAccounts));
   }
 
-  function openIdentitySwitchModal(others) {
-    const body = modalBody("Switch identity");
-    const list = el("div", { class: "menu-list" });
-    others.forEach((i) => {
-      list.appendChild(el("button", {
-        class: "nav-item", type: "button",
-        onclick: () => {
-          closeModal();
-          api("/widget/api/switch", { method: "POST", body: { id: String(i.number) } })
-            .then(() => loadContext()).catch((e2) => toast(e2.message, false));
-        },
-      }, [icon("user-profile"), el("span", { class: "label", text: (i.display_name || i.name) + " (" + i.handle + ")" })]));
-    });
-    if (canCreateMore()) {
-      list.appendChild(el("button", { class: "nav-item", type: "button", onclick: () => { closeModal(); openCreateIdentity(); } },
-        [icon("plus"), el("span", { class: "label", text: "New identity" })]));
-    }
-    body.appendChild(list);
-    openModal(body);
+  // body: what the bridge is asked to switch to; null when it's on it already.
+  function switchIdentity(body) {
+    (body ? api("/widget/api/switch", { method: "POST", body: body }) : Promise.resolve())
+      .then(() => { setActing("bridge"); return body ? loadContext() : render(); })
+      .catch((e) => toast(e.message, false));
+  }
+
+  function openAccounts() {
+    const remote = actingRemote();
+    const accounts = !ctx.has_profile ? [] : ctx.ids.map((i) => ({
+      avatar: i.avatar_url, name: i.display_name || i.name, handle: i.handle, current: !remote && i === activeId(),
+      pick: () => switchIdentity(i.active ? null : { id: String(i.number) }),
+    }));
+    // Without a profile the bridge can still act, as an identity it makes.
+    if (!ctx.has_profile && bridgeUsable()) accounts.push({ avatar: "", name: "My bridge identity", handle: "", current: !remote, pick: () => { setActing("bridge"); render(); } });
+    const usable = ownKeys.posting().map((a) => a.pubkey);
+    ownKeys.all().forEach((a) => accounts.push(Object.assign(remoteProfile(a), {
+      current: !!remote && remote.pubkey === a.pubkey,
+      // An extension's key, where the page has no extension.
+      pick: usable.includes(a.pubkey) ? () => { setActing(a.pubkey); render(); } : null,
+      leave: { label: "Forget", run: () => { ownKeys.drop(a.pubkey); leftAccount(a.pubkey); } },
+    })));
+    const add = [];
+    if (ctx.has_profile ? canCreateMore() : ctx.profile.access === "eligible") add.push({ label: ctx.has_profile ? "New bridge identity" : "Create bridge profile", run: ctx.has_profile ? openCreateIdentity : openProfileTab });
+    if (bridge.offer) add.push({ label: "Sign in to the bridge", run: () => signInToBridge("Nostr") });
+    add.push({ label: "Use your own Nostr key", run: () => signInToPost() });
+    accountSwitcher({ text: "Who Reply, Repost, Quote and Like act as here. Your own Nostr key acts from this browser through its signer: the key stays in the signer, and the bridge never sees any of it.", accounts: accounts, add: add });
+  }
+  // One of the user's own accounts was signed out of here.
+  function leftAccount(id) {
+    remoteProfiles.drop(id);
+    remoteFound.clear();
+    render();
+    openAccounts();
+  }
+  const remoteProfiles = accountProfiles("nostr-bridge-account-profiles", async (pubkey) => {
+    await relaysKnown();
+    const a = await direct.account(pubkey, allowedOf(relayList.enabled()), directConfig());
+    return a.found ? { name: a.display_name, handle: a.handle, avatar: a.avatar_url || "" } : null;
+  }, () => { renderSidebar(); if (document.querySelector(".modal .account-row")) openAccounts(); });
+  // How one of the user's own keys shows: {name, handle, avatar}.
+  function remoteProfile(login) {
+    return Object.assign({ name: keyLabel(login), handle: direct.npubOf(login.pubkey).slice(0, 20) + "\u2026", avatar: "" }, remoteProfiles.of(login.pubkey));
   }
 
   function openCreateIdentity() {
@@ -585,6 +611,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     all[(ctx && ctx.user) || ""] = choice;
     remember(ACTING_KEY, all);
     // What the buttons show is for whoever acted before.
+    myActs.clear();
     if (homeState) homeState.posts.forEach((p) => { p.mine = undefined; });
   }
   // The user's own key the buttons act as; null for the bridge (or nobody).
@@ -1622,7 +1649,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   function ownFeedKey() { return actingRemote() || ownKeys.posting()[0] || null; }
   async function loadOwnFollowing(until) {
     const login = ownFeedKey();
-    if (!login) throw new Error("Use your own Nostr key first (Settings, Post as).");
+    if (!login) throw new Error("Use your own Nostr key first (at the bottom of the menu).");
     const mine = await keyRelays(login, true);
     const relays = direct.relays(mine.read.length ? mine.read : await askFor(relayList.enabled()), mine.write).slice(0, 10);
     if (!relays.length) throw new Error(NOT_ALLOWED);
@@ -2613,7 +2640,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { // nothing else in it for someone browsing
-      renderActingCard(app);
+      renderShareTargetCard(app);
       if (inMatrixOnly()) renderRepostRoomCard(app);
       renderSourcesCard(app);
       return;
@@ -2626,40 +2653,21 @@ PAGE = Page(build_page(r"""<!doctype html>
     else renderGeneralSettings(app);
   }
 
-  // Settings: who the post buttons act as (actingRemote), the user's own
-  // keys kept here, and where reposts and quotes go when acting as one.
-  function renderActingCard(app) {
-    const accounts = ownKeys.posting();
-    const card = el("div", { class: "section" }, [
-      el("h2", { text: "Post as" }),
-      el("div", { class: "sub", text: "Who Reply, Repost, Quote and Like act as here. Your own Nostr key acts from this browser through its signer: the key stays in the signer, and the bridge never sees any of it." }),
-    ]);
+  // Settings: where reposts and quotes go when the post buttons act as the
+  // user's own account (picked from the sidebar, openAccounts).
+  function renderShareTargetCard(app) {
     const current = actingRemote();
-    if (bridgeUsable() || accounts.length) {
-      const options = (bridgeUsable() ? [{ value: "bridge", label: "My bridge identity" }] : [])
-        .concat(accounts.map((a) => ({ value: a.pubkey, label: keyLabel(a) + (a.type === "nip07" ? " (browser extension)" : " (remote signer)") })));
-      card.appendChild(el("div", { class: "row" }, [
-        dropdown(options, current ? current.pubkey : "bridge", (v) => { setActing(v); render(); }, "Post as"),
-      ]));
-    }
-    ownKeys.all().forEach((a) => card.appendChild(el("div", { class: "list-item" }, [
-      el("div", { class: "meta" }, [
-        el("div", { class: "name", text: keyLabel(a) }),
-        el("div", { class: "handle", text: direct.npubOf(a.pubkey).slice(0, 20) + "\u2026 \u00b7 " + (a.type === "nip07" ? "browser extension" + (ownKey.hasExtension() ? "" : ", not here") : "remote signer") }),
-      ]),
-      small(plainButton("Forget", () => { ownKeys.drop(a.pubkey); remoteFound.clear(); render(); })),
-    ])));
-    card.appendChild(el("div", { class: "row" }, [plainButton(accounts.length ? "Add Another Key" : "Use My Nostr Key", () => signInToPost())]));
-    if (current && inMatrixOnly()) {
-      card.appendChild(el("div", { class: "sub", text: "Reposts and quotes go to:" }));
-      card.appendChild(el("div", { class: "row" }, [dropdown([
+    if (!current || !inMatrixOnly()) return;
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Reposts and quotes" }),
+      el("div", { class: "sub", text: "Where they go when you post as " + remoteProfile(current).handle + "." }),
+      el("div", { class: "row" }, [dropdown([
         { value: "", label: "Ask each time" },
         { value: "network", label: "Nostr only" },
         { value: "matrix", label: "Matrix only" },
         { value: "both", label: "Both" },
-      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]));
-    }
-    app.appendChild(card);
+      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]),
+    ]));
   }
 
   // Settings, without a bridge: the room the Repost button posts to, the
@@ -2683,10 +2691,10 @@ PAGE = Page(build_page(r"""<!doctype html>
       line.textContent = chosen ? "Reposting to " + chosen.name + "."
         : profile ? "Reposting to your profile room, " + profile.name + " (the default)."
         : "You have no profile room: pick a room for reposts.";
-      buttons.replaceChildren(
+      buttons.replaceChildren(...[
         plainButton(chosen ? "Change room" : "Choose a room", () => chooseRepostRoom(() => fill())),
         chosen ? plainButton("Reset to default", () => { setRepostRoom(""); toast("Reposts go to your profile room again.", true); fill(); }) : null,
-      );
+      ].filter(Boolean));
     }
     fill();
   }
@@ -2734,7 +2742,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderGeneralSettings(app) {
-    renderActingCard(app);
+    renderShareTargetCard(app);
     if (actingRemote() && inMatrixOnly()) renderRepostRoomCard(app);
     renderSourcesCard(app);
     renderPreferencesCard(app);
