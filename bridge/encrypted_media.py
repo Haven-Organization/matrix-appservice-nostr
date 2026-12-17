@@ -315,7 +315,7 @@ async def _decrypt(app: FastAPI, content: dict[str, Any], file: dict[str, Any]) 
         logger.warning("Could not decrypt %s", file["url"], exc_info=True)
         return None
     mime = (content.get("info") or {}).get("mimetype") or "application/octet-stream"
-    name = str(content.get("body") or "").strip() or "file"
+    name = str(content.get("filename") or content.get("body") or "").strip() or "file"
     try:
         return await upload_once(app, plaintext, mime, name, source=_source(file["url"]), as_user_id=bot_mxid(app.state.config))
     except HomeserverError:
