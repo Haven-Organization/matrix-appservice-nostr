@@ -58,7 +58,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 <script>
 (function () {
   "use strict";
-  const params = new URLSearchParams(location.search);
+  const params = pageParams();
   const widgetId = params.get("widgetId") || "";
   const theme = params.get("theme") || "";
   if (theme.indexOf("dark") !== -1) document.documentElement.setAttribute("data-theme", "dark");
@@ -82,7 +82,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   let reqCounter = 0;
   const pending = {};
 
-  window.addEventListener("message", (event) => {
+  onClient((event) => {
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.widgetId && widgetId && msg.widgetId !== widgetId) return;
@@ -95,11 +95,11 @@ PAGE = Page(build_page(r"""<!doctype html>
       return;
     }
     if (msg.api === "toWidget" && msg.action === "capabilities") {
-      window.parent.postMessage(Object.assign({}, msg, { response: { capabilities: widgetHost.capabilities(["io.element.requires_client", NAVIGATE_CAPABILITY]) } }), "*");
+      toClient(Object.assign({}, msg, { response: { capabilities: widgetHost.capabilities(["io.element.requires_client", NAVIGATE_CAPABILITY]) } }));
       return;
     }
     if (msg.api === "toWidget" && msg.action === "openid_credentials") {
-      window.parent.postMessage(Object.assign({}, msg, { response: {} }), "*");
+      toClient(Object.assign({}, msg, { response: {} }));
       if (openIdResolve) {
         const resolve = openIdResolve;
         openIdResolve = null;
@@ -108,7 +108,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       return;
     }
     if (msg.api === "toWidget" && msg.requestId) {
-      window.parent.postMessage(Object.assign({}, msg, { response: {} }), "*");
+      toClient(Object.assign({}, msg, { response: {} }));
     }
   });
 
@@ -123,7 +123,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         settled = true;
         resolve(response);
       };
-      window.parent.postMessage({ api: "fromWidget", widgetId, requestId, action, data: data || {} }, "*");
+      toClient({ api: "fromWidget", widgetId, requestId, action, data: data || {} });
       if (timeoutMs) {
         setTimeout(() => {
           if (settled) return;
