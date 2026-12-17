@@ -10,7 +10,7 @@
   class DirectFailure extends Error {}
 
   const direct = (function () {
-    const FEED_KINDS = [1, 6], PAGE = 30, MAX_RELAYS = 10, MAX_AUTHORS = 500, MAX_ANCESTORS = 10;
+    const FEED_KINDS = [1, 6], PAGE = 30, MAX_RELAYS = 10, MAX_AUTHORS = 500, MAX_ANCESTORS = 10, FEED_ROUNDS = 4;
     const TIMEOUT = 8000, COUNT_TIMEOUT = 4000, PATIENCE = 1000, IDLE = 60000, PROFILE_MS = 600000;
     const MAX_EVENTS = 2000; // per relay and question
     const HEX64 = /^[0-9a-f]{64}$/, HEX128 = /^[0-9a-f]{128}$/;
@@ -616,11 +616,42 @@
     // -- what the page asks for. config: {viewer, discovery, search}, whose
     // relays, like the relays given, are ones the user allowed --
 
-    // authors: only theirs (a follow list), else everyone's.
+    // Whether a text is data rather than a post: nearly all of it long
+    // random-looking words (base64, hex), as programs that use relays to
+    // pass encrypted messages post it. widget_browse.py has the same.
+    function jumbled(text) {
+      let odd = 0, total = 0;
+      String(text || "").split(/\s+/).forEach((word) => {
+        total += word.length;
+        if (word.length < 40 || !/^[A-Za-z0-9+/_=?-]+$/.test(word) || /^(npub|nsec|note|nevent|nprofile|naddr|nrelay|lnbc|lnurl|cashu|creq|bc1)/i.test(word)) return;
+        if (!/[0-9]/.test(word) || !/[a-z]/i.test(word)) return;
+        if ((/[a-z]/.test(word) && /[A-Z]/.test(word)) || (word.length >= 128 && /^[0-9a-f]+$/i.test(word))) odd += word.length;
+      });
+      return total > 0 && odd >= total * 0.8;
+    }
+    function readable(event) {
+      let text = event.content;
+      if (event.kind === 6) { try { text = JSON.parse(text).content; } catch (e) { return true; } }
+      return !jumbled(text);
+    }
+
+    // authors: only theirs (a follow list), else everyone's. Jumbled posts
+    // are left out, asking further back when they fill a page.
     async function feed(relays, until, config, authors) {
-      const filter = Object.assign({ kinds: FEED_KINDS, limit: PAGE }, until ? { until: until } : {}, authors ? { authors: authors } : {});
-      const events = (await verified(newestFirst(await query(relays.slice(0, MAX_RELAYS), [filter])).slice(0, PAGE * 2))).slice(0, PAGE);
-      return page(events, await cards(events, relays.slice(0, MAX_RELAYS), config, true), PAGE / 2);
+      relays = relays.slice(0, MAX_RELAYS);
+      let events = [], next = until || null;
+      for (let round = 0; round < FEED_ROUNDS && events.length < PAGE / 2; round++) {
+        const size = round ? 100 : PAGE;
+        const filter = Object.assign({ kinds: FEED_KINDS, limit: size }, next ? { until: next } : {}, authors ? { authors: authors } : {});
+        let asked;
+        try { asked = await query(relays, [filter]); } catch (e) { if (!round) throw e; break; }
+        const found = (await verified(newestFirst(asked).slice(0, size * 2))).slice(0, size);
+        next = found.length >= PAGE / 2 ? found[found.length - 1].created_at - 1 : null;
+        events = events.concat(found.filter(readable));
+        if (!next) break;
+      }
+      if (events.length > PAGE) { events = events.slice(0, PAGE); next = events[PAGE - 1].created_at - 1; }
+      return { posts: await cards(events, relays, config, true), next_until: next };
     }
     async function find(id, relays) {
       return (await verified(await softQuery(relays, [{ ids: [id] }]))).find((e) => e.id === id) || null;
@@ -743,7 +774,7 @@
       newestFirst(found.filter((e) => e.kind === 0)).forEach((e) => {
         if (!accounts.some((a) => a.pubkey === e.pubkey)) accounts.push(author(e.pubkey, parseProfile(e)));
       });
-      return { accounts: accounts, posts: await cards(newestFirst(found.filter((e) => e.kind === 1)), config.search, config, false) };
+      return { accounts: accounts, posts: await cards(newestFirst(found.filter((e) => e.kind === 1 && readable(e))), config.search, config, false) };
     }
 
     return {
@@ -753,6 +784,6 @@
       verified: verified, softQuery: softQuery, tagsOf: tagsOf,
       curve: { P: P, N: N, G: G, NOWHERE: NOWHERE, combine: combine, power: power, sha256: sha256, hex: hex, unhex: unhex, serialize: serialize, genuine: genuine, unbech32: unbech32 },
       // for the tests
-      parts: { contentHtml, mediaOf, replyParent, parseProfile, author, neventOf, decode, genuine, signatureOk, serialize, iso, cards, profileCache, matches, query },
+      parts: { contentHtml, mediaOf, replyParent, parseProfile, author, neventOf, decode, genuine, signatureOk, serialize, iso, cards, profileCache, matches, query, jumbled },
     };
   })();

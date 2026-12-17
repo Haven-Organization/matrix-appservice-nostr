@@ -532,3 +532,45 @@ def test_a_thread_shows_the_replies_the_bridge_kept(client, homeserver, relay_po
     client.app.state.__dict__.pop("widget_browse", None)
     assert [r["id"] for r in call("/widget/api/browse/thread?ref=" + root["id"]).json()["replies"]] == [gone["id"]]
     assert asked[-1]
+
+
+# -- posts that are only data ---------------------------------------------------------------------
+
+
+def test_what_counts_as_jumbled() -> None:
+    from bridge.widget_browse import jumbled
+
+    data = "XA3pFjkzOS6x7htBnJJRSOeNvCNyE6h84mXP+nlBIZ/e8" * 4 + "c="
+    assert jumbled(data) and jumbled(data + "?iv=" + data) and jumbled(data[:64] + "\n" + data[64:128]) and jumbled("0f" * 80)
+    for text in ("", "hello", "look at this: " + "a long enough sentence to go with it " * 5 + data[:60], "a" * 300, "AAAA" * 30,
+                 "nostr:" + nip19.npub_encode("ab" * 32), nip19.npub_encode("ab" * 32), "https://example.org/" + data, "ab" * 32, "lnbc" + data):
+        assert not jumbled(text), text
+
+
+def test_a_feed_leaves_out_jumbled_posts_and_asks_further_back(client, homeserver, monkeypatch) -> None:
+    from bridge import widget_browse
+
+    alice, data = Stranger(), "XA3pFjkzOS6x7htBnJJRSOeNvCNyE6h84mXP+nlBIZ/e8" * 4
+    now = int(time.time())
+    junk = [alice.event(1, data + str(i), created_at=now - i) for i in range(60)]
+    notes = [alice.event(1, f"note {i}", created_at=now - 100 - i) for i in range(50)]
+    network = [*junk, alice.event(6, json.dumps(junk[0]), [["e", junk[0]["id"]]], created_at=now - 99), *notes]
+    asked = []
+
+    async def query(app, relays, filters, auth, timeout=0):
+        if filters[0].get("kinds") != widget_browse.FEED_KINDS:
+            return []
+        asked.append(filters[0])
+        return [e for e in network if e["created_at"] <= filters[0].get("until", now)][:filters[0]["limit"]]
+
+    monkeypatch.setattr(widget_browse, "_query", query)
+    call = widget(client, homeserver)
+    shown, until = [], ""
+    for _ in range(4):
+        page = call("/widget/api/browse/feed?source=global" + until).json()
+        shown += [p["content_html"] for p in page["posts"]]
+        if not page["next_until"]:
+            break
+        until = f"&until={page['next_until']}"
+    assert shown == [f"<p>note {i}</p>" for i in range(50)]
+    assert asked[0]["limit"] == widget_browse.PAGE and "until" not in asked[0] and asked[1]["until"] < now

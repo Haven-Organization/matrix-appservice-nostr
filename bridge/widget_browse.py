@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 FEED_KINDS = [1, 6]
 PAGE = 30
+_ROUNDS = 4  # how often a feed page asks further back when jumbled posts fill it
 FEED_SECONDS = 60.0
 PROFILE_SECONDS = 600.0
 _TIMEOUT = 8.0
@@ -500,15 +501,45 @@ async def _following_relays(app: FastAPI, authors: list[str]) -> list[str]:
     return _relays(busiest, app.state.config.nostr.fallback_relays)[:_MAX_RELAYS]
 
 
+_WORD = re.compile(r"[A-Za-z0-9+/_=?-]{40,}")
+_REFERENCE = re.compile(r"(?:npub|nsec|note|nevent|nprofile|naddr|nrelay|lnbc|lnurl|cashu|creq|bc1)", re.IGNORECASE)
+
+
+def jumbled(text: str) -> bool:
+    """Whether a text is data rather than a post: nearly all of it long
+    random-looking words (base64, hex), as programs that use relays to pass
+    encrypted messages post it. widget_direct.js has the same."""
+    odd = total = 0
+    for word in text.split():
+        total += len(word)
+        if not _WORD.fullmatch(word) or _REFERENCE.match(word):
+            continue
+        if not re.search(r"[0-9]", word) or not re.search(r"[A-Za-z]", word):
+            continue
+        mixed = re.search(r"[a-z]", word) and re.search(r"[A-Z]", word)
+        if mixed or (len(word) >= 128 and re.fullmatch(r"[0-9a-fA-F]+", word)):
+            odd += len(word)
+    return total > 0 and odd >= total * 0.8
+
+
+def _readable(raw: dict[str, Any]) -> bool:
+    text = raw.get("content") or ""
+    if raw.get("kind") == 6:
+        try:
+            text = json.loads(text)["content"]
+        except (ValueError, KeyError, TypeError):
+            return True
+    return not (isinstance(text, str) and jumbled(text))
+
+
 async def feed(app: FastAPI, *, source: str, relay: str = "", until: int | None = None,
                active=None, relays: list[str] | None = None) -> dict[str, Any]:
     """One page of a feed: ``source`` "following" (``active``'s follows),
     "global" (``relays``, or the configured ones) or "relay" (``relay``).
-    ``until``: the cursor from the previous page."""
+    ``until``: the cursor from the previous page. Jumbled posts are left
+    out, asking further back when they fill a page."""
     auth = active.pubkey if active is not None else None
-    base: dict[str, Any] = {"kinds": FEED_KINDS, "limit": PAGE}
-    if until:
-        base["until"] = int(until)
+    base: dict[str, Any] = {"kinds": FEED_KINDS}
     if source == "following":
         if active is None:
             return {"posts": [], "next_until": None, "needs_id": True}
@@ -516,27 +547,36 @@ async def feed(app: FastAPI, *, source: str, relay: str = "", until: int | None 
         if not authors:
             return {"posts": [], "next_until": None, "no_follows": True}
         relays = await _following_relays(app, authors)
-        filters = [{**base, "authors": authors[:_MAX_AUTHORS]}]
+        base["authors"] = authors[:_MAX_AUTHORS]
     elif source == "relay":
         relays = [check_relay(relay)]
-        filters = [base]
     else:
         chosen = list(dict.fromkeys(check_relay(r) for r in (relays or ())[:_MAX_RELAYS]))
         relays = chosen or configured_relays(app)[:_MAX_RELAYS]
-        filters = [base]
     key = (source, tuple(relays), until or 0, auth if source == "following" else None)
     store = _cache(app)["feeds"]
     cached = _cached(store, key, FEED_SECONDS)
     if cached is not None:
         return cached
-    events = sorted(_verified(await _query(app, relays, filters, auth)), key=lambda e: -e["created_at"])[:PAGE]
-    if source == "following":
-        wanted = set(authors)
-        events = [e for e in events if e["pubkey"] in wanted]
-    posts = await cards(app, events, relays, auth)
-    oldest = min((e["created_at"] for e in events), default=None)
-    result = {"posts": posts, "next_until": (oldest - 1) if oldest and len(events) >= PAGE // 2 else None,
-              "relays": relays}
+    events: list[dict[str, Any]] = []
+    cursor = int(until) if until else None
+    for turn in range(_ROUNDS):
+        size = 100 if turn else PAGE
+        asked = {**base, "limit": size, **({"until": cursor} if cursor else {})}
+        found = sorted(_verified(await _query(app, relays, [asked], auth)), key=lambda e: -e["created_at"])[:size]
+        if source == "following":
+            wanted = set(authors)
+            found = [e for e in found if e["pubkey"] in wanted]
+        if turn and not found:
+            break  # perhaps only a relay that didn't answer: the next page asks again
+        cursor = found[-1]["created_at"] - 1 if len(found) >= PAGE // 2 else None
+        events += [e for e in found if _readable(e)]
+        if cursor is None or len(events) >= PAGE // 2:
+            break
+    if len(events) > PAGE:
+        events = events[:PAGE]
+        cursor = events[-1]["created_at"] - 1
+    result = {"posts": await cards(app, events, relays, auth), "next_until": cursor, "relays": relays}
     _keep(store, key, result)
     return result
 
@@ -737,5 +777,5 @@ async def search(app: FastAPI, query: str, active=None) -> dict[str, Any]:
         fields = profile_fields(raw)
         _keep(_cache(app)["profiles"], raw["pubkey"], fields)
         accounts.append(author(raw["pubkey"], fields))
-    notes = sorted((e for e in found if e.get("kind") == 1), key=lambda e: -e["created_at"])
+    notes = sorted((e for e in found if e.get("kind") == 1 and _readable(e)), key=lambda e: -e["created_at"])
     return {"accounts": accounts, "posts": await cards(app, notes, relays, auth, counts=False)}
