@@ -311,9 +311,14 @@
     }
 
     // Sends a signed event to relays: {accepted: [relay], refused: [[relay,
-    // reason]]}, once each has answered or the time is up.
+    // reason]]}, once each has answered or the time is up. Once one took it,
+    // the others are waited for only PATIENCE longer: they still get it, but
+    // are in neither list.
     async function publish(relays, event, timeout) {
-      const results = await Promise.all(relays.map((relay) => new Promise((resolve) => {
+      const results = [];
+      let enough = null, hurry = null;
+      const soon = new Promise((resolve) => { enough = resolve; });
+      const all = Promise.all(relays.map((relay) => new Promise((resolve) => {
         let c;
         try { c = connect(relay); } catch (e) { resolve([relay, false, "unreachable"]); return; }
         let timer = null;
@@ -325,7 +330,12 @@
         timer = setTimeout(() => answer(false, "no answer"), timeout || TIMEOUT);
         c.sent.set(event.id, answer);
         c.open.then(() => send(c, ["EVENT", event]), () => answer(false, "unreachable"));
+      }).then((result) => {
+        results.push(result);
+        if (result[1] && !hurry) hurry = setTimeout(enough, PATIENCE);
       })));
+      await Promise.race([all, soon]);
+      clearTimeout(hurry);
       return {
         accepted: results.filter((r) => r[1]).map((r) => r[0]),
         refused: results.filter((r) => !r[1]).map((r) => [r[0], r[2]]),
