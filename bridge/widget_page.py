@@ -956,7 +956,9 @@ PAGE = Page(build_page(r"""<!doctype html>
   // the file can't go, and the post isn't sent.
   async function remoteMedia(login, composed) {
     const file = composed.file;
-    if (!file) return [];
+    return file ? uploadOnce(file, "nostr", () => uploadMedia(login, file)) : [];
+  }
+  async function uploadMedia(login, file) {
     const mine = await keyRelays(login, false);
     const listed = await direct.newestOf(login.pubkey, 10063, direct.relays(mine.write, allowedOf(relayList.enabled())), directConfig());
     const servers = listed ? direct.tagsOf(listed, "server").map((t) => t[1]).filter((u) => /^https:\/\//.test(u)) : [];
@@ -1271,7 +1273,10 @@ PAGE = Page(build_page(r"""<!doctype html>
       const first = rooms.find((r) => r.room_id === profileRoom) || rooms.find((r) => r.social) || rooms[0];
       if (first) setTarget(first);
     });
+    // Already posted there by a send that then failed in Matrix.
+    let onNetwork = false;
     composer = composerModal({
+      failed: (problem) => onNetwork ? "Posted on Nostr, but not in Matrix (" + problem + "). Send again to post it there only." : problem,
       title: "Quote post", placeholder: "Add your comment…", rows: 3, preview: previewOf(post), allowEmpty: true, initial: initial,
       footer: el("div", { class: "post-to" }, [el("span", { text: "Post to:" }), postTo]),
       // Custom emoji are Matrix pictures, which Nostr can't show.
@@ -1281,9 +1286,10 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
         const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
         // On Nostr first: if that fails, nothing went to Matrix.
-        if (where.network) {
+        if (where.network && !onNetwork) {
           if (saysSomething(composed)) await remoteQuote(login, post, composed);
           else await remoteRepostOnce(login, post);
+          onNetwork = true;
         }
         if (!viaBridge) {
           const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", linkCardContent(composed, externalPost(post))));
