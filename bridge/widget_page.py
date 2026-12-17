@@ -580,15 +580,28 @@ PAGE = Page(build_page(r"""<!doctype html>
   function bridgeUsable() { return !!(ctx && sessionId && !outsider && !readOnly && !bridge.absent); }
   function actingViaBridge() { return bridgeUsable() && !actingRemote(); }
   // The user's own Nostr keys, each through its signer (widget_signer.js),
-  // kept in this browser by pubkey: {type ("nip46" or "nip07"), pubkey,
-  // name, and for a remote signer its address and the page's own key to
-  // ask it with}.
+  // kept in this browser by pubkey: {type ("nip46", "nip07" or "nsec"),
+  // pubkey, name, and for a remote signer its address and the page's own
+  // key to ask it with}. A pasted nsec has the key itself (secret), and is
+  // kept only until the app or tab is closed unless the user said to stay
+  // signed in (stay).
   const OWN_KEYS_KEY = "nostr-bridge-own-keys";
   const ownKeys = {
-    all() { return Object.values(recall(OWN_KEYS_KEY)).filter((l) => l && typeof l.pubkey === "string" && (l.type === "nip46" || l.type === "nip07")); },
+    all() {
+      return Object.values(Object.assign({}, recall(OWN_KEYS_KEY), this.passing()))
+        .filter((l) => l && typeof l.pubkey === "string" && (l.type === "nip46" || l.type === "nip07" || (l.type === "nsec" && typeof l.secret === "string")));
+    },
+    passing() { try { return JSON.parse(sessionStorage.getItem(OWN_KEYS_KEY)) || {}; } catch (e) { return {}; } },
+    pass(kept) { try { sessionStorage.setItem(OWN_KEYS_KEY, JSON.stringify(kept)); } catch (e) {} },
     // Those that can sign here: an extension's only where the page has it.
-    posting() { return this.all().filter((l) => l.type === "nip46" || ownKey.hasExtension()); },
+    posting() { return this.all().filter((l) => l.type !== "nip07" || ownKey.hasExtension()); },
     keep(login) {
+      // One way to sign for each key: the last one picked.
+      this.drop(login.pubkey);
+      if (login.type === "nsec" && !login.stay) {
+        this.pass(Object.assign(this.passing(), { [login.pubkey]: login }));
+        return;
+      }
       const kept = recall(OWN_KEYS_KEY);
       kept[login.pubkey] = login;
       remember(OWN_KEYS_KEY, kept);
@@ -597,6 +610,8 @@ PAGE = Page(build_page(r"""<!doctype html>
       const kept = recall(OWN_KEYS_KEY);
       delete kept[pubkey];
       remember(OWN_KEYS_KEY, kept);
+      const passing = this.passing();
+      if (passing[pubkey]) { delete passing[pubkey]; this.pass(passing); }
     },
   };
   function keyLabel(login) { return login.name || direct.npubOf(login.pubkey).slice(0, 14) + "\u2026"; }
@@ -635,7 +650,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   function needSignIn(what) {
     const choices = [{ label: "Cancel" }, { label: "Use my Nostr key", primary: !bridge.offer, run: () => signInToPost() }];
     if (bridge.offer) choices.push({ label: "Sign In to the Bridge", primary: true, run: () => signInToBridge("Nostr") });
-    choiceModal("Sign in to " + what, (readOnly ? READ_ONLY + " " : "") + "To " + what + ", sign in to a Nostr bridge with a Nostr ID, or use your own Nostr key through a signer (a remote signer like nsec.app or Amber, or a browser extension), which then acts for you from this browser.", choices);
+    choiceModal("Sign in to " + what, (readOnly ? READ_ONLY + " " : "") + "To " + what + ", sign in to a Nostr bridge with a Nostr ID, or use your own Nostr key through a signer (a remote signer like nsec.app or Amber, or a browser extension) or by pasting your nsec. It then acts for you from this browser.", choices);
   }
   // The user's own Nostr key, through a signer, made the key the buttons
   // act as. The key stays in the signer; the page keeps only how to reach
@@ -683,7 +698,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const bunker = el("input", { type: "text", placeholder: "bunker://\u2026", autocomplete: "off" });
     const relay = el("input", { type: "text", value: "wss://relay.damus.io", autocomplete: "off" });
     const shown = el("div");
-    form.appendChild(el("div", { class: "sub", text: "A signer holds your key and signs what this page asks it to. Your key never comes here, and the bridge never sees any of it." }));
+    form.appendChild(el("div", { class: "sub", text: "A signer holds your key and signs what this page asks it to, so your key never comes here. The bridge never sees any of it." }));
     form.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Remote signer (NIP-46)" })]));
     form.appendChild(el("div", { class: "sub", text: "Paste the bunker:// address your signer (nsec.app, Amber, \u2026) gives you." }));
     form.appendChild(el("div", { class: "row" }, [field("Signer address", bunker), primaryButton("Connect", () => run(() => ownKey.connectBunker(bunker.value, { onAuthUrl: onAuthUrl })))]));
@@ -706,7 +721,25 @@ PAGE = Page(build_page(r"""<!doctype html>
       form.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Browser extension (NIP-07)" })]));
       form.appendChild(el("div", { class: "row" }, [plainButton("Use My Extension", () => run(() => ownKey.connectExtension()))]));
     }
-    form.appendChild(el("div", { class: "sub small", text: "Amber on Android connects with either address. Signing through Amber straight from Haven isn't available yet. This page never asks for your nsec." }));
+    form.appendChild(el("div", { class: "sub small", text: "Amber on Android connects with either address. Signing through Amber straight from Haven isn't available yet." }));
+    const nsec = el("input", { type: "password", placeholder: "nsec1\u2026", autocomplete: "off", spellcheck: "false" });
+    let stay = false;
+    form.appendChild(el("details", {}, [
+      el("summary", { text: "Paste your nsec instead (least secure)" }),
+      el("div", { class: "warn", text: "Only if no signer works for you. Your key is then in this app, which signs with it here and doesn't send it anywhere. Anyone who gets it can post as you for good: a Nostr key can't be changed." }),
+      el("div", { class: "row" }, [field("Your nsec", nsec), plainButton("Use This Key", () => {
+        let login;
+        try { login = ownKey.connectNsec(nsec.value); } catch (e) { status.replaceChildren(el("div", { class: "warn", text: e.message })); status.scrollIntoView({ block: "nearest" }); return; }
+        nsec.value = "";
+        if (waiting) { const w = waiting; waiting = null; w.cancel(); }
+        login.stay = stay;
+        busy(true);
+        status.replaceChildren(el("div", { class: "sub", role: "status", text: "Signing in\u2026" }));
+        finish(login).catch((e) => { busy(false); status.replaceChildren(el("div", { class: "warn", text: e.message || String(e) })); });
+      })]),
+      checkRow("Stay signed in on this device (the key is stored here)", false, (on) => { stay = on; }),
+      el("div", { class: "sub small", text: "Otherwise it's forgotten when you close the app or this tab." }),
+    ]));
     body.append(form, status, stop);
     openModal(body, () => { closed = true; if (waiting) { const w = waiting; waiting = null; w.cancel(); } });
     setTimeout(() => bunker.focus(), 0);

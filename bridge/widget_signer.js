@@ -1,14 +1,15 @@
   // Acting as the user's own Nostr key.
   //
   // The post buttons may act as the user's own Nostr account instead of a
-  // bridge identity. Its secret key never comes to this page, and the
-  // bridge never sees any of it: a signer holds the key and signs what the
-  // page asks it to. Either a remote signer (NIP-46, reached through
-  // relays, from a bunker:// address or a nostrconnect:// one the signer
-  // scans), or the browser's own extension (NIP-07, window.nostr), which
-  // only a browser has, not an app. Amber on Android (NIP-55) would need a Haven
-  // widget action of its own, and there is none yet. Pasting an nsec is
-  // never offered.
+  // bridge identity. The bridge never sees any of it: a signer holds the
+  // secret key and signs what the page asks it to. Either a remote signer
+  // (NIP-46, reached through relays, from a bunker:// address or a
+  // nostrconnect:// one the signer scans), or the browser's own extension
+  // (NIP-07, window.nostr), which only a browser has, not an app. Amber on
+  // Android (NIP-55) would need a Haven widget action of its own, and there
+  // is none yet. Last, for those no signer works for, the user's nsec
+  // itself, pasted: only then does the page have the key, and it signs with
+  // it here.
   //
   // NIP-46 needs a key of the page's own to talk to the signer with: a
   // throwaway one, made here and kept in this browser, which can do nothing
@@ -301,9 +302,22 @@
       if (!HEX64.test(pubkey)) throw new SignerError("The extension gave an invalid public key.");
       return { type: "nip07", pubkey: pubkey };
     }
+    // The user's own nsec. What's wrong with it is said without repeating it.
+    function connectNsec(text) {
+      const typed = String(text || "").trim().replace(/^nostr:/i, "");
+      if (/^ncryptsec1/i.test(typed)) throw new SignerError("That's an encrypted key (ncryptsec). Paste the nsec itself.");
+      if (/^npub1/i.test(typed)) throw new SignerError("That's your public key (npub). To post, the app needs the nsec.");
+      let secret = "", pubkey = "";
+      try {
+        const [hrp, data] = direct.curve.unbech32(typed);
+        if (hrp === "nsec" && data.length === 32) { secret = hex(data); pubkey = publicKey(secret); }
+      } catch (e) { pubkey = ""; }
+      if (!pubkey) throw new SignerError("That isn't a valid nsec. It starts with nsec1; check that all of it was copied.");
+      return { type: "nsec", pubkey: pubkey, secret: secret };
+    }
     // unsigned: {kind, content, tags, created_at}; the event signed by the
     // user's key, checked to be just that. login: from connectBunker,
-    // connectFromSigner or connectExtension.
+    // connectFromSigner, connectExtension or connectNsec.
     async function sign(login, unsigned, opts) {
       const asked = { kind: unsigned.kind, content: unsigned.content, tags: unsigned.tags, created_at: unsigned.created_at || now() };
       let signed;
@@ -311,6 +325,8 @@
         const ext = extension();
         if (!ext) throw new SignerError("Your Nostr extension isn't available here.");
         signed = await ext.signEvent(Object.assign({ pubkey: login.pubkey }, asked));
+      } else if (login.type === "nsec") {
+        signed = await signWith(login.secret, asked);
       } else {
         const result = await request(login, "sign_event", [JSON.stringify(Object.assign({ pubkey: login.pubkey }, asked))], opts);
         try { signed = JSON.parse(result); } catch (e) { throw new SignerError("Your signer sent back something that isn't an event."); }
@@ -324,7 +340,7 @@
     }
 
     return {
-      sign: sign, connectBunker: connectBunker, connectFromSigner: connectFromSigner, connectExtension: connectExtension,
+      sign: sign, connectBunker: connectBunker, connectFromSigner: connectFromSigner, connectExtension: connectExtension, connectNsec: connectNsec,
       hasExtension: () => !!extension(), parseBunker: parseBunker, SignerError: SignerError, b64: b64,
       // for the tests
       parts: { publicKey, schnorrSign, signWith, conversationKey, messageKeys, encrypt, decrypt, decrypt04, chacha20, paddedLength, nostrConnectUri, readMessage, request },

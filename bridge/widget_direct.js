@@ -743,7 +743,7 @@
       // for acting as the user's own key (widget_signer.js)
       readRelays: readRelays, followingFeed: followingFeed, newestOf: newestOf, event: find, publish: publish, listen: listen, decode: decode, npubOf: npubOf, neventOf: neventOf,
       verified: verified, softQuery: softQuery, tagsOf: tagsOf,
-      curve: { P: P, N: N, G: G, NOWHERE: NOWHERE, combine: combine, power: power, sha256: sha256, hex: hex, unhex: unhex, serialize: serialize, genuine: genuine },
+      curve: { P: P, N: N, G: G, NOWHERE: NOWHERE, combine: combine, power: power, sha256: sha256, hex: hex, unhex: unhex, serialize: serialize, genuine: genuine, unbech32: unbech32 },
       // for the tests
       parts: { contentHtml, mediaOf, replyParent, parseProfile, author, neventOf, decode, genuine, signatureOk, serialize, iso, cards, profileCache, matches, query },
     };
