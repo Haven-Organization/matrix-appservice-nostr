@@ -412,3 +412,21 @@ def test_notification_pills_carry_the_formatted_displayname() -> None:
     profile["org.matrix.msc4589.formatted_displayname"] = {
         "format": "org.matrix.custom.html", "formatted_body": f"DJ {emoji}"}
     assert asyncio.run(actor_parts(app, "ab")) == ("DJ :choom: (dj@example.org)", f"{start}DJ {written}</a>")
+
+
+def test_preview_media_keeps_the_posts_filename() -> None:
+    from bridge.notify_format import _media_name
+
+    # With no caption, clients put the name in the body alone.
+    assert _media_name({"body": "cat.webm"}, "video/webm") == "cat.webm"
+    assert _media_name({"body": "Look at this", "filename": "cat.webm"}, "video/webm") == "cat.webm"
+    assert _media_name({"body": "cat", "filename": ""}, "video/mp4") == "cat.mp4"
+    assert _media_name({}, "image/png") == "image.png"
+
+
+def test_with_extension() -> None:
+    from bridge.render import with_extension
+
+    assert with_extension("buXGXKDxRyzIXxeg", "image/png") == "buXGXKDxRyzIXxeg.png"
+    assert with_extension("cat.webm", "video/webm") == "cat.webm"
+    assert with_extension("thing", "not-a-type") == "thing"

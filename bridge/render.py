@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import html
 import logging
+import mimetypes
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -540,6 +541,15 @@ async def _nostr_reference(app: FastAPI, bech: str, viewer: str,
 _AP_MEDIA_PATH = re.compile(r"/media/([A-Za-z0-9.:-]+)/([A-Za-z0-9_-]+)")
 
 
+_EXTENSION = re.compile(r"\.[A-Za-z0-9_-]{1,10}$")
+
+
+def with_extension(name: str, mime: str) -> str:
+    """``name`` with an extension for its type if it has none: clients go
+    by the extension to show a file as media."""
+    return name if _EXTENSION.search(name) else name + (mimetypes.guess_extension(mime) or "")
+
+
 def _media_message(attachment: Attachment, mxc: str, mime: str | None, size: int | None) -> dict[str, Any]:
     info: dict[str, Any] = {"mimetype": mime or attachment.mime or "application/octet-stream"}
     if size:
@@ -549,7 +559,7 @@ def _media_message(attachment: Attachment, mxc: str, mime: str | None, size: int
         if width.isdigit() and height.isdigit():
             info["w"], info["h"] = int(width), int(height)
     name = attachment.url.rsplit("/", 1)[-1].split("?", 1)[0] or "file"
-    return {"url": mxc, "info": info, "filename": name}
+    return {"url": mxc, "info": info, "filename": with_extension(name, info["mimetype"])}
 
 
 async def _already_in_matrix(app: FastAPI, attachment: Attachment) -> dict[str, Any] | None:
@@ -665,6 +675,7 @@ async def _copy_attachment(
     mxc = known.mxc if known else blob.mxc if blob else None
     if mxc is None:
         name = attachment.url.rsplit("/", 1)[-1].split("?", 1)[0] or "file"
+        name = with_extension(name, mime)
         try:
             mxc = await app.state.homeserver.upload_media(fetched.content, mime, name, as_user_id=as_user_id)
         except HomeserverError:

@@ -23,7 +23,7 @@ from fastapi import FastAPI
 from bridge import domains
 from bridge.homeserver_client import HomeserverError
 from bridge.notifications import notify
-from bridge.render import profile_name_html
+from bridge.render import profile_name_html, with_extension
 from bridge.repository import NostrId
 from bridge.users import bot_mxid
 
@@ -72,6 +72,19 @@ def _scaled(width: Any, height: Any, limit: int) -> tuple[int, int]:
     return max(1, round(width * limit / height)), limit
 
 
+def _media_name(content: dict[str, Any], mimetype: str) -> str:
+    """What a post's image or video is called. Without a ``filename``, its
+    ``body`` is the name."""
+    for field in ("filename", "body"):
+        value = content.get(field)
+        if isinstance(value, str) and value.strip():
+            name = value.strip()
+            break
+    else:
+        name = mimetype.split("/")[0]
+    return with_extension(name, mimetype)
+
+
 async def post_preview(app: FastAPI, room_id: str, event_id: str) -> tuple[str, dict[str, Any] | None]:
     """(text, media) of a post's Matrix event for a notification: its text,
     cut short, and its image or video (scaled to preview size), if any."""
@@ -98,11 +111,12 @@ async def post_preview(app: FastAPI, room_id: str, event_id: str) -> tuple[str, 
         info = content.get("info") if isinstance(content.get("info"), dict) else {}
         limit = PREVIEW_IMAGE_SIZE if msgtype == "m.image" else PREVIEW_VIDEO_MAX_DIMENSION
         width, height = _scaled(info.get("w"), info.get("h"), limit)
+        mimetype = str(info.get("mimetype") or ("image/jpeg" if msgtype == "m.image" else "video/mp4"))
         media = {
             "msgtype": msgtype,
             "url": url,
-            "filename": filename or ("image" if msgtype == "m.image" else "video"),
-            "info": {"mimetype": info.get("mimetype") or ("image/jpeg" if msgtype == "m.image" else "video/mp4"), "w": width, "h": height},
+            "filename": _media_name(content, mimetype),
+            "info": {"mimetype": mimetype, "w": width, "h": height},
         }
     return body, media
 

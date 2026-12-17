@@ -41,6 +41,7 @@ from bridge.media import EncryptedMedia, MediaProblem, blob_url
 from bridge.messages import invite_to_room, notice
 from bridge.nostr import nip04, nip59
 from bridge.notes import MEDIA_MSGTYPES, message_body
+from bridge.render import with_extension
 from bridge.publishing import publish_in_background
 from bridge.repository import Blob, EventRow, NostrId, RemoteAccount
 from bridge.users import bot_mxid, is_bridge_user
@@ -280,12 +281,13 @@ async def _rumor_content(app: FastAPI, rumor: dict[str, Any], *, as_user_id: str
         logger.info("Could not fetch a DM attachment: %s", exc)
         return {"msgtype": "m.notice", "body": "(an attachment that couldn't be fetched)"}
     mime = tags.get("file-type") or "application/octet-stream"
+    name = with_extension("attachment", mime)
     try:
-        mxc = await app.state.homeserver.upload_media(data, mime, "attachment", as_user_id=as_user_id)
+        mxc = await app.state.homeserver.upload_media(data, mime, name, as_user_id=as_user_id)
     except HomeserverError:
         return None
     msgtype = {"image": "m.image", "video": "m.video", "audio": "m.audio"}.get(mime.split("/")[0], "m.file")
-    return {"msgtype": msgtype, "body": "attachment", "url": mxc, "info": {"mimetype": mime, "size": len(data)}}
+    return {"msgtype": msgtype, "body": name, "url": mxc, "info": {"mimetype": mime, "size": len(data)}}
 
 
 async def _unwrap_via_signer(app: FastAPI, local: NostrId, raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
