@@ -681,7 +681,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       try { window.open(url, "nostr-bridge-signer", "width=500,height=700"); } catch (e) { /* the link is there */ }
     };
     const bunker = el("input", { type: "text", placeholder: "bunker://\u2026", autocomplete: "off" });
-    const relay = el("input", { type: "text", value: "wss://relay.nsec.app", autocomplete: "off" });
+    const relay = el("input", { type: "text", value: "wss://relay.damus.io", autocomplete: "off" });
     const shown = el("div");
     form.appendChild(el("div", { class: "sub", text: "A signer holds your key and signs what this page asks it to. Your key never comes here, and the bridge never sees any of it." }));
     form.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Remote signer (NIP-46)" })]));

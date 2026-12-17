@@ -5,8 +5,8 @@
   // bridge never sees any of it: a signer holds the key and signs what the
   // page asks it to. Either a remote signer (NIP-46, reached through
   // relays, from a bunker:// address or a nostrconnect:// one the signer
-  // scans), or the browser's own extension (NIP-07, window.nostr), which a
-  // widget's frame rarely has. Amber on Android (NIP-55) would need a Haven
+  // scans), or the browser's own extension (NIP-07, window.nostr), which
+  // only a browser has, not an app. Amber on Android (NIP-55) would need a Haven
   // widget action of its own, and there is none yet. Pasting an nsec is
   // never offered.
   //
@@ -281,6 +281,17 @@
 
     // Signing as the user.
 
+    // In a frame an app sandboxes, the page's origin is "null". Extensions
+    // (nos2x) answer a message to the origin it came from, and nothing can be
+    // posted to "null": the answer is lost. So what the page posts to itself
+    // arrives as coming from "*", which can be answered.
+    if (typeof window !== "undefined" && window.origin === "null") {
+      const post = window.postMessage.bind(window);
+      window.postMessage = function (data, to, ...rest) {
+        if (to !== "*" || rest.length) { post(data, to, ...rest); return; }
+        setTimeout(() => window.dispatchEvent(new MessageEvent("message", { data: data, origin: "*", source: window })), 0);
+      };
+    }
     // The browser's extension, where the page has one (NIP-07).
     function extension() { return typeof window !== "undefined" && window.nostr && typeof window.nostr.signEvent === "function" ? window.nostr : null; }
     async function connectExtension() {
