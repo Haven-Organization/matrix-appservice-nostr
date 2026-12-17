@@ -702,17 +702,20 @@ PAGE = Page(build_page(r"""<!doctype html>
     form.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Remote signer (NIP-46)" })]));
     form.appendChild(el("div", { class: "sub", text: "Paste the bunker:// address your signer (nsec.app, Amber, \u2026) gives you." }));
     form.appendChild(el("div", { class: "row" }, [field("Signer address", bunker), primaryButton("Connect", () => run(() => ownKey.connectBunker(bunker.value, { onAuthUrl: onAuthUrl })))]));
-    form.appendChild(el("div", { class: "sub", text: "Or give your signer an address to connect to, through this relay:" }));
-    form.appendChild(el("div", { class: "row" }, [field("Relay", relay), plainButton("Show Address", () => {
+    form.appendChild(el("div", { class: "sub", text: "Or scan a QR code with your signer (Amber, \u2026), which then connects through this relay:" }));
+    form.appendChild(el("div", { class: "row" }, [field("Relay", relay), plainButton("Show QR Code", () => {
       const url = direct.normal(normalizeRelay(relay.value));
       if (!url) { status.replaceChildren(el("div", { class: "warn", text: "That isn't a relay address (wss://\u2026)." })); return; }
       if (waiting) waiting.cancel();
       waiting = ownKey.connectFromSigner([url], (uri) => {
         shown.replaceChildren(
+          el("div", { class: "row" }, [qrCode.picture(uri, "QR code of the address below, for your signer to scan")]),
+          el("div", { class: "sub", text: "Can't scan it? Give your signer this address instead:" }),
           el("div", { class: "secret", text: uri }),
           el("div", { class: "row" }, [copyButton(uri, "Copy address"), el("a", { href: uri, target: "_blank", rel: "noopener", text: "Open in your signer app" })]),
           el("div", { class: "muted", text: "Waiting for your signer to connect\u2026" }),
         );
+        shown.firstChild.scrollIntoView({ block: "nearest" });
       }, { onAuthUrl: onAuthUrl });
       waiting.promise.then(finish, (e) => { if (waiting) shown.replaceChildren(el("div", { class: "warn", text: e.message || String(e) })); });
     })]));
@@ -3334,6 +3337,6 @@ PAGE = Page(build_page(r"""<!doctype html>
 </body>
 </html>
 """).replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8"))
-    .replace("/*SIGNER_JS*/", (Path(__file__).parent / "widget_signer.js").read_text(encoding="utf-8"))
+    .replace("/*SIGNER_JS*/", "\n".join((Path(__file__).parent / name).read_text(encoding="utf-8") for name in ("widget_signer.js", "widget_qr.js")))
     .replace("/*DEFAULT_SOURCES*/null", json.dumps(DEFAULT_SOURCES)),
             nav=[("public", "Home"), ("group", "Communities"), ("user-profile-solid", "Profile"), ("settings", "Settings")])
