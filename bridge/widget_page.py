@@ -583,7 +583,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // kept in this browser by pubkey: {type ("nip46", "nip07" or "nsec"),
   // pubkey, name, and for a remote signer its address and the page's own
   // key to ask it with}. A pasted nsec has the key itself (secret), and is
-  // kept only until the app or tab is closed unless the user said to stay
+  // kept only until the client is closed unless the user said to stay
   // signed in (stay).
   const OWN_KEYS_KEY = "nostr-bridge-own-keys";
   const ownKeys = {
@@ -738,7 +738,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         finish(login).catch((e) => { busy(false); status.replaceChildren(el("div", { class: "warn", text: e.message || String(e) })); });
       })]),
       checkRow("Stay signed in on this device (the key is stored here)", false, (on) => { stay = on; }),
-      el("div", { class: "sub small", text: "Otherwise it's forgotten when you close the app or this tab." }),
+      el("div", { class: "sub small", text: "Otherwise it's forgotten when you close your Matrix client. Closing only this page doesn't forget it." }),
     ]));
     body.append(form, status, stop);
     openModal(body, () => { closed = true; if (waiting) { const w = waiting; waiting = null; w.cancel(); } });
