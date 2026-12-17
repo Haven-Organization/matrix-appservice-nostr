@@ -447,7 +447,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       api("/widget/api/create", { method: "POST", body: { name: input.value.trim() } })
         .then(() => loadContext())
         .then(() => {
-          if (ctx.ids.length > before) { toast("Identity created.", true); createIdentityView = false; render(); }
+          if (ctx.ids.length > before) { toast("Identity created.", true); createIdentityView = false; steps.closing(); render(); }
           else error.show("It wasn't created: the bot says why in the room.");
         })
         .catch((e) => error.show(e.message))
@@ -480,6 +480,12 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function render() {
+    steps.leaving();
+    drawPage();
+    steps.arrived();
+  }
+
+  function drawPage() {
     renderSidebar();
     const app = document.getElementById("app");
     app.innerHTML = "";
@@ -628,6 +634,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     // What the buttons show is for whoever acted before.
     myActs.clear();
     if (homeState) homeState.posts.forEach((p) => { p.mine = undefined; });
+    steps.forgetFeeds();
   }
   // The user's own key the buttons act as; null for the bridge (or nobody).
   function actingRemote() {
@@ -1848,13 +1855,17 @@ PAGE = Page(build_page(r"""<!doctype html>
   // Without a remembered choice, what Home opens on depends on ctx.
   function homeReady() { return !!(homeState || loadBrowseChoice() || typeof known().has_profile === "boolean"); }
 
+  function newHomeState(source) {
+    return { source: source, until: null, posts: [], loading: false, done: false, failed: null, notice: "", scrollY: 0 };
+  }
+
   function renderHomeTimeline(app) {
     if (!homeState) {
       const initial = loadBrowseChoice() || (outsider ? "global" : "") || (known().has_profile ? "following" : "global");
-      homeState = { source: initial, until: null, posts: [], loading: false, done: false, notice: "", scrollY: 0 };
+      homeState = newHomeState(initial);
     }
     // Following as one's own key, once there's none.
-    if (homeState.source === "own" && !ownFeedKey()) homeState = { source: "global", until: null, posts: [], loading: false, done: false, notice: "", scrollY: 0 };
+    if (homeState.source === "own" && !ownFeedKey()) homeState = newHomeState("global");
     const state = homeState;
 
     const search = searchField("Search people or posts, or paste an npub, name@domain or post link", () => runSearch());
@@ -1862,7 +1873,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const searchResults = el("div");
     function switchTo(value) {
       // A new state, so a page of the old feed still loading goes nowhere.
-      homeState = { source: value, until: null, posts: [], loading: false, done: false, failed: null, notice: "", scrollY: 0 };
+      homeState = newHomeState(value);
       saveBrowseChoice(value);
       render();
     }
@@ -2011,7 +2022,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     else restoreScroll();
 
     if (window.__homeScrollHandler) window.removeEventListener("scroll", window.__homeScrollHandler);
-    window.__homeScrollHandler = () => { state.scrollY = window.scrollY; };
+    window.__homeScrollHandler = () => { if (!mobileMenuOpen) state.scrollY = window.scrollY; }; // the phone menu hides the page
     window.addEventListener("scroll", window.__homeScrollHandler);
 
     if (window.__timelineObserver) window.__timelineObserver.disconnect();
@@ -2514,7 +2525,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function leaveCommunity(type, id, btn) {
     return api("/widget/api/communities/leave", { method: "POST", body: { type: type, id: id } })
-      .then((data) => { toast(data.message || "Left.", true); communityView = null; communitiesCache = null; render(); })
+      .then((data) => { toast(data.message || "Left.", true); communityView = null; communitiesCache = null; steps.closing(); render(); })
       .catch((e) => { toast(e.message, false); if (btn) btn.disabled = false; });
   }
 
@@ -3246,6 +3257,32 @@ PAGE = Page(build_page(r"""<!doctype html>
     else render();
   }
 
+  // -- the client's Back (shared: ui.js steps) ------------------------------------
+
+  function stepNow() {
+    return {
+      tab: currentTab,
+      sub: currentTab === "settings" ? settingsSubTab : currentTab === "admin" ? adminSubTab : undefined,
+      feed: currentTab === "home" && homeState ? homeState.source : null,
+      view: createIdentityView ? { name: "new-identity", data: createIdentityView } : profileView ? { name: "account", data: profileView } : threadView ? { name: "thread", data: threadView } : communityView ? { name: "community", data: communityView } : null,
+    };
+  }
+  function showStep(step) {
+    const open = (name) => (step.view && step.view.name === name ? step.view.data : null);
+    currentTab = step.tab;
+    if (step.tab === "settings") settingsSubTab = step.sub || "general";
+    if (step.tab === "admin") adminSubTab = step.sub || "access";
+    createIdentityView = open("new-identity");
+    profileView = open("account");
+    threadView = open("thread");
+    communityView = open("community");
+    mobileMenuOpen = false;
+    if (step.tab === "home" && step.live) homeState = step.live;
+    else if (step.tab === "home" && step.feed && !(homeState && homeState.source === step.feed)) homeState = newHomeState(step.feed);
+    if (step.tab === "home" && step.feed) saveBrowseChoice(step.feed);
+    render();
+  }
+
   // Bumped on every start() and on Cancel, so a late answer to an
   // abandoned attempt never replaces a newer one.
   let startGeneration = 0;
@@ -3282,6 +3319,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const myGeneration = ++startGeneration;
     sessionId = null;
     homeState = null;
+    steps.forgetFeeds();
     connecting = null;
     connectError = "";
     bridge.restart = start; // the Sign In button starts again
@@ -3336,6 +3374,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   initSidebar("nostr-bridge-sidebar-width", collapsedBefore);
   initFloatingButtons(() => { mobileMenuOpen = true; render(); });
 
+  steps.begin({ now: stepNow, live: () => (currentTab === "home" ? homeState : null), show: showStep });
   start();
 })();
 </script>
