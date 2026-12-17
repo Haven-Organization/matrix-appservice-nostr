@@ -717,7 +717,9 @@ PAGE = Page(build_page(r"""<!doctype html>
         );
         shown.firstChild.scrollIntoView({ block: "nearest" });
       }, { onAuthUrl: onAuthUrl, onConnected: () => {
-        shown.replaceChildren(el("div", { class: "sub", role: "status", text: "Your signer connected. Asking it who you are\u2026" }));
+        const hint = el("div", { class: "sub" });
+        shown.replaceChildren(el("div", { class: "sub", role: "status", text: "Your signer connected. Asking it who you are\u2026" }), hint);
+        setTimeout(() => { hint.textContent = "No answer yet. Look for a notification from your signer on your phone. Nothing there? In your phone's settings, allow the signer's notifications and let it run in the background: Amber needs both to answer. This page keeps asking."; }, 6000);
       } });
       waiting.promise.then(finish, (e) => { if (waiting) shown.replaceChildren(el("div", { class: "warn", text: e.message || String(e) })); });
     })]));

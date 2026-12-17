@@ -332,11 +332,13 @@
       };
     }
     // Keeps asking relays for events as they come (onEvent(event), each
-    // checked), until stop(). ready: once asked on every relay that opened,
-    // so an answer to something sent after can't be missed.
+    // checked), until stop(), again after a connection drops. ready: once
+    // asked on every relay that opened, so an answer to something sent after
+    // can't be missed. listening(): whether any relay is being asked now.
     function listen(relays, filters, onEvent) {
-      const stops = [], seen = new Set();
-      const opened = relays.map((relay) => {
+      const seen = new Set(), asking = new Map();
+      let stopped = false;
+      const begin = (relay, pause) => {
         let c;
         try { c = connect(relay); } catch (e) { return Promise.resolve(); }
         const id = "w" + (++asked);
@@ -347,17 +349,23 @@
           c.questions.delete(id);
           if (c.socket.readyState === 1) send(c, ["CLOSE", id]);
           if (!c.questions.size) { clearTimeout(c.idle); c.idle = setTimeout(() => { if (!c.questions.size) c.socket.close(); }, IDLE); }
+          asking.delete(relay);
+          if (!stopped) setTimeout(() => { if (!stopped) begin(relay, Math.min(pause * 2, 15000)); }, pause);
         };
-        stops.push(end);
+        asking.set(relay, { end: end, sent: false });
         clearTimeout(c.idle);
         c.questions.set(id, { end: end, lasting: true, got: (e) => {
           if (!filters.some((f) => matches(e, f)) || seen.has(e.id)) return;
           seen.add(e.id);
-          genuine(e).then((ok) => { if (ok && !over) onEvent(e); });
+          genuine(e).then((ok) => { if (ok && !stopped) onEvent(e); });
         } });
-        return c.open.then(() => { if (!over) send(c, ["REQ", id].concat(filters)); }, () => end());
-      });
-      return { ready: Promise.all(opened), stop: () => stops.forEach((end) => end()) };
+        return c.open.then(() => { if (!over) { send(c, ["REQ", id].concat(filters)); asking.get(relay).sent = true; } }, () => end());
+      };
+      return {
+        ready: Promise.all(relays.map((relay) => begin(relay, 1000))),
+        listening: () => [...asking.values()].some((a) => a.sent),
+        stop: () => { stopped = true; [...asking.values()].forEach((a) => a.end()); },
+      };
     }
 
     // -- profiles --
