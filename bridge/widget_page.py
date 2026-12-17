@@ -1591,8 +1591,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       actions: buttonsFor(post, onChange).concat([ownMenu(post, onChange), post.already_imported && !outsider && !bridge.absent
         ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
-          ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange))
-          : postActionLink("Open on the web", post.url)]),
+          ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange)) : null]),
     });
   }
 
