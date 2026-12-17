@@ -23,6 +23,8 @@
     const { P, N, G, NOWHERE, combine, power, sha256, hex, unhex, serialize, genuine } = direct.curve;
     const HEX64 = /^[0-9a-f]{64}$/;
     const REQUEST_KIND = 24133;
+    // How far behind this clock the signer's may be, in seconds.
+    const CLOCKS_APART = 600;
     // What the page asks a remote signer to let it do: the events the post
     // buttons make, and an upload's authorization.
     const PERMS = "get_public_key,sign_event:1,sign_event:5,sign_event:6,sign_event:7,sign_event:16,sign_event:1111,sign_event:24242";
@@ -204,22 +206,30 @@
     // approve first answers "auth_url" with a page to open (onAuthUrl), and
     // the real answer later, which is waited for.
     // session: {signer, relays, client (the page's secret key)}.
+    // opts.again: keep asking, under the same id, until it answers. Relays
+    // don't store these messages, and a signer that has only just connected
+    // may miss one: Amber listens for those sent after it connected by the
+    // phone's clock, which can be ahead of this one.
     function request(session, method, params, opts) {
       opts = opts || {};
       return new Promise((resolve, reject) => {
         const client = session.client, clientPubkey = publicKey(client), id = hex(randomBytes(8));
-        let timer = null, over = false;
+        let timer = null, next = null, over = false, sentOnce = false;
         const done = (error, result) => {
           if (over) return;
           over = true;
           clearTimeout(timer);
+          clearTimeout(next);
           sub.stop();
           if (error) reject(error); else resolve(result);
         };
-        const wait = (ms) => { clearTimeout(timer); timer = setTimeout(() => done(new SignerError("Your signer didn't answer. Is it online?")), ms); };
-        const sub = direct.listen(session.relays, [{ kinds: [REQUEST_KIND], authors: [session.signer], "#p": [clientPubkey], since: now() - 10 }], async (event) => {
+        const wait = (ms) => { clearTimeout(timer); timer = setTimeout(() => done(new SignerError(
+          opts.again && !sentOnce ? "Couldn't reach your signer's relays." : opts.silent || "Your signer didn't answer. Is it online?")), ms); };
+        const sub = direct.listen(session.relays, [{ kinds: [REQUEST_KIND], authors: [session.signer], "#p": [clientPubkey], since: now() - CLOCKS_APART }], async (event) => {
           const m = await readMessage(event, client);
           if (!m || m.id !== id) return;
+          clearTimeout(next); // it has the question
+          opts = Object.assign({}, opts, { again: false });
           if (m.result === "auth_url" && typeof m.error === "string") {
             if (opts.onAuthUrl) opts.onAuthUrl(m.error);
             wait(300000); // the user is approving it there
@@ -232,18 +242,32 @@
         wait(opts.timeout || 60000);
         (async () => {
           const key = await conversationKey(client, session.signer);
-          const event = await signWith(client, {
-            kind: REQUEST_KIND, created_at: now(), tags: [["p", session.signer]],
-            content: await encrypt(JSON.stringify({ id: id, method: method, params: params }), key),
-          });
+          const ask = async () => {
+            const event = await signWith(client, {
+              kind: REQUEST_KIND, created_at: now(), tags: [["p", session.signer]],
+              content: await encrypt(JSON.stringify({ id: id, method: method, params: params }), key),
+            });
+            const sent = await direct.publish(session.relays, event);
+            if (sent.accepted.length) sentOnce = true;
+            else if (!opts.again) done(new SignerError("Couldn't reach your signer's relays."));
+          };
           await sub.ready;
-          const sent = await direct.publish(session.relays, event);
-          if (!sent.accepted.length) done(new SignerError("Couldn't reach your signer's relays."));
+          let pause = 2000;
+          const askAgain = () => {
+            if (over || !opts.again) return;
+            next = setTimeout(() => { if (!over && opts.again) ask().catch(() => {}).then(askAgain); }, pause);
+            pause = Math.min(pause * 1.25, 10000);
+          };
+          await ask();
+          askAgain();
         })().catch((e) => done(e instanceof SignerError ? e : new SignerError(e.message || String(e))));
       });
     }
     async function askPublicKey(session, opts) {
-      const pubkey = (await request(session, "get_public_key", [], opts)).toLowerCase();
+      const pubkey = (await request(session, "get_public_key", [], Object.assign({
+        again: true, timeout: 90000,
+        silent: "Your signer connected, but then didn't answer. Open it, check that it's online and that your phone lets it show notifications, then try again.",
+      }, opts))).toLowerCase();
       if (!HEX64.test(pubkey)) throw new SignerError("Your signer gave an invalid public key.");
       return pubkey;
     }
@@ -263,13 +287,14 @@
       let cancel = () => {};
       const promise = new Promise((resolve, reject) => {
         let over = false;
-        const sub = direct.listen(relays, [{ kinds: [REQUEST_KIND], "#p": [clientPubkey], since: now() - 10 }], async (event) => {
+        const sub = direct.listen(relays, [{ kinds: [REQUEST_KIND], "#p": [clientPubkey], since: now() - CLOCKS_APART }], async (event) => {
           const m = await readMessage(event, client);
           // The secret says it's the signer the address was given to.
           if (over || !m || m.result !== secret) return;
           over = true;
           clearTimeout(timer);
           sub.stop();
+          if (opts && opts.onConnected) opts.onConnected();
           const session = { signer: event.pubkey, relays: relays, client: client };
           try { resolve(Object.assign({ type: "nip46", pubkey: await askPublicKey(session, opts) }, session)); } catch (e) { reject(e); }
         });

@@ -696,7 +696,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       try { window.open(url, "nostr-bridge-signer", "width=500,height=700"); } catch (e) { /* the link is there */ }
     };
     const bunker = el("input", { type: "text", placeholder: "bunker://\u2026", autocomplete: "off" });
-    const relay = el("input", { type: "text", value: "wss://relay.damus.io", autocomplete: "off" });
+    const relay = el("input", { type: "text", value: "wss://relay.primal.net", autocomplete: "off" });
     const shown = el("div");
     form.appendChild(el("div", { class: "sub", text: "A signer holds your key and signs what this page asks it to, so your key never comes here. The bridge never sees any of it." }));
     form.appendChild(el("div", { class: "sub" }, [el("strong", { text: "Remote signer (NIP-46)" })]));
@@ -716,7 +716,9 @@ PAGE = Page(build_page(r"""<!doctype html>
           el("div", { class: "muted", text: "Waiting for your signer to connect\u2026" }),
         );
         shown.firstChild.scrollIntoView({ block: "nearest" });
-      }, { onAuthUrl: onAuthUrl });
+      }, { onAuthUrl: onAuthUrl, onConnected: () => {
+        shown.replaceChildren(el("div", { class: "sub", role: "status", text: "Your signer connected. Asking it who you are\u2026" }));
+      } });
       waiting.promise.then(finish, (e) => { if (waiting) shown.replaceChildren(el("div", { class: "warn", text: e.message || String(e) })); });
     })]));
     form.appendChild(shown);
