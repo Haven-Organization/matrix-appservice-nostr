@@ -545,6 +545,10 @@ def test_what_counts_as_jumbled() -> None:
     for text in ("", "hello", "look at this: " + "a long enough sentence to go with it " * 5 + data[:60], "a" * 300, "AAAA" * 30,
                  "nostr:" + nip19.npub_encode("ab" * 32), nip19.npub_encode("ab" * 32), "https://example.org/" + data, "ab" * 32, "lnbc" + data):
         assert not jumbled(text), text
+    # JSON of encrypted data, as some programs post it.
+    assert jumbled('{"iv":"yjmg79VeuhsvKT60","ct":"' + data + '"}') and jumbled('[{"ct": "' + data + '"}]')
+    for text in ("{}", "[]", '{"name": "Bob", "says": "hello there"}', '["just", "words"]', "{not json " + data):
+        assert jumbled(text) == text.startswith("{not"), text
 
 
 def test_a_feed_leaves_out_jumbled_posts_and_asks_further_back(client, homeserver, monkeypatch) -> None:

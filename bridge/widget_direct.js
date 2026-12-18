@@ -647,8 +647,26 @@
 
     // Whether a text is data rather than a post: nearly all of it long
     // random-looking words (base64, hex), as programs that use relays to
-    // pass encrypted messages post it. widget_browse.py has the same.
+    // pass encrypted messages post it, or JSON of such ({"iv": ..., "ct":
+    // ...}). widget_browse.py has the same.
+    function jsonStrings(text) {
+      text = String(text || "").trim();
+      if (!/^[[{]/.test(text)) return null;
+      let value;
+      try { value = JSON.parse(text); } catch (e) { return null; }
+      if (!value || typeof value !== "object") return null;
+      const found = [];
+      const walk = (v) => {
+        if (typeof v === "string") found.push(v);
+        else if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === "object") Object.values(v).forEach(walk);
+      };
+      walk(value);
+      return found;
+    }
     function jumbled(text) {
+      const data = jsonStrings(text);
+      if (data) return data.length > 0 && jumbled(data.join(" "));
       let odd = 0, total = 0;
       String(text || "").split(/\s+/).forEach((word) => {
         total += word.length;

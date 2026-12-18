@@ -526,10 +526,42 @@ _WORD = re.compile(r"[A-Za-z0-9+/_=?-]{40,}")
 _REFERENCE = re.compile(r"(?:npub|nsec|note|nevent|nprofile|naddr|nrelay|lnbc|lnurl|cashu|creq|bc1)", re.IGNORECASE)
 
 
+def _json_strings(text: str) -> list[str] | None:
+    """The strings in a text that is all a JSON object or list (keys left
+    out), or None if it isn't one."""
+    text = text.strip()
+    if not text.startswith(("{", "[")):
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, (dict, list)):
+        return None
+    found: list[str] = []
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            found.append(v)
+        elif isinstance(v, dict):
+            for item in v.values():
+                walk(item)
+        elif isinstance(v, list):
+            for item in v:
+                walk(item)
+
+    walk(value)
+    return found
+
+
 def jumbled(text: str) -> bool:
     """Whether a text is data rather than a post: nearly all of it long
     random-looking words (base64, hex), as programs that use relays to pass
-    encrypted messages post it. widget_direct.js has the same."""
+    encrypted messages post it, or JSON of such (``{"iv": ..., "ct": ...}``).
+    widget_direct.js has the same."""
+    data = _json_strings(text)
+    if data is not None:
+        return bool(data) and jumbled(" ".join(data))
     odd = total = 0
     for word in text.split():
         total += len(word)
