@@ -568,6 +568,9 @@
     async function counts(ids, relays) {
       const tallies = {};
       ids.forEach((id) => { tallies[id] = { replies: 0, reposts: 0, reactions: 0 }; });
+      // Emoji reactions by kind, and custom ones' images (NIP-30), as the
+      // bridge's reaction_pills; one per author and emoji.
+      const kinds = {}, images = {}, acted = new Set();
       const found = await softQuery(relays, [{ kinds: [1, 6, 7], "#e": ids, limit: 1000 }], COUNT_TIMEOUT);
       const seen = new Set();
       found.forEach((e) => {
@@ -575,7 +578,23 @@
         seen.add(e.id);
         const es = tagsOf(e, "e").map((t) => t[1]);
         const target = e.kind === 1 ? replyParent(e) : e.kind === 7 ? es[es.length - 1] : es[0];
-        if (Object.prototype.hasOwnProperty.call(tallies, target)) tallies[target][e.kind === 1 ? "replies" : e.kind === 6 ? "reposts" : "reactions"]++;
+        if (!Object.prototype.hasOwnProperty.call(tallies, target)) return;
+        tallies[target][e.kind === 1 ? "replies" : e.kind === 6 ? "reposts" : "reactions"]++;
+        const key = e.kind === 7 ? String(e.content || "").trim().slice(0, 64) : "";
+        if (!key || key === "+" || key === "-" || acted.has(target + " " + e.pubkey + " " + key)) return;
+        acted.add(target + " " + e.pubkey + " " + key);
+        const custom = /^:[^:\s]+:$/.test(key);
+        if (custom) {
+          const tag = tagsOf(e, "emoji").find((t) => t[1] === key.slice(1, -1) && typeof t[2] === "string" && t[2].startsWith("https://"));
+          if (!tag) return;
+          (images[target] = images[target] || {})[key] = images[target][key] || tag[2];
+        }
+        (kinds[target] = kinds[target] || {})[key] = (kinds[target][key] || 0) + 1;
+      });
+      Object.keys(kinds).forEach((id) => {
+        tallies[id].shown = Object.entries(kinds[id]).map(([key, count]) => /^:[^:\s]+:$/.test(key)
+          ? { name: key.slice(1, -1), url: images[id][key], count: count } : { name: key, url: null, count: count })
+          .sort((a, b) => b.count - a.count).slice(0, 20);
       });
       return tallies;
     }
@@ -610,7 +629,7 @@
           id: post.id, uri: post.id, nevent: nevent, kind: post.kind, url: config.viewer + nevent, instance: "the web",
           created_at: iso(post.created_at), author: author(post.pubkey, names[post.pubkey] || {}),
           content_html: contentHtml(post, names, new Set(media.map((m) => m.url)), config.viewer), media: media,
-          counts: tallies[post.id] || { replies: 0, reposts: 0, reactions: 0 }, in_reply_to: parent,
+          counts: (({ shown, ...n }) => n)(tallies[post.id] || { replies: 0, reposts: 0, reactions: 0 }), reactions: (tallies[post.id] || {}).shown || [], in_reply_to: parent,
           reply_hint_display_name: hinted.name || null, reply_hint_display_name_html: nameHtml(hinted.name || "", hinted.emoji),
           boosted_by: by ? author(by.pubkey, names[by.pubkey] || {}) : null,
           already_imported: false, matrix_room_id: null, matrix_event_id: null,

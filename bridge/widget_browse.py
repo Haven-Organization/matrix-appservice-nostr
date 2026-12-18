@@ -353,7 +353,7 @@ async def cards(app: FastAPI, events: list[dict[str, Any]], relays: list[str], a
     pubkeys = []
     for post, booster in unique:
         pubkeys += [post["pubkey"], *_mentioned(post)] + ([booster["pubkey"]] if booster else [])
-    async def count() -> dict[str, dict[str, int]]:
+    async def count() -> dict[str, dict[str, Any]]:
         return await _counts(app, [p["id"] for p, _ in unique], relays, auth) if counts and unique else {}
 
     names, tallies = await asyncio.gather(profiles(app, pubkeys, relays, auth), count())
@@ -380,7 +380,8 @@ async def cards(app: FastAPI, events: list[dict[str, Any]], relays: list[str], a
             "author": author(post["pubkey"], names.get(post["pubkey"]) or {}),
             "content_html": content_html(app, post, names, skip),
             "media": media,
-            "counts": tallies.get(post["id"], {"replies": 0, "reposts": 0, "reactions": 0}),
+            "counts": {k: v for k, v in tallies.get(post["id"], {"replies": 0, "reposts": 0, "reactions": 0}).items() if k != "shown"},
+            "reactions": (tallies.get(post["id"]) or {}).get("shown", []),
             "in_reply_to": parent,
             "reply_hint_display_name": hint.get("name"),
             "reply_hint_display_name_html": _name_html(hint.get("name") or "", hint.get("emoji") or {}),
@@ -476,12 +477,32 @@ async def post_tally(app: FastAPI, ids: list[str], relays: list[str], auth: str 
     return tally(found, ids)
 
 
-async def _counts(app: FastAPI, ids: list[str], relays: list[str], auth: str | None) -> dict[str, dict[str, int]]:
+async def _counts(app: FastAPI, ids: list[str], relays: list[str], auth: str | None) -> dict[str, dict[str, Any]]:
     tallies = await post_tally(app, ids, relays, auth)
     return {
-        i: {"replies": t["replies"], "reposts": t["reposts"], "reactions": t["likes"] + sum(t["reactions"].values())}
+        i: {"replies": t["replies"], "reposts": t["reposts"], "reactions": t["likes"] + sum(t["reactions"].values()),
+            "shown": reaction_pills(t)}
         for i, t in tallies.items()
     }
+
+
+def reaction_pills(tally: dict[str, Any]) -> list[dict[str, Any]]:
+    """A post's emoji reactions (likes and dislikes aside), most first, as
+    the widget shows them under it: ``{name, url, count}``, a custom one
+    (NIP-30) by its shortcode and image."""
+    pills = []
+    for key, count in tally.get("reactions", {}).items():
+        if key in ("-", "+"):
+            continue
+        url = tally.get("emoji", {}).get(key)
+        if key.startswith(":") and key.endswith(":") and len(key) > 2:
+            if not url:
+                continue  # a shortcode with no image: nothing to show
+            pills.append({"name": key[1:-1], "url": url, "count": count})
+        else:
+            pills.append({"name": key, "url": None, "count": count})
+    pills.sort(key=lambda p: -p["count"])
+    return pills[:20]
 
 
 # -- feeds --------------------------------------------------------------------------------------

@@ -12,7 +12,7 @@ import pytest
 from bridge import post_counts
 from bridge.repository import EventRow
 from bridge.sqlite_repository import SqliteBridgeRepository
-from bridge.widget_browse import tally
+from bridge.widget_browse import reaction_pills, tally
 
 POST = "a" * 64
 REMOTE = "b" * 64
@@ -55,6 +55,21 @@ def test_tally_counts_each_event_and_each_author_once():
     assert entry["reposts"] == 2
     assert entry["replies"] == 2
 
+
+
+def test_reaction_pills_are_the_emoji_reactions_most_first():
+    events = [
+        _event("1", 7, "u1", "+"),
+        _event("2", 7, "u2", "🔥"),
+        _event("3", 7, "u3", "🔥"),
+        _event("4", 7, "u4", "-"),
+        _event("5", 7, "u5", ":blob:", tags=[["e", POST], ["emoji", "blob", "https://img.example.org/blob.png"]]),
+        _event("6", 7, "u6", ":nopic:"),  # a shortcode with no image: not shown
+    ]
+    assert reaction_pills(tally(events, [POST])[POST]) == [
+        {"name": "🔥", "url": None, "count": 2},
+        {"name": "blob", "url": "https://img.example.org/blob.png", "count": 1},
+    ]
 
 def test_fetch_counts_shapes_the_tally(monkeypatch):
     async def fake_tally(app, ids, relays, auth=None, *, verify=False, exclude=frozenset()):

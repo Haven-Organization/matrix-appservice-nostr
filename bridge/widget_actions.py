@@ -348,11 +348,21 @@ async def _sign_and_keep(app: Any, author: NostrId, *, kind: int, content: str, 
     return row
 
 
+_REMOTE_EMOJI_URL_MAX = 1000
+_SHORTCODE_RE = re.compile(r"^:[A-Za-z0-9_-]{1,100}:$")
+
+
 async def _emoji(app: Any, author: NostrId, key: str, shortcode: Any) -> dict[str, str] | None:
     """A custom emoji (an mxc:// key and its shortcode) as NIP-30 has it,
     its image made public, as a Matrix reaction's is."""
     from bridge.media import EMOJI_IMAGE_MAX_BYTES, publish_matrix_image
 
+    if key.startswith("https://"):
+        # Another app's custom emoji, by its own image (a reaction under the
+        # post): sent as that emoji, never fetched.
+        if len(key) > _REMOTE_EMOJI_URL_MAX or not isinstance(shortcode, str) or not _SHORTCODE_RE.match(shortcode):
+            raise HTTPException(400, "That emoji can't be sent.")
+        return {"shortcode": shortcode.strip(":"), "url": key}
     if not key.startswith("mxc://"):
         return None
     if not isinstance(shortcode, str) or not shortcode.strip(":"):
@@ -373,7 +383,8 @@ async def post_react(request: Request) -> JSONResponse:
     user = _session_user(request)
     uri = _uri(body)
     key = body.get("key")
-    if not isinstance(key, str) or not key or len(key) > 300 or key == REPOST_KEY:
+    if (not isinstance(key, str) or not key or key == REPOST_KEY
+            or len(key) > (_REMOTE_EMOJI_URL_MAX if key.startswith("https://") else 300)):
         raise HTTPException(400, "key must be an emoji.")
     undo = bool(body.get("undo"))
     like = _is_like(key)
