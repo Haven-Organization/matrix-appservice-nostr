@@ -1596,10 +1596,12 @@ PAGE = Page(build_page(r"""<!doctype html>
       media: (post.media || []).map((m) => ({ type: m.type, url: m.url, full: m.full_url, description: m.description, poster: m.thumb })),
       // A real link: the matrix.to click listener (MSC2931 navigate) only
       // handles those.
-      actions: buttonsFor(post, onChange).concat([ownMenu(post, onChange), post.already_imported && !outsider && !bridge.absent
+      actions: buttonsFor(post, onChange).concat([ownMenu(post, onChange)]),
+      // Import, or Open in Matrix once it's there: by the time.
+      topActions: [post.already_imported && !outsider && !bridge.absent
         ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
-          ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange)) : null]),
+          ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange)) : null],
     }, old);
   }
 
