@@ -1011,3 +1011,23 @@ def test_a_membership_another_app_unlisted_is_listed_again(client, homeserver, r
     to_the_relays()
     assert run(client, concord_owner.in_community_list, client.app, member, community.id)
     assert run(client, concord_owner.relist_memberships, client.app) == 0
+
+
+def test_an_encrypted_file_goes_out_without_asking(client, homeserver, relay_pool) -> None:
+    """A file forwarded from an end-to-end encrypted room: in a room bridged
+    as a whole nobody is asked, the copy is made and it goes out."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from tests.test_encrypted_media import _encrypted, _png, _prompts
+    from tests.test_federation import post
+
+    q, community, alice, state, room, earlier_id = joined(client, homeserver, relay_pool)
+    picture = _png()
+    post(client, homeserver, room, _encrypted(homeserver, picture))
+    assert _prompts(homeserver, room) == []
+    wrap = [e for e, _ in relay_pool.published if e.pubkey == community.channel().pk][-1]
+    rumor = concord.open_wrap(wrap.to_dict(), community.channel())
+    imeta = concord._imeta(next(t for t in rumor["tags"] if t[0] == "imeta"))
+    blob = homeserver.media[run(client, client.app.state.repository.get_blob, imeta["x"]).mxc][0]
+    assert AESGCM(bytes.fromhex(imeta["decryption-key"])).decrypt(bytes.fromhex(imeta["decryption-nonce"]), blob, None) == picture
+    assert not [m for m in homeserver.messages(room) if m["sender"] == "@nostrbot:example.org"]

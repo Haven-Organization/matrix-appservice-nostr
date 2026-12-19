@@ -162,11 +162,19 @@ async def _related(app: FastAPI, room_id: str, event_id: str, *, ours: bool = Fa
     return found
 
 
-def hold(app: FastAPI, room_id: str, event: dict[str, Any]) -> None:
+def hold(app: FastAPI, room_id: str, event: dict[str, Any], *, ask: bool = True) -> None:
     """A post that would be published but for its encrypted file: ask about
     it (in turn), or leave it to the bridge that already did. Its handling
-    is over; it's published again once there is a copy."""
-    run_in_background(app, _hold(app, room_id, event), name=f"encrypted media {event.get('event_id', '')[:12]}")
+    is over; it's published again once there is a copy. ``ask=False``: a
+    room bridged as a whole (a NIP-29 group, a Concord channel), where only
+    this bridge publishes and everyone in it is already talking to Nostr:
+    the copy is made straight away without a word, unless it fails."""
+    name = f"encrypted media {event.get('event_id', '')[:12]}"
+    if not ask:
+        run_in_background(app, _confirmed(app, room_id, event.get("sender", ""), {"event_id": event.get("event_id", "")},
+                                          quiet=True), name=name)
+        return
+    run_in_background(app, _hold(app, room_id, event), name=name)
 
 
 async def _hold(app: FastAPI, room_id: str, event: dict[str, Any]) -> None:

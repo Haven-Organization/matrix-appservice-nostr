@@ -807,7 +807,7 @@ async def _outgoing(app: FastAPI, group: Group, event: dict[str, Any], content: 
         except EncryptedMedia:
             from bridge.encrypted_media import hold
 
-            hold(app, event.get("room_id", ""), event)
+            hold(app, event.get("room_id", ""), event, ask=False)
             return None
         except MediaProblem as exc:
             await notice(app, event.get("room_id", ""), f"That wasn't sent: {exc}.")

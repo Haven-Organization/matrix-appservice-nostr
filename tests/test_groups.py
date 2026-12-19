@@ -145,3 +145,23 @@ def test_a_closed_group_needs_an_invite(client, homeserver, relay_pool) -> None:
     send(client, message(f"[join groups.example'{group.id}"))
     assert run(client, groups.load, client.app, RELAY, group.id) is None
     assert "is closed" in homeserver.sent_to("!dm:example.org")[-1]["body"]
+
+
+def test_an_encrypted_file_goes_out_without_asking(client, homeserver, relay_pool) -> None:
+    """A file forwarded from an end-to-end encrypted room: in a group's room
+    nobody is asked, the copy is made and it goes out."""
+    from tests.test_encrypted_media import _encrypted, _png, _prompts
+
+    q, group, state, earlier = joined(client, relay_pool)
+    room = state.room
+    picture = _png()
+    post(client, homeserver, room, _encrypted(homeserver, picture))
+    assert _prompts(homeserver, room) == []
+    sent = relay_pool.of_kind(groups.CHAT)[-1]
+    assert sent.pubkey == q.pubkey and ("h", "pizza") in sent.tags
+    imeta = next(t for t in sent.tags if t[0] == "imeta")
+    digest = next(part[2:] for part in imeta if part.startswith("x "))
+    import hashlib
+
+    assert digest == hashlib.sha256(picture).hexdigest()
+    assert not [m for m in homeserver.messages(room) if m["sender"] == "@nostrbot:example.org"]

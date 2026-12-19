@@ -2088,7 +2088,7 @@ async def _outgoing(app: FastAPI, event: dict[str, Any], content: dict[str, Any]
         except EncryptedMedia:
             from bridge.encrypted_media import hold
 
-            hold(app, event.get("room_id", ""), event)
+            hold(app, event.get("room_id", ""), event, ask=False)
             return None
         except MediaProblem:
             return None
