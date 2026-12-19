@@ -60,6 +60,11 @@ async def receive(app: FastAPI, raw: dict[str, Any], local: NostrId) -> Any:
     kind = raw["kind"]
     if kind == 5:
         return await inbound._deletion(app, raw)
+    if await _deleted_by_author(app, raw):
+        # Deleted through the bridge (its Matrix event was redacted, or it
+        # was taken down by hand): a relay that kept it, or sends it again,
+        # mustn't bring it back as a post made elsewhere.
+        return inbound.IngestResult(True, "duplicate: deleted by its author")
     if kind in inbound.POST_KINDS:
         return await _post(app, raw, local)
     if kind == 7:
@@ -122,6 +127,14 @@ async def as_them(app: FastAPI, local: NostrId) -> dict[str, Any]:
 
 
 # -- posts and replies ------------------------------------------------------------------
+
+
+async def _deleted_by_author(app: FastAPI, raw: dict[str, Any]) -> bool:
+    """Whether the index holds a deletion of ``raw`` signed by its author."""
+    rows = await app.state.repository.query_events(
+        {"authors": [raw["pubkey"]], "kinds": [5], "#e": [raw["id"]]}, limit=1, now=int(time.time()),
+    )
+    return bool(rows)
 
 
 async def _post(app: FastAPI, raw: dict[str, Any], local: NostrId):

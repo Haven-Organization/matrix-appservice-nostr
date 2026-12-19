@@ -276,6 +276,22 @@ def test_redaction_deletes(client, homeserver, relay_pool) -> None:
     assert len(relay_pool.of_kind(5)) == 1
 
 
+def test_a_deleted_note_sent_back_by_a_relay_stays_deleted(client, homeserver, relay_pool) -> None:
+    from bridge.inbound import ingest
+    from tests.test_federation import run
+
+    q = create_id(client)
+    message = post(client, homeserver, q.profile_room_id, {"msgtype": "m.text", "body": "oops"})
+    [note] = notes(relay_pool)
+    redact(client, homeserver, q.profile_room_id, message)
+    shown = len(homeserver.messages(q.profile_room_id))
+    # A relay that ignored the deletion sends the note again: it isn't
+    # taken for a post made in another app.
+    result = run(client, ingest, client.app, note.to_dict(), origin="subscription")
+    assert result.ok
+    assert len(homeserver.messages(q.profile_room_id)) == shown
+
+
 def test_redacted_post_is_gone_on_rebuild(client, homeserver, relay_pool) -> None:
     q = create_id(client)
     message = post(client, homeserver, q.profile_room_id, {"msgtype": "m.text", "body": "here"})
