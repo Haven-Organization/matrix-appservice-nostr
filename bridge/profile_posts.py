@@ -56,7 +56,7 @@ from bridge.post_counts import refresh_counts
 from bridge.publishing import NotifyTarget, publish_in_background
 from bridge.repository import EventRow, NostrId
 from bridge.homeserver_client import HomeserverError
-from bridge.msc4501 import PER_MESSAGE_PROFILE_FIELD
+from bridge.msc4501 import PER_MESSAGE_PROFILE_FIELD, is_chat_message
 from bridge.users import bot_mxid, is_bot, is_bridge_user, is_other_bot
 
 logger = logging.getLogger(__name__)
@@ -274,8 +274,8 @@ async def _publish_message(app: FastAPI, event: dict[str, Any], sender: str, *, 
         return profile_id is not None
     if elsewhere and (profile_id is None or profile_id.matrix_user_id != sender):
         return True  # only ever the owner's own Profile Room
-    if _is_edit(content) or message_for_a_bot(content, config):
-        return profile_id is not None
+    if _is_edit(content) or message_for_a_bot(content, config) or is_chat_message(content):
+        return profile_id is not None  # an edit, a command, an aside or chat: not a post
     if content.get("msgtype") not in POSTABLE_MSGTYPES:
         return profile_id is not None
 

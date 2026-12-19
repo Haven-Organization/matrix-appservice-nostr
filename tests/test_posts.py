@@ -134,7 +134,17 @@ def test_what_is_not_published(client, homeserver, relay_pool) -> None:
     post(client, homeserver, room, {"msgtype": "m.text", "body": "   "})
     post(client, homeserver, room, {"msgtype": "m.text", "body": "a visitor chatting"}, sender="@admin:example.org")
     post(client, homeserver, room, {"msgtype": "m.text", "body": "a remote visitor"}, sender="@x:other.org")
+    # Chat: Haven's chat mark, and an aside (the prefix and a space).
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "just chatting", "software.haven.social.chat": True})
+    post(client, homeserver, room, {"msgtype": "m.image", "body": "image.png", "url": "mxc://example.org/chat",
+                                    "info": {"mimetype": "image/png"}, "software.haven.social.chat": True})
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "[ an aside"})
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "a reply in chat", "software.haven.social.chat": True,
+                                    "m.relates_to": {"m.in_reply_to": {"event_id": original["event_id"]}}})
     assert [n.content for n in notes(relay_pool)] == ["first"]
+    # Only a real True counts.
+    post(client, homeserver, room, {"msgtype": "m.text", "body": "second", "software.haven.social.chat": "yes"})
+    assert [n.content for n in notes(relay_pool)] == ["first", "second"]
 
 
 def test_mentions_become_nostr_references(client, homeserver, relay_pool) -> None:
