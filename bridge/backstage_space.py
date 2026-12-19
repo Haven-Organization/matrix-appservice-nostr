@@ -35,6 +35,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import httpx
 from fastapi import FastAPI
 
 from bridge.homeserver_client import HomeserverClient, HomeserverError
@@ -101,6 +102,14 @@ async def close_backstage_space(app: FastAPI, space_room_id: str, join_rule: str
     )
 
 
+# Joining the backstage space: once per ghost, and with thousands of
+# members the homeserver can take longer than an ordinary request's
+# timeout. A timeout only means invites instead of plain joins for that
+# ghost, never a failure of what it was being made for (as in
+# matrix-appservice-activitypub).
+SPACE_JOIN_TIMEOUT = 60.0
+
+
 async def join_ghost_to_backstage_space(app: FastAPI, ghost_mxid: str) -> bool:
     """Make ``ghost_mxid`` a member of the backstage space: the bot, which
     made the space, invites and the ghost joins. Paid once per ghost
@@ -129,8 +138,8 @@ async def join_ghost_to_backstage_space(app: FastAPI, ghost_mxid: str) -> bool:
     try:
         if membership != "invite":
             await homeserver.invite_user(space_room_id, ghost_mxid, as_user_id=bot)
-        await homeserver.join_room(space_room_id, as_user_id=ghost_mxid)
-    except HomeserverError:
+        await homeserver.join_room(space_room_id, as_user_id=ghost_mxid, timeout=SPACE_JOIN_TIMEOUT)
+    except (HomeserverError, httpx.HTTPError):
         logger.warning("Could not join ghost %s to backstage space", ghost_mxid, exc_info=True)
         return False
     return True

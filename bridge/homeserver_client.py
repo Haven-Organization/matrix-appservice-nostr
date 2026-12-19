@@ -122,6 +122,7 @@ class HomeserverClient:
         as_user_id: str | None = None,
         room_id: str | None = None,
         token_user: str | None = None,
+        timeout: float | None = None,
     ) -> Any:
         """``room_id``: the room the request acts in, for ``acting_user``.
         ``token_user``: whose registration's token to use when the request
@@ -132,7 +133,10 @@ class HomeserverClient:
         request_params = dict(params or {})
         if as_user_id:
             request_params["user_id"] = as_user_id
-        response = await self._client.request(method, path, headers=headers, params=request_params, json=json_body)
+        response = await self._client.request(
+            method, path, headers=headers, params=request_params, json=json_body,
+            timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
+        )
         if response.status_code >= 400:
             raise _error_from(response)
         return response.json() if response.content else {}
@@ -305,11 +309,13 @@ class HomeserverClient:
             room_id=room_id,
         )
 
-    async def join_room(self, room_id: str, *, as_user_id: str) -> None:
+    async def join_room(self, room_id: str, *, as_user_id: str, timeout: float | None = None) -> None:
+        """``timeout``: seconds to wait, in place of the client's default (a
+        big space can take the homeserver longer)."""
         extra = await self.join_content(as_user_id) if self.join_content else {}
         await self._request(
             "POST", f"/_matrix/client/v3/join/{quote(room_id, safe='')}", as_user_id=as_user_id, json_body=extra or None,
-            room_id=room_id,
+            room_id=room_id, timeout=timeout,
         )
 
     async def leave_room(self, room_id: str, *, as_user_id: str) -> None:

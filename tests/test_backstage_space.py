@@ -24,6 +24,8 @@ class RuledHomeserver(FakeHomeserver):
         self.sent_invites: list[tuple[str, str, str]] = []
         self.space_invites_fail = False
         self.self_joins_fail = False
+        self.space_join_times_out = False
+        self.join_timeouts: list[tuple[str, float | None]] = []
 
     async def invite_user(self, room_id, user_id, *, as_user_id, is_direct=False):
         creation = self._room(room_id)["state"].get(("m.room.create", ""))
@@ -33,8 +35,14 @@ class RuledHomeserver(FakeHomeserver):
         await super().invite_user(room_id, user_id, as_user_id=as_user_id)
         self._store(room_id, "m.room.member", {"membership": "invite"}, as_user_id, user_id)
 
-    async def join_room(self, room_id, *, as_user_id):
+    async def join_room(self, room_id, *, as_user_id, timeout=None):
         room = self._room(room_id)
+        self.join_timeouts.append((room_id, timeout))
+        creation = room["state"].get(("m.room.create", ""))
+        if self.space_join_times_out and creation and creation["content"].get("type") == "m.space":
+            import httpx
+
+            raise httpx.ReadTimeout("slow space")
         rules = (room["state"].get(("m.room.join_rules", "")) or {"content": {}})["content"]
         allowed = not self.self_joins_fail and any(
             as_user_id in self._room(c["room_id"])["members"] for c in rules.get("allow") or []
@@ -116,3 +124,17 @@ def test_another_room_tries_the_space_before_its_own_invite(env):
         client.portal.call(remotes.ensure_ghost_in_room, client.app, ghost, room)
         assert hs.sent_invites == [(_space(client), ghost, bot)]
         assert ghost in hs.rooms[room]["members"]
+
+
+def test_a_slow_space_join_falls_back_to_an_invite(env):
+    """Joining a big space can outlast an ordinary request's timeout: it is
+    given longer, and if it still times out the ghost is invited into its
+    room instead of the room never being made."""
+    hs, start = env
+    hs.space_join_times_out = True
+    with start() as client:
+        remote = _room_of(client)
+        space, ghost = _space(client), remote.ghost_user_id
+        assert (space, backstage_space.SPACE_JOIN_TIMEOUT) in hs.join_timeouts
+        assert ghost not in hs.rooms[space]["members"]
+        assert ghost in hs.rooms[remote.room_id]["members"]
