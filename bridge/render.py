@@ -402,9 +402,11 @@ async def matrix_link_for_event(app: FastAPI, event_id: str) -> str | None:
 
 
 async def render(app: FastAPI, raw: dict[str, Any], *, skip_urls: set[str] | frozenset[str] = frozenset(),
-                 markdown: bool = False) -> Rendered:
+                 markdown: bool = False, skip_events: set[str] | frozenset[str] = frozenset()) -> Rendered:
     """``raw``'s text as Matrix body and HTML. URLs in ``skip_urls`` (media
-    shown as the message itself) are left out of the text. ``markdown``:
+    shown as the message itself) are left out of the text, and so are
+    nostr: links to the events in ``skip_events`` (a quoted post the
+    message already shows as its card). ``markdown``:
     the text's Markdown (bold, headings, lists...) becomes HTML too, for
     apps whose plain text carries it."""
     viewer = app.state.config.nostr.web_viewer_url
@@ -445,6 +447,9 @@ async def render(app: FastAPI, raw: dict[str, Any], *, skip_urls: set[str] | fro
                 f'alt=":{html.escape(value)}:" title=":{html.escape(value)}:">'
             )
         else:
+            if skip_events and _event_id_of(value) in skip_events:
+                position = end
+                continue
             if token_text.startswith("@") and not value.startswith(("npub", "nprofile")):
                 # Only a person's "@" belongs to the pill; keep any other.
                 plain.append("@")
@@ -510,6 +515,17 @@ async def _mention_names(app: FastAPI, references: list[str]) -> dict[str, str]:
         if name:
             names[pubkey] = name
     return names
+
+
+def _event_id_of(bech: str) -> str | None:
+    """The event id a note1/nevent1 reference points to, else None."""
+    try:
+        decoded = nip19.decode(bech)
+    except nip19.Nip19Error:
+        return None
+    if isinstance(decoded, nip19.EventPointer):
+        return decoded.id
+    return decoded if bech.startswith("note") and isinstance(decoded, str) else None
 
 
 async def _nostr_reference(app: FastAPI, bech: str, viewer: str,
@@ -736,6 +752,7 @@ async def message_content(
     media: dict[str, Any] | None = None,
     social_body: bool = False,
     markdown: bool = False,
+    skip_events: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """A complete Matrix message for a Nostr post: its first image or video
     as the message (when it can be copied), the text as body/caption, and
@@ -745,7 +762,8 @@ async def message_content(
     ``filename``, from the post's own Matrix copy), used instead of
     downloading it again. ``social_body``: also give the post's own text,
     without header and footer, as MSC4501's ``social.body`` (for an event
-    that carries a relation), empty when it's only media. ``markdown``: see ``render``."""
+    that carries a relation), empty when it's only media. ``markdown`` and
+    ``skip_events``: see ``render``."""
     if raw.get("kind") == 30023:
         raw = _long_form(app, raw)
     attachments = attachments_of(raw)
@@ -755,7 +773,7 @@ async def message_content(
         copied = media if media is not None else await copy_attachment(app, main, as_user_id=as_user_id)
     skip = {main.url} if copied is not None and main is not None else set()
     raw = await _emoji_in_matrix(app, raw, as_user_id)
-    rendered = await render(app, raw, skip_urls=skip, markdown=markdown)
+    rendered = await render(app, raw, skip_urls=skip, markdown=markdown, skip_events=skip_events)
     others = [a for a in attachments if copied is None or a is not main]
     body, formatted = rendered.body, rendered.html
     games = []

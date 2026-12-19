@@ -108,17 +108,28 @@ def test_long_form_shows_summary_and_link(client, homeserver, relay_pool) -> Non
 def test_incoming_quote_gets_footer(client, homeserver, relay_pool) -> None:
     q, alice, first, remote, _ = _followed_post(client, homeserver, relay_pool)
     nevent = nip19.nevent_encode(nip19.EventPointer(first["id"], (), alice.pubkey))
-    raw = alice.event(1, f"quoting myself nostr:{nevent}", [["q", first["id"], "", alice.pubkey]])
+    raw = alice.event(1, f"quoting myself\n\nnostr:{nevent}", [["q", first["id"], "", alice.pubkey]])
     assert run(client, ingest, client.app, raw, origin="subscription").stored
     content = homeserver.messages(remote.room_id)[-1]["content"]
     assert "alice says hi" in content["body"]
+    # The post's own link to the quoted post is left out: the card shows it.
+    assert content["org.matrix.msc4501.social.body"] == "quoting myself"
+    assert content["body"].startswith("quoting myself\n\n\U0001F501 reposted")
     # MSC4501: the quoted post's content goes inside the relation, and the
     # quoter's own words alone are social.body.
     relation = content["org.matrix.msc4501.social.relates_to"]
     assert relation["rel_type"] == "org.matrix.msc4501.social.repost" and relation["displayname"] == "Alice"
     assert relation["content"]["body"] == "alice says hi" and "content_inline" not in relation
-    assert content["org.matrix.msc4501.social.body"].startswith("quoting myself")
     assert "alice says hi" not in content["org.matrix.msc4501.social.body"]
+    assert ">post</a>" not in content["org.matrix.msc4501.social.formatted_body"]
+
+
+def test_link_to_a_post_it_does_not_quote_stays(client, homeserver, relay_pool) -> None:
+    q, alice, first, remote, _ = _followed_post(client, homeserver, relay_pool)
+    nevent = nip19.nevent_encode(nip19.EventPointer(first["id"], (), alice.pubkey))
+    raw = alice.event(1, f"see nostr:{nevent}")
+    assert run(client, ingest, client.app, raw, origin="subscription").stored
+    assert homeserver.messages(remote.room_id)[-1]["content"]["body"] == "see post"
 
 
 # -- Blossom uploads (BUD-02) -----------------------------------------------------------

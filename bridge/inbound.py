@@ -1119,6 +1119,12 @@ async def _reply_in_matrix(
     return IngestResult(True, "", stored=True)
 
 
+def _quoted_ids(raw: dict[str, Any]) -> frozenset[str]:
+    """The posts ``raw`` quotes (its q tags): its own nostr: link to one is
+    left out of its text when the quote card already shows that post."""
+    return frozenset(t[1] for t in _tags(raw, "q"))
+
+
 async def _quote_footer(app: FastAPI, raw: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
     """For a quote-post: "🔁 reposted X's post" and a preview of the quoted
     post, as matrix-appservice-atproto shows them, plus the MSC4501
@@ -1177,6 +1183,7 @@ async def _followed_post(app: FastAPI, raw: dict[str, Any], *, parent_id: str | 
     content = await message_content(
         app, raw, as_user_id=remote.ghost_user_id, header_plain=header_plain, header_html=header_html,
         footer_plain=footer_plain, footer_html=footer_html, social_body=relation is not None,
+        skip_events=_quoted_ids(raw) if footer_plain else frozenset(),
     )
     if relation is not None:
         content[SOCIAL_RELATES_TO_FIELD] = relation

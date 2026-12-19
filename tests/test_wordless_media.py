@@ -11,7 +11,7 @@ MEDIA = {"url": "mxc://example.org/own", "info": {"mimetype": "image/png"}, "fil
 
 
 def _content(monkeypatch, text: str, attachments: list) -> dict:
-    async def fake_render(app, raw, *, skip_urls=frozenset(), markdown=False):
+    async def fake_render(app, raw, *, skip_urls=frozenset(), markdown=False, skip_events=frozenset()):
         return render.Rendered(body=text, html=text)
 
     async def same(app, raw, as_user_id):
