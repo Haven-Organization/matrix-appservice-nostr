@@ -146,7 +146,9 @@ An ID is a NIP-05 name (`q`, shown as `q@example.org`). It comes with:
   `bridge.id_min_length` and `bridge.id_max_length` (defaults 1 and 32).
 - Unique across the bridge, and not on the reserved list (`admin`, `root`,
   `_`, `www`, the bot's localpart, and `bridge.reserved_ids`). This works like
-  the atproto bridge's `HandlePolicy`.
+  the atproto bridge's `HandlePolicy`. A name on the built-in list (not `_`)
+  is still open to the Matrix user of that name on the domain's homeserver,
+  whose homeserver already gave it to them.
 - **Anti-impersonation**: a name equal to another existing local user's
   Matrix localpart is reserved for that user. `@bob` doesn't need to have
   created a profile for `bob` to be off-limits to everyone else.

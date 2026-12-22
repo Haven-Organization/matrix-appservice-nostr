@@ -82,7 +82,7 @@ The same, with a name you choose: `[create profile qart` creates `qart@<bridge.d
 
 - use only lowercase letters, digits, dashes, underscores and dots, starting and ending with a letter or digit,
 - be between `bridge.id_min_length` and `bridge.id_max_length` characters (1 to 32 by default),
-- not be reserved (`admin`, `support`, `nostr`, ... and `bridge.reserved_ids`),
+- not be reserved (`admin`, `support`, `nostr`, ... and `bridge.reserved_ids`), though a name on the built-in list is yours if it is your own Matrix username (`@root` may take `root`),
 - not be taken by another ID, or retired from someone else's,
 - not be another user's Matrix username: `bob` is kept for `@bob`.
 

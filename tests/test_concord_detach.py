@@ -231,8 +231,8 @@ def test_a_new_invite_brings_it_back_in_the_same_rooms(client, homeserver, relay
     back = run(client, concord.load, client.app, community.id)
     assert not back.removed and not back.detached
     assert back.space == state.space and back.channels[community.general]["room"] == room
-    # No new Space or channel room (only the admin's own bridge Space).
-    assert [r["name"] for r in homeserver.created[created:]] == ["Nostr"]
+    # No new Space or channel room.
+    assert [r["name"] for r in homeserver.created[created:]] == []
     mapped = run(client, client.app.state.repository.get_state, concord._ROOM.format(room))
     assert mapped == f"{community.id}|{community.general}"
     assert concord.planes(back)

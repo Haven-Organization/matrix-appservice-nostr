@@ -272,6 +272,22 @@ def test_custom_id_and_rules(client, homeserver) -> None:
     assert [i.name for i in ids_of(client)] == ["qbot"]
 
 
+def test_reserved_name_is_its_matrix_users_own(client, homeserver) -> None:
+    # @admin's homeserver gave them "admin", so it's theirs here too; nobody
+    # else gets it.
+    send(client, message("[create profile admin", sender="@q:example.org"))
+    assert "reserved" in last_body(homeserver)
+    send(client, message("[create profile", sender="@admin:example.org"))
+    assert [i.name for i in ids_of(client, "@admin:example.org")] == ["admin"]
+
+
+def test_operator_reserved_names_stay_closed(client, homeserver) -> None:
+    object.__setattr__(client.app.state.config.bridge, "reserved_ids", ["staff*"])
+    send(client, message("[create profile staffer", sender="@staffer:example.org"))
+    assert ids_of(client, "@staffer:example.org") == []
+    assert "reserved" in last_body(homeserver)
+
+
 def test_taken_default_suggests_alternative(client, homeserver) -> None:
     # Someone took "bob" before @bob arrived (as could happen if @bob
     # registered later): @bob is offered bob-2.

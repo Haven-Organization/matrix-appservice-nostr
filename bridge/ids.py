@@ -10,7 +10,8 @@ Name rules, cheapest check first:
 
 1. Syntax: ``a-z 0-9 - _ .`` (what NIP-05 allows), starting and ending
    with a letter or digit, ``bridge.id_min_length``-``id_max_length`` long.
-2. Not reserved: the built-in list, ``bridge.reserved_ids``, the bot.
+2. Not reserved: the built-in list (except to the Matrix user of that name
+   on the domain's homeserver), ``bridge.reserved_ids``, the bot.
 3. Not taken: by another ID, or retired from someone else's (a deleted
    or renamed ID's name is never handed to a stranger).
 4. Not someone else's Matrix username: ``bob`` belongs to ``@bob`` whether
@@ -123,8 +124,13 @@ def suggestion_base(config, text: str) -> str:
 # -- availability -----------------------------------------------------------------
 
 
-def _reserved(config, name: str) -> bool:
-    if name in BUILTIN_RESERVED or name == config.appservice.bot_localpart:
+def _reserved(config, name: str, own: bool = False) -> bool:
+    """Whether ``name`` is reserved. ``own``: asked for by the Matrix user
+    of that name, who may take one on the built-in list (an operator's
+    @root gets root), as their homeserver already gave it to them. The
+    bot's name, ``_`` (NIP-05 shows ``_@domain`` as the domain itself) and
+    ``bridge.reserved_ids`` stay closed to everyone."""
+    if name in ("_", config.appservice.bot_localpart) or (name in BUILTIN_RESERVED and not own):
         return True
     return any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in config.bridge.reserved_ids)
 
@@ -140,7 +146,9 @@ async def availability_problem(
     local, domain = domains.split(config, name)
     if domain != domains.user_domain(config, sender) and domain != keep_domain:
         return Rejection(RejectionKind.INVALID, f"Your Nostr IDs are @{domains.user_domain(config, sender)}.")
-    if _reserved(config, local):
+    found = domains.entry(config, domain)
+    mxid = f"@{local}:{found.matrix_server_name if found is not None else config.homeserver.server_name}"
+    if _reserved(config, local, own=mxid == sender):
         return Rejection(RejectionKind.RESERVED, f"{handle} is reserved.")
     repository = app.state.repository
     existing = await repository.get_id_by_name(name)
@@ -154,8 +162,6 @@ async def availability_problem(
     # Someone else's Matrix username is theirs on Nostr too, on the domain
     # of their homeserver (a user of another homeserver with the same
     # localpart doesn't get it, granted that domain or not).
-    found = domains.entry(config, domain)
-    mxid = f"@{local}:{found.matrix_server_name if found is not None else config.homeserver.server_name}"
     if mxid != sender:
         if await _user_exists(app, mxid):
             return Rejection(RejectionKind.TAKEN, f"{handle} is reserved for {mxid}.")
