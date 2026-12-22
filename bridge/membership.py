@@ -102,7 +102,12 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
         from bridge.profile_welcome import Welcome, welcome_content
 
         space_room_id = (await repository.get_user_rooms(user)).space_room_id
-        space_link = f"https://matrix.to/#/{space_room_id}?via={config.homeserver.server_name}" if space_room_id else ""
+        space_link = ""
+        if space_room_id:
+            from bridge import domain_bots
+
+            servers = domain_bots.via(config, await domain_bots.acting_bot(app, space_room_id))
+            space_link = f"https://matrix.to/#/{space_room_id}?" + "&".join(f"via={s}" for s in servers)
         content = welcome_content(Welcome(
             place="Nostr", network="Nostr", browse="other Nostr relays", prefix=config.appservice.command_prefix,
             follow_example="npub1… or name@example.com", import_example="<link, nevent or note>",

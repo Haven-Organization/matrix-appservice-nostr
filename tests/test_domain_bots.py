@@ -1,6 +1,8 @@
 """An additional domain's own bot (bridge.domain_bots): its registration's
 token, standing in for the bot in its rooms, both registrations' hs_tokens,
-one handling per event, invites, and its users' notifications rooms."""
+one handling per event, invites, and the rooms of its users: notifications
+room, Profile Rooms (made or adopted), space, DM rooms, Games room and the
+Concord communities they make."""
 
 from __future__ import annotations
 
@@ -380,15 +382,29 @@ def test_notifications_room_of_an_ungranted_outsider_is_the_bots(client, homeser
         assert run(client, client.app.state.room_bots.get, room) is None
 
 
-def test_profile_rooms_and_spaces_of_a_grantee_stay_the_bots(client, homeserver):
+def test_profile_rooms_and_spaces_of_a_grantee_on_the_domain_are_its_bots(client, homeserver):
     _grant(client, OUTSIDER)
     _transact(client, _message("!dm:example.org", OUTSIDER, "[create profile"))
     [alice] = run(client, client.app.state.repository.list_ids_for_user, OUTSIDER)
     assert alice.name == "alice_other.org@example.com"
-    assert homeserver._room(alice.profile_room_id)["state"][("m.room.create", "")]["sender"] == BOT
     rooms = run(client, client.app.state.repository.get_user_rooms, OUTSIDER)
-    assert homeserver._room(rooms.space_room_id)["state"][("m.room.create", "")]["sender"] == BOT
-    assert homeserver._room(rooms.notifications_room_id)["state"][("m.room.create", "")]["sender"] == COM_BOT
+    for room in (alice.profile_room_id, rooms.space_room_id, rooms.notifications_room_id):
+        assert _creator(homeserver, room) == COM_BOT
+        assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+
+
+def test_profile_rooms_and_spaces_of_a_grantee_on_the_primary_domain_stay_the_bots(client, homeserver):
+    _grant(client, OUTSIDER, domain=None)
+    _transact(client, _message("!dm:example.org", OUTSIDER, "[create profile"))
+    [alice] = run(client, client.app.state.repository.list_ids_for_user, OUTSIDER)
+    rooms = run(client, client.app.state.repository.get_user_rooms, OUTSIDER)
+    for room in (alice.profile_room_id, rooms.space_room_id, rooms.notifications_room_id):
+        assert _creator(homeserver, room) == BOT
+        assert run(client, client.app.state.room_bots.get, room) is None
+
+
+def _creator(homeserver, room):
+    return homeserver._room(room)["state"][("m.room.create", "")]["sender"]
 
 
 # A grantee's names on the domain.
@@ -525,34 +541,206 @@ def test_without_power_the_usual_inviter_invites(client, homeserver):
     assert (elsewhere, COM_BOT) not in homeserver.joined
 
 
-def test_a_domain_user_is_invited_into_their_rooms_by_their_bot(client, homeserver, relay_pool):
+def test_a_domain_users_own_rooms_are_its_bots(client, homeserver, relay_pool):
     from bridge.nostr import nip19
     from tests.test_federation import Stranger, command
 
     alice = create_id_for(client, ALICE_COM)
     profile_room = alice.profile_room_id
     rooms = run(client, client.app.state.repository.get_user_rooms, ALICE_COM)
-    assert (profile_room, ALICE_COM, COM_BOT) in homeserver.invited_by
-    assert (rooms.space_room_id, ALICE_COM, COM_BOT) in homeserver.invited_by
-    assert not [c for c in homeserver.created if c["room_id"] in (profile_room, rooms.space_room_id) and c["invite"]]
-    # The rooms stay the bot's.
-    for room in (profile_room, rooms.space_room_id):
-        assert homeserver._room(room)["state"][("m.room.create", "")]["sender"] == BOT
-        assert run(client, client.app.state.room_bots.get, room) is None
-    # Following: the Remote User Room's invite too.
+    created = {c["room_id"]: c for c in homeserver.created}
+    # Made by its bot, which invites her as it makes them, and recorded as
+    # its rooms: everything done there as the bot is done by it.
+    for room in (profile_room, rooms.space_room_id, rooms.notifications_room_id):
+        assert _creator(homeserver, room) == COM_BOT
+        assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+        assert created[room]["invite"] == [ALICE_COM]
+        assert BOT not in homeserver._room(room)["members"]
+    _transact(client, _member(profile_room, ALICE_COM, "join"), token=COM_HS_TOKEN)
+    assert _by(homeserver, profile_room) and set(_by(homeserver, profile_room)) == {COM_BOT}  # the welcome
+    space_state = homeserver._room(rooms.space_room_id)["state"]
+    assert space_state[("m.space.child", profile_room)]["sender"] == COM_BOT
+    assert space_state[("m.space.child", profile_room)]["content"]["via"] == ["example.com", "example.org"]
+    # Its bridge info names the bot that is there.
+    info = homeserver.state_of(profile_room, "m.bridge")
+    assert info is None or info["bridgebot"] == COM_BOT
+    # Following: a Remote User Room is everyone's, so the bot's; she is
+    # invited into it by her bot.
     stranger = Stranger()
     command(client, f"[follow {nip19.npub_encode(stranger.pubkey)}", sender=ALICE_COM)
     remote = run(client, client.app.state.repository.get_remote_account, stranger.pubkey)
+    assert _creator(homeserver, remote.room_id) != COM_BOT
     assert (remote.room_id, ALICE_COM, COM_BOT) in homeserver.invited_by
     assert run(client, client.app.state.room_bots.get, remote.room_id) is None
-    # A DM room: always the bot.
+    # A DM room: her bot's, with the account's ghost (the primary server's).
     command(client, f"[dm {nip19.npub_encode(stranger.pubkey)}", sender=ALICE_COM)
     dm_room = run(client, client.app.state.repository.get_dm_room, alice.id, stranger.pubkey)
-    assert dm_room and not [i for i in homeserver.invited_by if i[0] == dm_room and i[2] == COM_BOT]
-    assert (dm_room, COM_BOT) not in homeserver.joined
+    assert dm_room and _creator(homeserver, dm_room) == COM_BOT
+    assert run(client, client.app.state.room_bots.get, dm_room) == COM_BOT
+    assert (dm_room, stranger_ghost(client, stranger)) in homeserver.joined
     # A user of the primary server name: the bot, as before.
     q = create_id_for(client, "@q:example.org")
+    q_rooms = run(client, client.app.state.repository.get_user_rooms, "@q:example.org")
+    for room in (q.profile_room_id, q_rooms.space_room_id):
+        assert _creator(homeserver, room) == BOT
+        assert run(client, client.app.state.room_bots.get, room) is None
     assert not [i for i in homeserver.invited_by if i[0] == q.profile_room_id and i[2] == COM_BOT]
+
+
+def stranger_ghost(client, stranger):
+    from bridge.remote import ghost_user_id
+
+    return ghost_user_id(client.app, stranger.pubkey)
+
+
+def test_a_domain_users_games_room_is_its_bots(client, homeserver):
+    from bridge.games_room import ensure_games_room
+
+    room, made = run(client, ensure_games_room, client.app, ALICE_COM)
+    assert made and _creator(homeserver, room) == COM_BOT
+    assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+    room, made = run(client, ensure_games_room, client.app, "@q:example.org")
+    assert made and _creator(homeserver, room) == BOT
+    assert run(client, client.app.state.room_bots.get, room) is None
+
+
+def test_a_domain_users_replaced_space_is_its_bots(client, homeserver):
+    from bridge.spaces import ensure_user_space, replace_user_space
+
+    old = run(client, ensure_user_space, client.app, ALICE_COM)
+    new = run(client, replace_user_space, client.app, ALICE_COM)
+    assert new != old and _creator(homeserver, new) == COM_BOT
+    assert run(client, client.app.state.room_bots.get, new) == COM_BOT
+    assert homeserver.state_of(old, "m.room.tombstone")["replacement_room"] == new
+
+
+def test_a_domain_users_concord_community_is_its_bots(client, homeserver):
+    from bridge import concord
+
+    create_id_for(client, ALICE_COM)
+    _transact(client, _message("!dm:example.com", ALICE_COM, "[concord create Bunker"))
+    [community] = run(client, concord.all_communities, client.app)
+    rooms = [community.space, *(community.channels[c]["room"] for c in community.readable())]
+    assert len(rooms) == 2
+    for room in rooms:
+        assert _creator(homeserver, room) == COM_BOT
+        assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+
+
+def test_a_room_that_comes_out_encrypted_is_made_by_the_bot_instead(client, homeserver, monkeypatch):
+    from bridge import domain_bots, notifications
+
+    monkeypatch.setattr(notifications, "can_encrypt", lambda config: True)
+    homeserver.encrypt_direct_rooms = True
+    room = run(client, domain_bots.create_room_as, client.app, COM_BOT, name="DM", invite=[ALICE_COM], is_direct=True)
+    assert _creator(homeserver, room) == BOT
+    assert run(client, client.app.state.room_bots.get, room) is None
+    dropped = homeserver.created[-2]["room_id"]
+    assert (dropped, COM_BOT) in homeserver.left and (dropped, ALICE_COM) in homeserver.kicked
+    assert run(client, client.app.state.room_bots.get, dropped) is None
+    # Without the bot's encryption, or unencrypted, the domain bot's room stays.
+    homeserver.encrypt_direct_rooms = False
+    room = run(client, domain_bots.create_room_as, client.app, COM_BOT, name="DM", invite=[ALICE_COM], is_direct=True)
+    assert _creator(homeserver, room) == COM_BOT and run(client, client.app.state.room_bots.get, room) == COM_BOT
+
+
+def test_the_bot_invited_into_a_domain_bots_profile_room_does_not_take_it_over(client, homeserver):
+    alice = create_id_for(client, ALICE_COM)
+    room = alice.profile_room_id
+    _transact(client, _invite(room, ALICE_COM, BOT, direct=False))
+    assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+    assert set(_by(homeserver, room)) <= {COM_BOT}
+    # The bot really joins, as itself, so its invite isn't left pending.
+    assert (room, BOT) in homeserver.joined
+
+
+# Adopting a room from the widget's Create Profile, and [link.
+
+
+def _widget(client, homeserver, user=ALICE_COM):
+    token = f"tok{next(_txn)}"
+    homeserver.openid_tokens[token] = user
+    server = user.partition(":")[2]
+    session = client.post("/widget/api/session", json={"access_token": token, "matrix_server_name": server}).json()
+    return {"Authorization": f"Bearer {session['session_id']}"}
+
+
+def _own_room(homeserver, owner=ALICE_COM, levels=None):
+    import asyncio
+
+    from bridge.msc4501 import SOCIAL_PROFILE_USER_ID_STATE_TYPE
+
+    room = asyncio.run(homeserver.create_room(
+        as_user_id=owner, power_level_users={owner: 100, **(levels or {})},
+        initial_state=[{"type": SOCIAL_PROFILE_USER_ID_STATE_TYPE, "content": {"user_id": owner}}]))
+    homeserver.created.pop()
+    homeserver._store(room, "m.room.member", {"membership": "join"}, owner, owner)
+    return room
+
+
+def _new_profile(client, headers, room, display_name=None):
+    response = client.post("/widget/api/new_profile", headers=headers, json={
+        "custom_id": "", "room_id": room, "sync": False, "display_name": display_name, "bio": None,
+        "avatar_mxc": None, "banner_mxc": None})
+    settle(client)
+    return response.json()
+
+
+def test_the_widget_has_a_domain_user_invite_its_bot(client, homeserver):
+    profile = client.get("/widget/api/context", headers=_widget(client, homeserver)).json()["profile"]
+    assert profile["link_bot"] == COM_BOT
+    profile = client.get("/widget/api/context", headers=_widget(client, homeserver, "@q:example.org")).json()["profile"]
+    assert profile["link_bot"] == BOT
+
+
+def test_a_domain_user_adopts_a_room_with_its_bot(client, homeserver):
+    headers = _widget(client, homeserver)
+    room = _own_room(homeserver, levels={COM_BOT: 100})
+    # The widget invites the domain bot; the invite may come in either side of the request.
+    _transact(client, _invite(room, ALICE_COM, direct=False), token=COM_HS_TOKEN)
+    answer = _new_profile(client, headers, room)
+    assert answer["ok"] is True and "needs_power" not in answer, answer
+    [alice] = run(client, client.app.state.repository.list_ids_for_user, ALICE_COM)
+    assert alice.profile_room_id == room
+    assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+    assert BOT not in homeserver._room(room)["members"] and (room, BOT) not in homeserver.joined
+    assert set(_by(homeserver, room)) == {COM_BOT}
+    assert any("is now the Profile Room" in c.get("body", "") for c in homeserver.sent_to(room))
+
+
+def test_a_domain_user_adopting_without_power_names_its_bot(client, homeserver):
+    # No invite seen yet either: the room is its bot's from the start.
+    headers = _widget(client, homeserver)
+    room = _own_room(homeserver)
+    answer = _new_profile(client, headers, room, display_name="Alice")
+    assert answer["ok"] is True and answer["needs_power"], answer
+    assert f"give {COM_BOT} a higher power level" in answer["message"]
+    assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+
+
+def test_a_failed_adoption_forgets_the_room(client, homeserver):
+    headers = _widget(client, homeserver)
+    room = _own_room(homeserver, owner="@someone:example.com", levels={COM_BOT: 100})
+    homeserver._store(room, "m.room.member", {"membership": "join"}, ALICE_COM, ALICE_COM)
+    answer = _new_profile(client, headers, room)
+    assert answer["ok"] is False and "isn't marked as your profile room" in answer["message"]
+    assert (room, COM_BOT) in homeserver.left and COM_BOT not in homeserver._room(room)["members"]
+    assert run(client, client.app.state.room_bots.get, room) is None
+    assert run(client, client.app.state.repository.get_state, f"domain_bot_room:{room}") is None
+
+
+def test_link_in_a_domain_bots_room_checks_its_power(client, homeserver):
+    alice = create_id_for(client, ALICE_COM)
+    room = _own_room(homeserver)
+    _transact(client, _invite(room, ALICE_COM, direct=False), token=COM_HS_TOKEN)
+    assert run(client, client.app.state.room_bots.get, room) == COM_BOT
+    _transact(client, _message(room, ALICE_COM, f"[link {alice.name}"), token=COM_HS_TOKEN)
+    assert f"Give {COM_BOT} power level" in homeserver.sent_to(room)[-1]["body"]
+    levels = dict(homeserver.state_of(room, "m.room.power_levels"))
+    homeserver._store(room, "m.room.power_levels", {**levels, "users": {**levels["users"], COM_BOT: 100}}, ALICE_COM, "")
+    _transact(client, _message(room, ALICE_COM, f"[link {alice.name}"), token=COM_HS_TOKEN)
+    assert "Make this room the Profile Room" in homeserver.sent_to(room)[-1]["body"]
+    assert set(_by(homeserver, room)) == {COM_BOT}
 
 
 def create_id_for(client, user, name=None):

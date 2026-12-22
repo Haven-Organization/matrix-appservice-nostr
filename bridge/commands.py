@@ -1229,7 +1229,9 @@ async def _handle_allow(app: FastAPI, room_id: str, sender: str, argument: str) 
             return
         await repository.add_third_party_allow("room", target, "shadow", granted_by=sender, now=_now_iso())
         try:
-            joined = target in await app.state.homeserver.get_joined_rooms(as_user_id=bot_mxid(config))
+            from bridge.domain_bots import joined_rooms
+
+            joined = target in await joined_rooms(app)
         except HomeserverError:
             joined = True
         note = "" if joined else " Note: the bot isn't currently in this room, so this won't take effect until it is."

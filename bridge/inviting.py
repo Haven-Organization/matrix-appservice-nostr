@@ -7,10 +7,13 @@ access on its domain), so the invite comes from the bot they know. The
 room stays the primary bot's: the domain bot only joins it to invite, is
 raised to the room's invite level if it needs that, and is never recorded
 as the room's bot. Whenever that can't be done, the usual inviter invites
-instead, so nobody loses access.
+instead, so nobody loses access. Rooms the bridge makes for one of a domain
+bot's users alone are that bot's own (``domain_bots.bot_for_owner``): it
+makes them and invites its user as it does.
 
-Two exceptions keep the usual inviter: DM rooms (``bridge.dms``), and the
-backstage space's admin invite.
+Two exceptions keep the usual inviter: DM rooms (``bridge.dms``, the
+user's domain bot's own when they have one), and the backstage space's
+admin invite.
 
 ``bridge.profile_room_invite_level`` and ``bridge.ghost_room_invite_level``
 set the ``invite`` power level of new rooms. Existing rooms are brought in
@@ -32,7 +35,7 @@ from bridge import domain_bots
 from bridge.additional_domains import is_local_server
 from bridge.homeserver_client import HomeserverError
 from bridge.tasks import run_in_background
-from bridge.users import bot_mxid, is_bridge_user, is_other_bot
+from bridge.users import is_bridge_user, is_other_bot
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +110,7 @@ async def ensure_bot_can_invite(app: FastAPI, room_id: str, domain_bot: str, hel
     that if below it, by ``helper`` or the primary bot). False if any of
     that fails, or the room wasn't made on this homeserver."""
     homeserver = app.state.homeserver
-    bot = bot_mxid(app.state.config)
+    bot = await domain_bots.acting_bot(app, room_id)
     try:
         state = await _state(app, room_id, helper)
         if not _hosted_here(app, state):
@@ -234,7 +237,8 @@ async def resync_invite_level(app: FastAPI, room_id: str) -> bool:
     still invite. True when the power levels were changed."""
     config = app.state.config
     repository = app.state.repository
-    bot = bot_mxid(config)
+    # The bot that made the room: a domain bot's own Profile Room's is it.
+    bot = await domain_bots.acting_bot(app, room_id)
     remote = await repository.get_remote_account_for_room(room_id)
     if remote is not None:
         wanted = config.bridge.ghost_room_invite_level
@@ -262,7 +266,7 @@ async def resync_invite_level(app: FastAPI, room_id: str) -> bool:
             logger.info("No bridge user can change the invite level of %s", room_id)
             return False
         users = dict(levels.get("users") or {})
-        for user in [*keep, *domain_bots.all_bots(config)]:
+        for user in dict.fromkeys([*keep, *domain_bots.all_bots(config)]):
             if user in joined and _power_of(state, user) < wanted:
                 users[user] = wanted
         levels["users"] = users

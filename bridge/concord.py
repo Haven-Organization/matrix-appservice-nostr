@@ -562,6 +562,19 @@ async def read_control(app: FastAPI, community: Community) -> None:
 # -- Matrix rooms -------------------------------------------------------------------------
 
 
+async def _space_creator(app: FastAPI, community: Community) -> str:
+    """Who makes a community's Space: the bot of its owner
+    (``bridge.domain_bots.bot_for_owner``) when that is an ID here (one
+    made with ``[concord create``), else the primary bot, as a community
+    joined from a link is everyone's here."""
+    from bridge import domain_bots
+
+    owner = await app.state.repository.get_id_by_pubkey(community.owner) if community.owner else None
+    if owner is None:
+        return bot_mxid(app.state.config)
+    return await domain_bots.bot_for_owner(app, owner.matrix_user_id)
+
+
 def _space_members(space: str) -> dict[str, Any]:
     """Join rules for a channel room: anyone in the community's Space may
     join. Without this, a room someone declined is invite-only to them, so
@@ -576,24 +589,30 @@ async def _ensure_rooms(app: FastAPI, community: Community, users: list[str], ag
     who asked ("[join"), invited to the Space again if they aren't in it."""
     if community.removed:
         return  # off the bridge: no rooms made or changed for it
+    from bridge import domain_bots
+
     homeserver = app.state.homeserver
     config = app.state.config
-    bot = bot_mxid(config)
-    server = config.homeserver.server_name
     topic = (community.description + "\n\n" if community.description else "") + (
         "A Concord community, bridged from Nostr. " + WARNING.lstrip("⚠️ "))
     made: set[str] = set()  # rooms made now
     if community.space is None:
         from bridge.inviting import creation_invites, invite_after_creation
 
-        invite_now, invite_later = await creation_invites(app, bot, users)
-        community.space = await homeserver.create_room(
-            as_user_id=bot, name=community.name, topic=topic, invite=invite_now, room_type="m.space",
+        creator = await _space_creator(app, community)
+        invite_now, invite_later = await creation_invites(app, creator, users)
+        community.space = await domain_bots.create_room_as(
+            app, creator, name=community.name, topic=topic, invite=invite_now, room_type="m.space",
             preset="private_chat", history_visibility="shared",
         )
         made.add(community.space)
         # Users with a domain bot of their own: invited by it.
-        await invite_after_creation(app, community.space, invite_later, bot)
+        await invite_after_creation(app, community.space, invite_later, await domain_bots.acting_bot(app, community.space))
+    # Its channel rooms are made by the bot of its Space; in rooms that
+    # exist, requests made as the bot are made by the room's own.
+    bot = bot_mxid(config)
+    space_bot = await domain_bots.acting_bot(app, community.space)
+    server = domain_bots.via(config, space_bot)
     # The icon, if already uploaded, goes in with each new room so the invite
     # shows it: a client keeps what it saw in an invite it declined.
     shown = community.shown
@@ -603,16 +622,16 @@ async def _ensure_rooms(app: FastAPI, community: Community, users: list[str], ag
         name = f"#{info.get('name') or 'channel'}"
         topic = f"{name} in {community.name}. {WARNING.lstrip('⚠️ ')}"
         if not info.get("room"):
-            info["room"] = await homeserver.create_room(
-                as_user_id=bot, name=name, topic=topic, avatar_mxc=icon_mxc,
+            info["room"] = await domain_bots.create_room_as(
+                app, space_bot, name=name, topic=topic, avatar_mxc=icon_mxc,
                 preset="private_chat", history_visibility="shared",
-                initial_state=[{"type": "m.space.parent", "state_key": community.space, "content": {"via": [server], "canonical": True}},
+                initial_state=[{"type": "m.space.parent", "state_key": community.space, "content": {"via": server, "canonical": True}},
                                {"type": "m.room.join_rules", "state_key": "", "content": _space_members(community.space)}],
             )
             if icon_mxc:
                 shown.setdefault("rooms", {})[info["room"]] = shown["icon"]
             info["open"] = True
-            await homeserver.send_state_event(community.space, "m.space.child", {"via": [server], "suggested": True},
+            await homeserver.send_state_event(community.space, "m.space.child", {"via": server, "suggested": True},
                                               as_user_id=bot, state_key=info["room"])
             made.add(info["room"])
             await app.state.repository.set_state(_ROOM.format(info["room"]), f"{community.id}|{channel_id}")
@@ -637,7 +656,6 @@ async def _ensure_rooms(app: FastAPI, community: Community, users: list[str], ag
     from bridge.messages import invite_to_room
     from bridge.spaces import add_room_to_space
 
-    rooms = [community.space, *(community.channels[c]["room"] for c in community.readable())]
     await _show_images(app, community, [community.space, *(community.channels[c]["room"] for c in community.readable()
                                                            if not community.channels[c].get("attached"))])
     if community.space not in community.invited:
@@ -893,9 +911,12 @@ async def _reattach(app: FastAPI, community: Community) -> list[str]:
     rooms kept whose Space is new, to be put in it."""
     from bridge import git_rooms
 
-    repository, bot = app.state.repository, bot_mxid(app.state.config)
+    from bridge import domain_bots
+
+    repository = app.state.repository
     try:
-        alive = set(await app.state.homeserver.get_joined_rooms(as_user_id=bot))
+        # A domain bot's rooms too (a community made by one of its users).
+        alive = await domain_bots.joined_rooms(app)
     except HomeserverError:
         alive = None  # can't tell: everything is taken to still be there
 
@@ -1425,8 +1446,6 @@ async def apply_guestbook(app: FastAPI, community: Community, rumors: list[dict[
     wins, ties to the lower rumor id): who's present, with their ghosts in
     the rooms. A member here who's kicked live leaves (history only says
     who's present: a rejoin follows an old kick). True if anything changed."""
-    from bridge import remote as remotes
-
     horizon = (time.time() + 3600) * 1000
     latest: dict[str, tuple[int, str, str]] = {}
     for rumor in rumors:

@@ -130,17 +130,21 @@ async def ensure_rooms(app: FastAPI, community) -> None:
         return
     homeserver = app.state.homeserver
     bot = bot_mxid(app.state.config)
-    server = app.state.config.homeserver.server_name
+    from bridge import domain_bots
     from bridge.concord import _space_members
 
+    # Made by the bot of the community's Space (a domain bot's, for one
+    # made by its user); requests as the bot are made by each room's own.
+    space_bot = await domain_bots.acting_bot(app, community.space)
+    server = domain_bots.via(app.state.config, space_bot)
     if not community.git_space:
-        community.git_space = await homeserver.create_room(
-            as_user_id=bot, name="Git", topic=f"The git repositories of {community.name}, bridged from Nostr (NIP-34).",
+        community.git_space = await domain_bots.create_room_as(
+            app, space_bot, name="Git", topic=f"The git repositories of {community.name}, bridged from Nostr (NIP-34).",
             room_type="m.space", preset="private_chat", history_visibility="shared",
-            initial_state=[{"type": "m.space.parent", "state_key": community.space, "content": {"via": [server], "canonical": True}},
+            initial_state=[{"type": "m.space.parent", "state_key": community.space, "content": {"via": server, "canonical": True}},
                            {"type": "m.room.join_rules", "state_key": "", "content": _space_members(community.space)}],
         )
-        await homeserver.send_state_event(community.space, "m.space.child", {"via": [server], "suggested": True},
+        await homeserver.send_state_event(community.space, "m.space.child", {"via": server, "suggested": True},
                                           as_user_id=bot, state_key=community.git_space)
     for address, hints in repos.items():
         info = community.git.setdefault(address, {})
@@ -160,12 +164,12 @@ async def ensure_rooms(app: FastAPI, community) -> None:
             "\n\n" if description or web else "") + (
             "A git repository, bridged from Nostr (NIP-34). Each issue is a thread: reply in it to comment. "
             "A new message here (not a reply) opens an issue; its first line is the title.")
-        info["room"] = await homeserver.create_room(
-            as_user_id=bot, name=info["name"], topic=topic, preset="private_chat", history_visibility="shared",
-            initial_state=[{"type": "m.space.parent", "state_key": community.git_space, "content": {"via": [server], "canonical": True}},
+        info["room"] = await domain_bots.create_room_as(
+            app, space_bot, name=info["name"], topic=topic, preset="private_chat", history_visibility="shared",
+            initial_state=[{"type": "m.space.parent", "state_key": community.git_space, "content": {"via": server, "canonical": True}},
                            {"type": "m.room.join_rules", "state_key": "", "content": _space_members(community.space)}],
         )
-        await homeserver.send_state_event(community.git_space, "m.space.child", {"via": [server], "suggested": True},
+        await homeserver.send_state_event(community.git_space, "m.space.child", {"via": server, "suggested": True},
                                           as_user_id=bot, state_key=info["room"])
         await app.state.repository.set_state(_ROOM.format(info["room"]), f"{community.id}|{address}")
         logger.info("Made the room of git repository %s in %s: %s", address, community.name, info["room"])

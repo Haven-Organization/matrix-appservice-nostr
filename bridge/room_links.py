@@ -6,7 +6,8 @@
   none is made for it automatically) until it gets one again.
 - ``[link <id> [keep]`` (confirmed), sent in an existing room: that room
   becomes the ID's Profile Room, moving it from its old one if it had one.
-  The bot must be in the room (invite it first) with enough power to set
+  The bot must be in the room (invite it first: the user's domain bot,
+  ``bridge.domain_bots``, when they have one) with enough power to set
   the room's profile state, and the sender must be an admin there. By
   default the room takes on the ID's current profile, so the ID's Nostr
   profile doesn't change; with ``keep`` the room's own name, topic and
@@ -190,7 +191,10 @@ async def _room_problem_text(
             f"and you have {mine}. If it's already your profile room on another bridge, being able to change "
             "its name, topic and avatar is enough."
         )
-    bot = bot_mxid(app.state.config)
+    from bridge.domain_bots import acting_bot
+
+    # The bot in the room: a domain bot's own (one its user invited) or the primary bot.
+    bot = await acting_bot(app, room_id)
     # State another bridge already set correctly needn't be set again: rooms
     # the bridges create keep that one at 100, which the owner can't grant.
     types = [t for t in _BOT_STATE_TYPES if not (t == SOCIAL_PROFILE_USER_ID_STATE_TYPE and _owner_marked(state, sender))]

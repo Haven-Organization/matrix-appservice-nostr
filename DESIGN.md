@@ -646,6 +646,12 @@ These are the same room types as the siblings.
 - **Notifications room**: one per Matrix user (see above).
 - **Space**: one per Matrix user, holding all of the above.
 
+The bot makes and runs each of these, except Remote User Rooms, which are
+shared. For a user of an additional domain with a bot of its own, it is
+that bot that makes and runs their Profile Rooms, DM rooms, notifications
+room and space (`bridge.domain_bots`); ghosts stay on the bridge's own
+server name.
+
 **Ghost users** are `@nostr_<hex pubkey>:server`. The hex form is valid as
 a localpart and never changes, whereas NIP-05 names can. Display name, avatar
 and banner come from kind 0. With `msc4503_external_handle` the ghost records

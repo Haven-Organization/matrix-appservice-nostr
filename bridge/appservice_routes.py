@@ -112,13 +112,32 @@ async def _greets(request: Request, inviter: str, domain_bot: str | None) -> boo
     return domain_bots.bot_for_user(config, inviter) == domain_bot
 
 
+async def _taken_over(request: Request, room_id: str) -> bool:
+    """Whether the bot, invited into ``room_id``, takes it over from the
+    domain bot acting there: not in a room that domain bot made, or one
+    that is a Profile Room (``bridge.domain_bots.bot_for_owner``), where it
+    keeps acting and the bot only joins."""
+    domain_bot = await domain_bots.room_bot(request.app, room_id)
+    if domain_bot is None:
+        return False
+    if await request.app.state.repository.get_id_for_profile_room(room_id) is not None:
+        return False
+    try:
+        state = await request.app.state.homeserver.get_full_state(room_id, as_user_id=domain_bot)
+    except HomeserverError:
+        return True
+    creator = next((e.get("sender") for e in state if e.get("type") == "m.room.create" and e.get("state_key") == ""), None)
+    return creator != domain_bot
+
+
 async def maybe_accept_invite(request: Request, event: dict) -> bool:
     """An invite to the bot (or a domain's own bot): join, so the homeserver
     sends us the room's events. Returns True if this was one.
 
     A domain bot's room is recorded as its own (``bridge.domain_bots``)
     unless the primary bot is in it too, so the bot's answers there come
-    from it; the primary bot invited into such a room takes it over. A
+    from it; the primary bot invited into such a room takes it over,
+    unless the domain bot made it or it is a Profile Room. A
     domain bot invited by the bridge itself (the bot, another domain bot or
     a ghost: into a bridge room, to invite its own users there, see
     ``bridge.inviting``) just joins: no greeting, and the room stays the
@@ -142,7 +161,16 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
             logger.info("Could not join %s on invite from %s", room_id, inviter, exc_info=True)
         return True
     if domain is None and await domain_bots.room_bot(request.app, room_id) is not None:
-        await request.app.state.room_bots.forget(room_id)
+        if await _taken_over(request, room_id):
+            await request.app.state.room_bots.forget(room_id)
+        else:
+            # The domain bot keeps acting there: the bot only joins, as
+            # itself (a plain join would be made as that domain bot).
+            try:
+                await homeserver.join_room(room_id, as_user_id=invited, as_itself=True)
+            except HomeserverError:
+                logger.warning("Could not join %s on invite from %s", room_id, inviter, exc_info=True)
+            return True
     try:
         await homeserver.join_room(room_id, as_user_id=invited)
     except HomeserverError:

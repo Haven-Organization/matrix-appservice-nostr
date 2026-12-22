@@ -1,6 +1,7 @@
 """Profile Rooms, and the other rooms every user of the bridge has.
 
-Each Nostr ID has a Profile Room: a room the bot creates and administers,
+Each Nostr ID has a Profile Room: a room the bot creates and administers
+(the owner's domain bot when they have one, ``bridge.domain_bots``),
 whose name, topic, avatar and banner are the ID's Nostr profile, and (from
 step 3 of the build order) whose owner's messages are its posts. It is an
 MSC4501 profile room owned by the user, as in the sibling bridges.
@@ -17,7 +18,7 @@ import logging
 
 from fastapi import FastAPI
 
-from bridge import domains
+from bridge import domain_bots, domains
 from bridge.homeserver_client import HomeserverError
 from bridge.inviting import creation_invites, invite_after_creation
 from bridge.messages import invite_to_room
@@ -29,7 +30,7 @@ from bridge.msc4501 import (
 from bridge.notifications import ensure_notifications_room
 from bridge.repository import NostrId
 from bridge.spaces import add_room_to_space, ensure_user_space, profile_room_space_order
-from bridge.users import bot_mxid, localpart
+from bridge.users import localpart
 
 logger = logging.getLogger(__name__)
 
@@ -65,11 +66,11 @@ async def create_profile_room(
             avatar_mxc = avatar if isinstance(avatar, str) and avatar.startswith("mxc://") else None
         except HomeserverError:
             pass
-    bot = bot_mxid(config)
-    # A user with a domain bot of their own is invited by it, once the room exists.
+    # The room is the owner's domain bot's when they have one.
+    bot = await domain_bots.bot_for_owner(app, owner)
     invite_now, invite_later = await creation_invites(app, bot, [owner])
-    room_id = await app.state.homeserver.create_room(
-        as_user_id=bot,
+    room_id = await domain_bots.create_room_as(
+        app, bot,
         name=None if profile and "m.room.name" in profile else await default_profile_name(app, nostr_id, first=first),
         invite=invite_now,
         avatar_mxc=avatar_mxc,
@@ -87,7 +88,7 @@ async def create_profile_room(
         ],
     )
     await app.state.repository.set_profile_room(nostr_id.id, room_id)
-    await invite_after_creation(app, room_id, invite_later, bot)
+    await invite_after_creation(app, room_id, invite_later, await domain_bots.acting_bot(app, room_id))
     from bridge.room_widget import add_widget_once
 
     await add_widget_once(app, room_id, nostr_id.matrix_user_id)

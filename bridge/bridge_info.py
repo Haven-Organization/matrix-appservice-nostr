@@ -14,7 +14,6 @@ import logging
 from fastapi import FastAPI
 
 from bridge.homeserver_client import HomeserverError
-from bridge.users import bot_mxid
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +25,11 @@ PROTOCOL_DISPLAY_NAME = "Nostr"
 async def send_bridge_info(app: FastAPI, *, room_id: str, pubkey: str) -> None:
     """Tag ``room_id`` as bridged to the Nostr key ``pubkey``. Best-effort,
     and a no-op where the state already says this."""
+    from bridge.domain_bots import acting_bot
+
     config = app.state.config
-    bot = bot_mxid(config)
+    # The bot in the room: its domain bot's when it is one's (bridge.domain_bots).
+    bot = await acting_bot(app, room_id)
     # The channel is only its ID: a name or avatar here would go stale,
     # and keeping it current costs state events on every profile edit.
     channel: dict = {"id": pubkey}

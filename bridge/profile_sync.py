@@ -40,6 +40,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from bridge.domain_bots import acting_bot
 from bridge.homeserver_client import HomeserverError
 from bridge.msc4501 import PROFILE_BANNER_STATE_TYPE
 from bridge.tasks import run_in_background
@@ -160,7 +161,7 @@ async def apply_state(app: FastAPI, room_id: str, wanted: dict[str, dict[str, An
 
     if not wanted:
         return set(), []
-    bot = bot_mxid(app.state.config)
+    bot = await acting_bot(app, room_id)
     state = await _state(app, room_id)
     have = _power_of(state, bot)
     theirs = _power_of(state, owner)
@@ -333,10 +334,11 @@ _PURPOSES = {"m.room.name": "the room's name", "m.room.avatar": "the room's avat
              PROFILE_BANNER_STATE_TYPE: "the room's banner", "m.room.topic": "the room's topic"}
 
 
-def power_note(app: FastAPI, needs_power: list[str]) -> str:
-    """What to tell the user when the bot can't set some of the profile."""
+async def power_note(app: FastAPI, room_id: str, needs_power: list[str]) -> str:
+    """What to tell the user when the bot in ``room_id`` (a domain bot's
+    own, ``bridge.domain_bots``) can't set some of the profile."""
     what = ", ".join(dict.fromkeys(_PURPOSES.get(t, t) for t in needs_power))
-    return (f"I can't change {what} here yet: give {bot_mxid(app.state.config)} a higher power level in the "
+    return (f"I can't change {what} here yet: give {await acting_bot(app, room_id)} a higher power level in the "
             "room's settings, then turn sync on again.")
 
 
@@ -371,7 +373,7 @@ async def handle_command(app: FastAPI, room_id: str, sender: str, argument: str)
     await set_on(app, room_id, True)
     needs_power = await apply_now(app, room_id)
     message = "Profile sync is on: this room's name, avatar and banner now follow its owner's Matrix profile."
-    await notice(app, room_id, message + (" " + power_note(app, needs_power) if needs_power else ""))
+    await notice(app, room_id, message + (" " + await power_note(app, room_id, needs_power) if needs_power else ""))
 
 
 # Sibling bridges granting each other power
@@ -463,7 +465,7 @@ async def _send_grant(app: FastAPI, room_id: str, joiner: str, owner: str, *, re
     when a power levels event was sent."""
     from bridge.room_links import _state
 
-    bot = bot_mxid(app.state.config)
+    bot = await acting_bot(app, room_id)
     try:
         state = await _state(app, room_id)
     except HomeserverError:
@@ -523,7 +525,7 @@ async def on_sibling_join(app: FastAPI, event: dict[str, Any]) -> None:
     owner = await _owner(app, room_id)
     if owner is None or await _invited_by(app, event) != owner:
         return
-    bot = bot_mxid(app.state.config)
+    bot = await acting_bot(app, room_id)
     try:
         state = await _state(app, room_id)
     except HomeserverError:
@@ -548,7 +550,7 @@ async def wait_for_sibling_grant(app: FastAPI, room_id: str, types: list[str]) -
     makes when this bot joins on the owner's invite."""
     from bridge.room_links import _power_of, _state
 
-    bot = bot_mxid(app.state.config)
+    bot = await acting_bot(app, room_id)
     siblings = sibling_bots(app.state.config)
     if not types or not siblings:
         return

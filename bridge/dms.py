@@ -1,8 +1,9 @@
 """Direct messages: NIP-17 private DMs (NIP-44 encrypted, NIP-59 gift
 wrapped), and legacy NIP-04 DMs received.
 
-One DM room per (local ID, remote account), created by the bot with the
-user and the account's ghost. A DM from a stranger arrives as an invite to
+One DM room per (local ID, remote account), created by the bot (the user's
+domain bot when they have one, ``bridge.domain_bots``) with the user and
+the account's ghost. A DM from a stranger arrives as an invite to
 a new room: the user can just decline, or have such requests screened
 (``bridge.dm_filters``, ``[dmfilter``).
 
@@ -71,8 +72,11 @@ async def ensure_dm_room(app: FastAPI, nostr_id: NostrId, remote: RemoteAccount)
     label = label or remote.nip05 or remotes.short_npub(remote.pubkey)
     if len(await repository.list_ids_for_user(nostr_id.matrix_user_id)) > 1:
         label = f"{label} ↔ {nostr_id.name}"
-    room_id = await homeserver.create_room(
-        as_user_id=bot_mxid(config),
+    from bridge import domain_bots
+
+    # The owner's domain bot's room when they have one; the ghost is the primary server's.
+    room_id = await domain_bots.create_room_as(
+        app, await domain_bots.bot_for_owner(app, nostr_id.matrix_user_id),
         name=label,
         topic=f"Nostr DMs with {remote.nip05 or remotes.short_npub(remote.pubkey)}, as {domains.handle(config, nostr_id.name)}",
         invite=[nostr_id.matrix_user_id, remote.ghost_user_id],

@@ -7,7 +7,9 @@ One call makes the ID (or upgrades the user's shadow ID in place, as
 - ``room_id`` empty: a new Profile Room, as ``[create profile`` makes
   (the bot creates it, so it can always set its state; the owner gets 99).
 - ``room_id`` given: that room is adopted, as ``[link <id> keep`` would,
-  once the widget has invited the bot (``link_bot``). The bot joins and
+  once the widget has invited the bot (``link_bot``: the user's domain bot
+  when they have one, recorded as that bot's room before it joins, so it
+  is the one acting there from then on). The bot joins and
   checks the room for itself, never trusting the widget: the room must say
   it is this user's profile room (MSC4501 ``profile_user_id`` naming them
   exactly), not be a space or encrypted, and have the user joined and
@@ -34,7 +36,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
-from bridge import domains, ids, profile_sync, shadow_ids
+from bridge import domain_bots, domains, ids, profile_sync, shadow_ids
 from bridge.admins import is_admin
 from bridge.homeserver_client import HomeserverError
 from bridge.messages import notice
@@ -50,13 +52,11 @@ _NAME_LIMIT = 100
 _BIO_LIMIT = 2000
 
 
-def link_bot(config: Any, user: str) -> str:
-    """The bot the widget invites into a room to be adopted. Always the
-    primary bot, for users of an additional domain too: a domain's own bot
-    greets its users, keeps their notifications room and invites them into
-    rooms, but Profile Rooms stay with the primary bot
-    (``bridge.domain_bots``)."""
-    return bot_mxid(config)
+async def link_bot(app: FastAPI, user: str) -> str:
+    """The bot the widget invites into a room to be adopted: the one that
+    runs ``user``'s Profile Rooms, their domain's own bot when they have
+    one, else the primary bot (``bridge.domain_bots.bot_for_owner``)."""
+    return await domain_bots.bot_for_owner(app, user)
 
 
 async def may_create(app: FastAPI, user: str) -> bool:
@@ -172,8 +172,7 @@ async def _room_in_use(app: FastAPI, user: str, room_id: str) -> None:
         raise Refused("That room is a Nostr DM; it can't be a Profile Room.")
 
 
-async def _bot_banned(app: FastAPI, room_id: str) -> bool:
-    bot = bot_mxid(app.state.config)
+async def _bot_banned(app: FastAPI, room_id: str, bot: str) -> bool:
     try:
         member = await app.state.homeserver.get_room_state(room_id, "m.room.member", bot, as_user_id=bot)
     except HomeserverError:
@@ -265,8 +264,9 @@ async def _new_profile(app: FastAPI, user: str, choice: dict[str, Any]) -> dict[
     room_id = choice["room_id"]
     if room_id:
         await _room_in_use(app, user, room_id)
-        if await _bot_banned(app, room_id):
-            raise Refused(f"{link_bot(app.state.config, user)} is banned from that room; unban it first.")
+        bot = await link_bot(app, user)
+        if await _bot_banned(app, room_id, bot):
+            raise Refused(f"{bot} is banned from that room; unban it first.")
     if choice["dry_run"]:
         return {"ok": True, "message": "Ready."}
     synced = None
@@ -335,11 +335,18 @@ async def _adopt(app: FastAPI, user: str, name: str, existing: NostrId | None, r
     from bridge.room_links import _attach, _current_profile, _state
 
     homeserver = app.state.homeserver
-    bot = bot_mxid(app.state.config)
+    bot = await link_bot(app, user)
+    recorded = bot != bot_mxid(app.state.config)
+    if recorded:
+        # Before it joins: everything done in the room as the bot from now
+        # on (here, and on its invite arriving) is done by the domain bot.
+        await domain_bots.record_room(app, room_id, bot)
     try:
         await homeserver.join_room(room_id, as_user_id=bot)
     except HomeserverError:
-        raise Refused(f"I couldn't join that room. Invite {link_bot(app.state.config, user)} to it first.")
+        if recorded:
+            await app.state.room_bots.forget(room_id)
+        raise Refused(f"I couldn't join that room. Invite {bot} to it first.")
     linked = False
     try:
         try:
@@ -376,6 +383,8 @@ async def _adopt(app: FastAPI, user: str, name: str, existing: NostrId | None, r
                 await homeserver.leave_room(room_id, as_user_id=bot)
             except HomeserverError:
                 logger.info("Could not leave %s again", room_id, exc_info=True)
+            if recorded:
+                await app.state.room_bots.forget(room_id)
     await _finish(app, user, nostr_id)
     message = _created_message(app, nostr_id, room_id, adopted=True)
     try:
@@ -386,7 +395,7 @@ async def _adopt(app: FastAPI, user: str, name: str, existing: NostrId | None, r
     answer: dict[str, Any] = {"ok": True, "message": message, "room_id": room_id, "id": nostr_id.name}
     if needs_power:
         answer["needs_power"] = needs_power
-        answer["message"] = message + " " + profile_sync.power_note(app, needs_power)
+        answer["message"] = message + " " + await profile_sync.power_note(app, room_id, needs_power)
     return answer
 
 
@@ -405,5 +414,5 @@ async def sync_now(app: FastAPI, user: str, room_id: str) -> dict[str, Any]:
         room_id = nostr_id.profile_room_id
     needs_power = await profile_sync.apply_now(app, room_id)
     if needs_power:
-        return {"ok": True, "message": profile_sync.power_note(app, needs_power), "needs_power": needs_power}
+        return {"ok": True, "message": await profile_sync.power_note(app, room_id, needs_power), "needs_power": needs_power}
     return {"ok": True, "message": "Your profile is up to date."}

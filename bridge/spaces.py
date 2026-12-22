@@ -2,8 +2,8 @@
 manages for them: the Profile Room of each of their IDs, their
 notifications room, and (later) the rooms of accounts they follow.
 
-One space per Matrix user, created the first time it's needed. The bot is
-its creator and the user sits one level below (99), as in a Profile Room,
+One space per Matrix user, created the first time it's needed. The bot (the
+user's domain bot when they have one, ``bridge.domain_bots``) is its creator and the user sits one level below (99), as in a Profile Room,
 so the bot can always re-invite them.
 """
 
@@ -39,12 +39,14 @@ async def ensure_user_space(app: FastAPI, matrix_user_id: str) -> str | None:
     if existing is not None:
         return existing
     config = app.state.config
+    from bridge import domain_bots
     from bridge.inviting import creation_invites, invite_after_creation
 
-    invite_now, invite_later = await creation_invites(app, bot_mxid(config), [matrix_user_id])
+    bot = await domain_bots.bot_for_owner(app, matrix_user_id)
+    invite_now, invite_later = await creation_invites(app, bot, [matrix_user_id])
     try:
-        room_id = await app.state.homeserver.create_room(
-            as_user_id=bot_mxid(config),
+        room_id = await domain_bots.create_room_as(
+            app, bot,
             name=config.bridge.space_name,
             invite=invite_now,
             avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
@@ -55,7 +57,7 @@ async def ensure_user_space(app: FastAPI, matrix_user_id: str) -> str | None:
         logger.warning("Could not create a space for %s", matrix_user_id, exc_info=True)
         return None
     await repository.set_user_space(matrix_user_id, room_id)
-    await invite_after_creation(app, room_id, invite_later, bot_mxid(config))
+    await invite_after_creation(app, room_id, invite_later, await domain_bots.acting_bot(app, room_id))
     logger.info("Created space %s for %s", room_id, matrix_user_id)
     return room_id
 
@@ -68,9 +70,12 @@ async def add_room_to_space(app: FastAPI, matrix_user_id: str, child_room_id: st
         return
     homeserver = app.state.homeserver
     config = app.state.config
+    from bridge import domain_bots
+
     bot = bot_mxid(config)
-    via = [config.homeserver.server_name]
-    content: dict = {"via": via}
+    # Servers in each room: the server of the bot there (a domain bot's
+    # rooms, bridge.domain_bots), then the bridge's own.
+    content: dict = {"via": domain_bots.via(config, await domain_bots.acting_bot(app, child_room_id))}
     if order is not None:
         content["order"] = order
     try:
@@ -80,9 +85,10 @@ async def add_room_to_space(app: FastAPI, matrix_user_id: str, child_room_id: st
         return
     # The child's pointer back to its space, which some clients use for
     # breadcrumbs. Not what makes it appear in the space.
+    parent_via = domain_bots.via(config, await domain_bots.acting_bot(app, space_room_id))
     try:
         await homeserver.send_state_event(
-            child_room_id, "m.space.parent", {"via": via, "canonical": True}, as_user_id=bot, state_key=space_room_id
+            child_room_id, "m.space.parent", {"via": parent_via, "canonical": True}, as_user_id=bot, state_key=space_room_id
         )
     except HomeserverError:
         logger.info("Could not set m.space.parent on %s", child_room_id, exc_info=True)
@@ -127,9 +133,12 @@ async def replace_user_space(app: FastAPI, matrix_user_id: str) -> str:
     }
     from bridge.inviting import creation_invites, invite_after_creation
 
-    invite_now, invite_later = await creation_invites(app, bot, [matrix_user_id])
-    new_space = await homeserver.create_room(
-        as_user_id=bot,
+    from bridge import domain_bots
+
+    creator = await domain_bots.bot_for_owner(app, matrix_user_id)
+    invite_now, invite_later = await creation_invites(app, creator, [matrix_user_id])
+    new_space = await domain_bots.create_room_as(
+        app, creator,
         name=config.bridge.space_name,
         invite=invite_now,
         avatar_mxc=config.bridge.space_avatar_mxc or config.appservice.bot_avatar_mxc,
@@ -137,7 +146,7 @@ async def replace_user_space(app: FastAPI, matrix_user_id: str) -> str:
         power_level_users={matrix_user_id: 99},
     )
     await repository.set_user_space(matrix_user_id, new_space)
-    await invite_after_creation(app, new_space, invite_later, bot)
+    await invite_after_creation(app, new_space, invite_later, await domain_bots.acting_bot(app, new_space))
     for child, content in children.items():
         await add_room_to_space(app, matrix_user_id, child, order=content.get("order"))
         try:

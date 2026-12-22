@@ -351,7 +351,7 @@ Commands that change what a room or an identity is, in ways that are hard to und
 
 ### `[link <number or id> [keep]`
 
-Makes an existing room the ID's Profile Room. Invite the bot to the room first, then send the command there. Reply **confirm** to the bot's message to go ahead.
+Makes an existing room the ID's Profile Room. Invite the bot to the room first (on a domain with a bot of its own, that domain's bot), then send the command there. Reply **confirm** to the bot's message to go ahead.
 
 - You must be an admin of the room (power level 100). The bot needs a power level high enough to change the room's name, topic, avatar and the bridge's own state (50 in most rooms). If it doesn't have that, nothing is linked: the bot says which level it needs, what it can't do without it, and the exact command to send again once you've raised its level. That's checked again when you confirm.
 - The room can't be encrypted, a space, your notifications room, or another ID's Profile Room.

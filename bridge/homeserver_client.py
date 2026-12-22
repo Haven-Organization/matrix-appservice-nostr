@@ -309,13 +309,17 @@ class HomeserverClient:
             room_id=room_id,
         )
 
-    async def join_room(self, room_id: str, *, as_user_id: str, timeout: float | None = None) -> None:
+    async def join_room(
+        self, room_id: str, *, as_user_id: str, timeout: float | None = None, as_itself: bool = False
+    ) -> None:
         """``timeout``: seconds to wait, in place of the client's default (a
-        big space can take the homeserver longer)."""
+        big space can take the homeserver longer). ``as_itself``: the
+        primary bot joins even a room a domain bot acts in, in place of
+        that domain bot (see ``acting_user``)."""
         extra = await self.join_content(as_user_id) if self.join_content else {}
         await self._request(
             "POST", f"/_matrix/client/v3/join/{quote(room_id, safe='')}", as_user_id=as_user_id, json_body=extra or None,
-            room_id=room_id, timeout=timeout,
+            room_id=None if as_itself else room_id, timeout=timeout,
         )
 
     async def leave_room(self, room_id: str, *, as_user_id: str) -> None:

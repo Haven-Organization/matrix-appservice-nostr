@@ -151,14 +151,17 @@ def _rank(app: FastAPI) -> int:
 async def _related(app: FastAPI, room_id: str, event_id: str, *, ours: bool = False) -> list[dict[str, Any]]:
     """The thread replies and announcements under the post, from the other
     bridges sharing copies (and this one's own, with ``ours``)."""
-    others = set(_bridges(app)) - (set() if ours else {bot_mxid(app.state.config)})
+    config = app.state.config
+    # This bridge's own: its bot's, or a domain bot's (bridge.domain_bots).
+    others = {b for b in _bridges(app) if not is_bot(config, b)}
     found: list[dict[str, Any]] = []
     for rel_type in (ANNOUNCE_TYPE, "m.thread"):
         try:
             page = await app.state.homeserver.get_relations(room_id, event_id, rel_type, as_user_id=bot_mxid(app.state.config))
         except HomeserverError:
             continue
-        found += [e for e in page.get("chunk") or [] if e.get("sender") in others]
+        found += [e for e in page.get("chunk") or []
+                  if e.get("sender") in others or (ours and is_bot(config, e.get("sender") or ""))]
     return found
 
 
@@ -205,7 +208,7 @@ async def _upload_without_asking(app: FastAPI, room_id: str, event: dict[str, An
     (only a failure is said in the room)."""
     event_id = event.get("event_id", "")
     file = encrypted_file(_media_part(event.get("content") or {}))
-    if file is not None and set(_bridges(app)) - {bot_mxid(app.state.config)}:
+    if file is not None and {b for b in _bridges(app) if not is_bot(app.state.config, b)}:
         await announce(app, room_id, event_id, {}, file, None)
     await _confirmed(app, room_id, event.get("sender", ""), {"event_id": event_id}, quiet=True)
 
@@ -245,7 +248,7 @@ async def maybe_claim_answer(request: Any, event: dict[str, Any]) -> bool:
     from bridge.confirm import _first_line_after_fallback, _reply_target, is_confirm_reaction
 
     app = request.app
-    others = set(_bridges(app)) - {bot_mxid(app.state.config)}
+    others = {b for b in _bridges(app) if not is_bot(app.state.config, b)}
     content = event.get("content") or {}
     always = False
     if event.get("type") == "m.reaction":
@@ -264,7 +267,8 @@ async def maybe_claim_answer(request: Any, event: dict[str, Any]) -> bool:
     except HomeserverError:
         return False
     asked = (question or {}).get("content") or {}
-    if always and (question or {}).get("sender") in others | {bot_mxid(app.state.config)}:
+    asker = (question or {}).get("sender") or ""
+    if always and (asker in others or is_bot(app.state.config, asker)):
         field = asked.get(PROMPT_FIELD)
         post_id = field.get("prompt_for") if isinstance(field, dict) else None
         if isinstance(post_id, str):

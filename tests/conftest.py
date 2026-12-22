@@ -132,8 +132,9 @@ class FakeHomeserver(HomeserverClient):
         self.invites.append((room_id, user_id))
         self.invited_by.append((room_id, user_id, await self.acting_user(room_id, as_user_id)))
 
-    async def join_room(self, room_id, *, as_user_id, timeout=None):
-        as_user_id = await self.acting_user(room_id, as_user_id)
+    async def join_room(self, room_id, *, as_user_id, timeout=None, as_itself=False):
+        if not as_itself:
+            as_user_id = await self.acting_user(room_id, as_user_id)
         self.joined.append((room_id, as_user_id))
         self._room(room_id)["members"].add(as_user_id)
 
@@ -249,6 +250,7 @@ class FakeHomeserver(HomeserverClient):
         return f"$redaction{next(self._ids)}"
 
     async def leave_room(self, room_id, *, as_user_id):
+        as_user_id = await self.acting_user(room_id, as_user_id)
         self._room(room_id)["members"].discard(as_user_id)
         self.left.append((room_id, as_user_id))
 

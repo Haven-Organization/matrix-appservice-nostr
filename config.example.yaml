@@ -20,8 +20,8 @@ bridge:
   #     public_base_url: https://nostr.example.com
   #     matrix_server_name: example.com
   #     # Optional: the tokens of a second registration for this domain's own
-  #     # bot (@<bot_localpart>:<matrix_server_name>), which then greets and
-  #     # answers its users, granted ones of other homeservers included. See INSTALL.md.
+  #     # bot (@<bot_localpart>:<matrix_server_name>), which then greets its users,
+  #     # granted ones included, and runs their own rooms. See INSTALL.md.
   #     as_token: <a long random string>
   #     hs_token: <another long random string>
   #     # Whether matrix_server_name is another name of this same homeserver,
@@ -143,9 +143,9 @@ appservice:
   # Commands start with this: "[help". Must differ from any other bot in the
   # same rooms (matrix-appservice-activitypub uses ";", matrix-appservice-atproto "]").
   command_prefix: "["
-  # Other bots sharing rooms with this one, like the sibling bridges: their
-  # command prefixes and MXIDs. Messages meant for them are never published
-  # to Nostr.
+  # Other bots sharing rooms with this one, like the sibling bridges (their
+  # additional domains' bots too): their command prefixes and MXIDs. Messages
+  # meant for them are never published to Nostr.
   # other_command_prefixes: [";", "]"]
   # other_bot_users: ["@apbot:example.org", "@atprotobot:example.org"]
   # Their ghosts, as regexes over the whole MXID (see their registrations):

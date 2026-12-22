@@ -246,7 +246,9 @@ async def _member(request: Request, room_id: str) -> str:
     except HomeserverError:
         member = None
     if (member or {}).get("membership") != "join":
-        raise HTTPException(403, f"You and {bot_mxid(request.app.state.config)} both need to be in that room.")
+        from bridge.domain_bots import acting_bot
+
+        raise HTTPException(403, f"You and {await acting_bot(request.app, room_id)} both need to be in that room.")
     return user
 
 
@@ -429,7 +431,7 @@ async def _default_profile(app, user: str, owned) -> dict[str, Any]:
     from bridge.profile_sync import global_profile
 
     answer["matrix"] = await global_profile(app, user) if access == "eligible" else None
-    answer["link_bot"] = link_bot(config, user)
+    answer["link_bot"] = await link_bot(app, user)
     answer["create_v2"] = True
     # Sibling bridges' bots, trusted to grant the bot power in a room.
     answer["sibling_bots"] = list(config.appservice.other_bot_users)

@@ -355,7 +355,6 @@ def _power(state: list[dict], levels: dict) -> tuple[Any, list[str]]:
 
 async def _refresh(app: FastAPI, post_id: str, *, interaction: bool) -> None:
     from bridge.homeserver_client import HomeserverError
-    from bridge.users import bot_mxid
 
     config = app.state.config
     homeserver = app.state.homeserver
@@ -364,7 +363,10 @@ async def _refresh(app: FastAPI, post_id: str, *, interaction: bool) -> None:
         return
     if await app.state.repository.get_id_by_pubkey(row.pubkey) is not None:
         return  # one of ours: its reactions come to this bridge anyway
-    bot = bot_mxid(config)
+    from bridge.domain_bots import acting_bot
+
+    # The bot in the post's room (a domain bot's, in one of its user's rooms).
+    bot = await acting_bot(app, row.room_id)
     try:
         latest = await homeserver.latest_relation(
             row.room_id, row.matrix_event_id, "m.reference", COUNTS_EVENT_TYPE, as_user_id=bot

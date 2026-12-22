@@ -1,7 +1,8 @@
 """``[play`` and the Games room: where a user's webxdc games open.
 
 ``[play``, sent as a reply to a game post in any room, opens that game in
-the sender's Games room: a room per Matrix user, made the first time, filed
+the sender's Games room: a room per Matrix user (made by their domain bot
+when they have one, ``bridge.domain_bots``), made the first time, filed
 in their space, and re-invited to if they left. The room has one game
 widget at a time; ``[play`` on another game replaces it (the game's state is
 on Nostr, so nothing is lost). The widget is centred
@@ -48,19 +49,22 @@ async def ensure_games_room(app: FastAPI, matrix_user_id: str) -> tuple[str | No
     if existing:
         return existing, False
     config = app.state.config
+    from bridge import domain_bots
     from bridge.inviting import creation_invites, invite_after_creation
 
-    invite_now, invite_later = await creation_invites(app, bot_mxid(config), [matrix_user_id])
+    # The user's domain bot's room when they have one.
+    creator = await domain_bots.bot_for_owner(app, matrix_user_id)
+    invite_now, invite_later = await creation_invites(app, creator, [matrix_user_id])
     try:
-        room_id = await app.state.homeserver.create_room(
-            as_user_id=bot_mxid(config), name=GAMES_ROOM_NAME, invite=invite_now, preset="private_chat",
+        room_id = await domain_bots.create_room_as(
+            app, creator, name=GAMES_ROOM_NAME, invite=invite_now, preset="private_chat",
             avatar_mxc=hub_avatar(config), power_level_users={matrix_user_id: 50},
         )
     except HomeserverError:
         logger.warning("Could not create a Games room for %s", matrix_user_id, exc_info=True)
         return None, False
     await repository.set_state(key, room_id)
-    await invite_after_creation(app, room_id, invite_later, bot_mxid(config))
+    await invite_after_creation(app, room_id, invite_later, await domain_bots.acting_bot(app, room_id))
     await add_room_to_space(app, matrix_user_id, room_id)
     try:
         await ensure_hub(app, room_id)
