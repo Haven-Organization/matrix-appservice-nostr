@@ -508,7 +508,8 @@ Applied to every event from a non-local author:
   is a classic bot wave. A hash of the content, kept **in memory only** and
   forgotten after the window, catches it. Nothing is stored.
 - **Keyword/regex lists** (`nostr.spam_patterns`), empty by default, for
-  operators who want them.
+  operators who want them. A DM's text is checked too, once its gift wrap
+  is opened, as are the scam patterns below for a stranger's DM.
 - **Bot tells, strangers only**: a reply to someone here written less than
   `stranger_fast_reply_seconds` (60) after their post (on one server's
   data every such reply was a bot, and the fastest person took 84 s), or a

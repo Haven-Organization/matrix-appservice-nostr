@@ -622,17 +622,23 @@ class SpamGuard:
             return self._policy(event)
         return ACCEPT
 
-    async def check_unwrapped_sender(self, pubkey: str, tier: Tier) -> Verdict:
-        """Judge a DM's real sender, known only once its gift wrap is
-        opened. Proof-of-work can't apply (the rumor the sender wrote is
-        unsigned), so under a "pow" policy a stranger's DM still arrives,
-        as an invite the user is free to decline."""
+    async def check_unwrapped_sender(self, pubkey: str, tier: Tier, content: str = "") -> Verdict:
+        """Judge a DM's real sender and its text (``content``), known only
+        once its gift wrap is opened. The text answers to ``spam_patterns``,
+        and a stranger's to the scam patterns, as a post would. Proof-of-work
+        can't apply (the rumor the sender wrote is unsigned), so under a
+        "pow" policy a stranger's DM still arrives, as an invite the user is
+        free to decline."""
         if tier is Tier.LOCAL:
             return ACCEPT
         if await self.active_ban("pubkey", pubkey) is not None:
             return Verdict(False, "blocked", "this key is banned here")
         if not self.config.enabled:
             return ACCEPT
+        if any(pattern.search(content) for pattern in self._patterns):
+            return await self._reject("blocked", "content matches a spam pattern", pubkey=pubkey, ip=None)
+        if tier is Tier.STRANGER and _LINK_RE.search(content) and any(p.search(content) for p in self._scam_patterns):
+            return await self._reject("blocked", "looks like a crypto giveaway scam", pubkey=pubkey, ip=None)
         limiter = self._trusted_pubkey_events if tier is Tier.TRUSTED else self._pubkey_events
         if not limiter.take(pubkey, self._now()):
             return await self._reject("rate-limited", "too many messages from this key", pubkey=pubkey, ip=None)

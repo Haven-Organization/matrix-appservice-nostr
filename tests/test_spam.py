@@ -521,6 +521,21 @@ async def test_unwrapped_sender() -> None:
     assert (await guard.check_unwrapped_sender(sender, Tier.TRUSTED)).prefix == "blocked"
 
 
+async def test_unwrapped_text() -> None:
+    guard, store, _ = make_guard(spam_patterns=(r"(?i)\bhttps?://(?:www\.)?u\.to/",))
+    sender = secp256k1.public_key(key("dm")).hex()
+    lure = "Check it before I change my mind. https://u.to/abc"
+    assert (await guard.check_unwrapped_sender(sender, Tier.STRANGER, lure)).message == "content matches a spam pattern"
+    assert (await guard.check_unwrapped_sender(sender, Tier.TRUSTED, lure)).prefix == "blocked"
+    assert (await guard.check_unwrapped_sender(sender, Tier.LOCAL, lure)).ok
+    assert (await guard.check_unwrapped_sender(sender, Tier.STRANGER, "see https://example.org/u.to")).ok
+    # The scam patterns are for strangers' links only, as in posts.
+    scam = "Claim your airdrop https://example.org"
+    assert (await guard.check_unwrapped_sender(sender, Tier.STRANGER, scam)).message == "looks like a crypto giveaway scam"
+    assert (await guard.check_unwrapped_sender(sender, Tier.TRUSTED, scam)).ok
+    assert (await guard.check_unwrapped_sender(sender, Tier.STRANGER, "Claim your airdrop")).ok
+
+
 # -- memory -----------------------------------------------------------------------------------------
 
 

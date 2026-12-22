@@ -127,7 +127,10 @@ async def receive_dm(app: FastAPI, raw: dict[str, Any], *, origin: str, ip: str 
         if guard is not None and origin in ("relay", "subscription") and sender != local.pubkey:
             from bridge.inbound import _tier
 
-            verdict = await guard.check_unwrapped_sender(sender, await _tier(app, sender))
+            content = rumor.get("content")
+            verdict = await guard.check_unwrapped_sender(
+                sender, await _tier(app, sender), content if isinstance(content, str) else ""
+            )
             if not verdict.ok:
                 return IngestResult(False, verdict.reply)
         if await repository.is_blocked_by_any(sender, [local.id]):
