@@ -111,7 +111,7 @@ Makes a new Profile Room for an ID that has none (after `[unlink`), starting fro
 
 Lets other Matrix users, from this homeserver or any other, post as the room's ID from that room. `[posters` lists them (anyone in the room can ask); `add` and `remove` are for the ID's owner or a bridge admin. Someone added who isn't in the room is invited. You can't add yourself (the owner already posts as the ID) or the bridge's bot or ghosts.
 
-An allowed poster's messages in that room are handled exactly like the owner's: posts, replies, polls, media, reactions, votes and reposts all go out signed as the room's ID, never as their own. They can edit or delete only what they posted; the owner can still delete anything there. Nothing changes for them anywhere else. Removing someone stops it at once, and what they already posted stays. If the owner's ID is parked (a user of another homeserver without full access), its posters are parked too. Deleting the ID forgets its list.
+An allowed poster's messages in that room are handled exactly like the owner's: posts, replies, polls, media and votes all go out signed as the room's ID, never as their own. Their reactions are the exception: a like, an emoji reaction or a 🔁 repost is theirs, signed by their own ID (made for them if they have none), so the room's ID never likes or reposts something just because a poster reacted. They can edit or delete only what they posted; the owner can still delete anything there. Nothing changes for them anywhere else. Removing someone stops it at once, and what they already posted stays. If the owner's ID is parked (a user of another homeserver without full access), its posters are parked too. Deleting the ID forgets its list.
 
 ### `[sync profile [on|off]`
 

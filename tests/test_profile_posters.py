@@ -111,7 +111,9 @@ def test_a_posters_messages_go_out_as_the_room_id(client, homeserver, relay_pool
     assert run(client, client.app.state.repository.get_event, note.id) is not None
 
 
-def test_a_posters_reaction_is_the_room_ids(client, homeserver, relay_pool) -> None:
+def test_a_posters_reaction_is_their_own(client, homeserver, relay_pool) -> None:
+    # Only their posts and replies are the room's: a like is the poster's
+    # own, never signed as the room's ID.
     q, _alice, _raw, _remote, _mirrored = _followed_post(client, homeserver, relay_pool)
     room = q.profile_room_id
     command(client, f"[posters add {BOB}", room=room)
@@ -119,8 +121,7 @@ def test_a_posters_reaction_is_the_room_ids(client, homeserver, relay_pool) -> N
     shown = homeserver.messages(room)[-1]
     transact(client, homeserver._store(room, "m.reaction", {"m.relates_to": {
         "rel_type": "m.annotation", "event_id": shown["event_id"], "key": "👍"}}, BOB))
-    [reaction] = relay_pool.of_kind(7)
-    assert reaction.pubkey == q.pubkey
+    assert all(reaction.pubkey != q.pubkey for reaction in relay_pool.of_kind(7))
 
 
 def test_posters_edit_and_delete_only_their_own(client, homeserver, relay_pool) -> None:
