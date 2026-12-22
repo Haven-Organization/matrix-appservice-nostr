@@ -912,3 +912,56 @@ def test_a_linked_profile_rooms_invite_level_is_left_alone(client, homeserver):
     homeserver._store(room, "m.room.create", {}, "@q:example.org", "")
     assert not run(client, resync_invite_level, client.app, room)
     assert homeserver.state_of(room, "m.room.power_levels")["invite"] == 0
+
+
+def test_a_shared_notifications_room_is_listed_and_never_replaced() -> None:
+    from types import SimpleNamespace
+
+    from bridge.notifications import SharedRoomError, replace_notifications_room
+    from bridge.sqlite_repository import SqliteBridgeRepository
+
+    async def run() -> None:
+        repository = SqliteBridgeRepository(":memory:")
+        await repository.set_user_notifications_room("@a:example.org", "!shared:example.org")
+        await repository.set_user_notifications_room("@b:example.com", "!shared:example.org")
+        assert await repository.get_notifications_room_owners("!shared:example.org") == [
+            "@a:example.org",
+            "@b:example.com",
+        ]
+        app = SimpleNamespace(state=SimpleNamespace(repository=repository, homeserver=None, config=parse_config(raw_config())))
+        try:
+            await replace_notifications_room(app, "@a:example.org")
+        except SharedRoomError:
+            pass
+        else:
+            raise AssertionError("a shared room was replaced")
+
+    asyncio.run(run())
+
+
+def test_an_old_database_lets_notifications_rooms_be_shared(tmp_path) -> None:
+    import sqlite3
+
+    from bridge.sqlite_repository import SqliteBridgeRepository
+
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE user_rooms (matrix_user_id TEXT PRIMARY KEY, space_room_id TEXT UNIQUE, "
+        "notifications_room_id TEXT UNIQUE)"
+    )
+    conn.execute("INSERT INTO user_rooms VALUES ('@a:example.org', '!space:example.org', '!shared:example.org')")
+    conn.commit()
+    conn.close()
+
+    async def run() -> None:
+        repository = SqliteBridgeRepository(path)
+        await repository.set_user_notifications_room("@b:example.com", "!shared:example.org")
+        assert await repository.get_notifications_room_owners("!shared:example.org") == [
+            "@a:example.org",
+            "@b:example.com",
+        ]
+        rooms = await repository.get_user_rooms("@a:example.org")
+        assert rooms.space_room_id == "!space:example.org"
+
+    asyncio.run(run())

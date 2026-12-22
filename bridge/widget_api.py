@@ -532,12 +532,14 @@ async def _replace_space(request: Request, user: str) -> JSONResponse:
 
 
 async def _replace_notifications(request: Request, user: str) -> JSONResponse:
-    from bridge.notifications import replace_notifications_room
+    from bridge.notifications import SharedRoomError, replace_notifications_room
 
     try:
         new_room = await replace_notifications_room(request.app, user)
     except LookupError as exc:
         raise HTTPException(404, "There is no notifications room to replace yet.") from exc
+    except SharedRoomError as exc:
+        raise HTTPException(409, "This notifications room is shared by several people, so it can't be replaced.") from exc
     except HomeserverError as exc:
         raise HTTPException(502, "The homeserver refused that; try again.") from exc
     return JSONResponse({"ok": True, "room_id": new_room})

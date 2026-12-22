@@ -82,7 +82,9 @@ CREATE TABLE IF NOT EXISTS retired_ids (
 CREATE TABLE IF NOT EXISTS user_rooms (
     matrix_user_id TEXT PRIMARY KEY,
     space_room_id TEXT UNIQUE,
-    notifications_room_id TEXT UNIQUE
+    -- Not unique: one notifications room may be shared (the same person's
+    -- accounts on two homeservers, say).
+    notifications_room_id TEXT
 );
 
 -- The relay index: every Nostr event the bridge holds, minus its content.
@@ -284,6 +286,46 @@ CREATE INDEX IF NOT EXISTS mirrored_events_nostr ON mirrored_events (nostr_id);
 # Run on every startup, after the schema is in place.
 _STARTUP_FIXUPS: tuple[str, ...] = ()
 
+
+def _share_notifications_rooms(conn: sqlite3.Connection) -> None:
+    """Databases made before notifications rooms could be shared have
+    ``notifications_room_id`` UNIQUE, which SQLite can only drop by
+    rebuilding the table."""
+    leftover = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_rooms_new'"
+    ).fetchone()
+    if leftover:
+        # An earlier rebuild was cut off after its old table was dropped
+        # (one cut off sooner was rolled back whole): its rows are here.
+        conn.executescript(
+            """
+            BEGIN;
+            INSERT OR IGNORE INTO user_rooms (matrix_user_id, space_room_id, notifications_room_id)
+                SELECT matrix_user_id, space_room_id, notifications_room_id FROM user_rooms_new;
+            DROP TABLE user_rooms_new;
+            COMMIT;
+            """
+        )
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_rooms'").fetchone()
+    if not row or "notifications_room_id TEXT UNIQUE" not in row[0]:
+        return
+    # One transaction, so a crash leaves either the old table or the new.
+    conn.executescript(
+        """
+        BEGIN;
+        CREATE TABLE user_rooms_new (
+            matrix_user_id TEXT PRIMARY KEY,
+            space_room_id TEXT UNIQUE,
+            notifications_room_id TEXT
+        );
+        INSERT INTO user_rooms_new (matrix_user_id, space_room_id, notifications_room_id)
+            SELECT matrix_user_id, space_room_id, notifications_room_id FROM user_rooms;
+        DROP TABLE user_rooms;
+        ALTER TABLE user_rooms_new RENAME TO user_rooms;
+        COMMIT;
+        """
+    )
+
 _ID_COLUMNS = (
     "id, name, matrix_user_id, pubkey, secret_key, key_origin, bunker_uri, profile_room_id, created_at, renamed_at, "
     "client_key, room_unlinked"
@@ -324,6 +366,7 @@ class SqliteBridgeRepository:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.executescript(_SCHEMA)
+        _share_notifications_rooms(self._conn)
         for table, column, definition in _ADDED_COLUMNS:
             existing = {row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")}
             if column not in existing:
@@ -558,6 +601,16 @@ class SqliteBridgeRepository:
 
     async def get_notifications_room_owner(self, room_id: str) -> str | None:
         return await self._user_room_owner("notifications_room_id", room_id)
+
+    async def get_notifications_room_owners(self, room_id: str) -> list[str]:
+        def query(conn: Any) -> list[str]:
+            rows = conn.execute(
+                "SELECT matrix_user_id FROM user_rooms WHERE notifications_room_id = ? ORDER BY matrix_user_id",
+                (room_id,),
+            ).fetchall()
+            return [row[0] for row in rows]
+
+        return await self._run(query)
 
     async def get_space_owner(self, room_id: str) -> str | None:
         return await self._user_room_owner("space_room_id", room_id)

@@ -73,6 +73,8 @@ class PostgresBridgeRepository(SqliteBridgeRepository):
         try:
             cursor = conn.cursor()
             cursor.execute(postgres_schema())
+            # Notifications rooms may be shared now (see the SQLite schema).
+            cursor.execute("ALTER TABLE user_rooms DROP CONSTRAINT IF EXISTS user_rooms_notifications_room_id_key")
             for table, column, definition in _ADDED_COLUMNS:
                 definition = definition.replace("TEXT", 'TEXT COLLATE "C"')
                 cursor.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}")

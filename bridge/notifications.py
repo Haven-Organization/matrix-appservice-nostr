@@ -139,17 +139,24 @@ async def _create_notifications_room(app: FastAPI, matrix_user_id: str) -> str:
     return room_id
 
 
+class SharedRoomError(Exception):
+    """The notifications room is shared by several people."""
+
+
 async def replace_notifications_room(app: FastAPI, matrix_user_id: str) -> str:
     """Give the user a fresh notifications room in place of the one they
     have: notifications go to the new one from now on, and the old one is
     taken out of their space, tombstoned to point at it, and told so.
     Returns the new room's ID; raises ``HomeserverError`` if it can't be
-    made, and ``LookupError`` if they have no notifications room yet."""
+    made, ``LookupError`` if they have no notifications room yet, and
+    ``SharedRoomError`` if others share it (they would be left behind)."""
     homeserver = app.state.homeserver
     bot = bot_mxid(app.state.config)
     old_room = (await app.state.repository.get_user_rooms(matrix_user_id)).notifications_room_id
     if old_room is None:
         raise LookupError("no notifications room yet")
+    if len(await app.state.repository.get_notifications_room_owners(old_room)) > 1:
+        raise SharedRoomError("the notifications room is shared")
     new_room = await _create_notifications_room(app, matrix_user_id)
     link = f"https://matrix.to/#/{new_room}"
     try:
