@@ -660,8 +660,34 @@ def share_v5(event: dict[str, Any], original: dict[str, Any], recipe: dict[str, 
     return text, [*tags, *hashtag_tags(text)]
 
 
-SHARE_CONVERTERS = {1: share_v1, 2: share_v2, 3: share_v3, 4: share_v4, 5: share_v5}
-SHARE_VERSION = 5
+def share_v6(event: dict[str, Any], original: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    """v5, with an original that is itself a quote read as what its poster
+    wrote (``bridge.msc4501_records.post_view``), never its Matrix fallback
+    text (its own "reposted" heading, quoted text and matrix.to link)."""
+    from bridge.msc4501_records import post_view
+
+    return share_v5(event, post_view(original), recipe)
+
+
+def share_v7(event: dict[str, Any], original: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    """v6, but an original whose text is only a Matrix permalink (a
+    fediverse boost card, whose body is its link to the boosted post) is
+    shared as having no text."""
+    from bridge.msc4501_records import post_view
+
+    view = post_view(original)
+    content = view.get("content") or {}
+    body = content.get("body")
+    if isinstance(body, str) and _PERMALINK_RE.fullmatch(body.strip()):
+        bare = {**content, "body": content.get("filename") or ""}
+        for key in ("format", "formatted_body"):
+            bare.pop(key, None)
+        view = {**view, "content": bare}
+    return share_v5(event, view, recipe)
+
+
+SHARE_CONVERTERS = {1: share_v1, 2: share_v2, 3: share_v3, 4: share_v4, 5: share_v5, 6: share_v6, 7: share_v7}
+SHARE_VERSION = 7
 NOTE_VERSION = 9
 COMMENT_VERSION = 4
 

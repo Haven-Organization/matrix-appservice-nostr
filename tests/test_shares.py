@@ -187,4 +187,49 @@ def test_repost_carries_the_originals_hashtags(shared, homeserver, relay_pool) -
     [note] = relay_pool.of_kind(1)
     assert [list(t) for t in note.tags if t[0] == "t"] == [["t", "election"], ["t", "voting"]]
     row = shared.portal.call(shared.app.state.repository.get_event, note.id)
-    assert '"v":5' in row.source and shared.portal.call(rebuild, shared.app, row).event == note.to_dict()
+    assert '"v":7' in row.source and shared.portal.call(rebuild, shared.app, row).event == note.to_dict()
+
+
+def test_reposting_a_quote_post_shares_what_its_poster_wrote(shared, homeserver, relay_pool) -> None:
+    """The original is itself a quote: its body is the fallback (its own
+    "reposted" heading, the quoted text and a matrix.to link), which never
+    reaches Nostr. Only what its poster wrote does."""
+    send(shared, message("[create profile"))
+    [q] = ids_of(shared)
+    inner = fedi_post(homeserver, image=False, text="Rip Clint Eastwood")
+    inner_link = f"https://matrix.to/#/{FEDI_ROOM}/{inner['event_id']}?via=example.org"
+    content = {
+        "msgtype": "m.text", "external_url": POST_URL,
+        "body": f"The man with no name\n\n🔁 reposted @joebravo77@example.org's post:\n> Rip Clint Eastwood\n{inner_link}",
+        "org.matrix.msc4501.social.body": "The man with no name",
+        RELATION: {**relation_to(inner), "content_inline": False},
+    }
+    original = homeserver._store(FEDI_ROOM, "m.room.message", content, FEDI_GHOST)
+    permalink = f"https://matrix.to/#/{FEDI_ROOM}/{original['event_id']}?via=example.org"
+    send(shared, homeserver._store(q.profile_room_id, "m.room.message", {
+        "msgtype": "m.text", "body": permalink, RELATION: relation_to(original),
+        "com.beeper.per_message_profile": {"id": "@q:example.org", "displayname": "q"}}, FEDI_BOT))
+    [note] = relay_pool.of_kind(1)
+    assert note.content.split("\n\n") == ["🔁 reposted JoeBravo77's post:", "The man with no name", f"RT: {POST_URL}"]
+    assert "matrix.to" not in note.content
+
+
+def test_reposting_a_boost_never_shares_its_matrix_link(shared, homeserver, relay_pool) -> None:
+    """The original is a fediverse boost card: its body is only its
+    matrix.to link to the boosted post, which no Nostr note should carry."""
+    send(shared, message("[create profile"))
+    [q] = ids_of(shared)
+    boosted = fedi_post(homeserver)
+    boosted_link = f"https://matrix.to/#/{FEDI_ROOM}/{boosted['event_id']}?via=example.org"
+    boost = homeserver._store(FEDI_ROOM, "m.room.message", {
+        "msgtype": "m.image", "body": boosted_link, "filename": "d2bc.png", "url": boosted["content"]["url"],
+        "info": {"mimetype": "image/png", "w": 76, "h": 96}, "external_url": POST_URL,
+        RELATION: relation_to(boosted)}, FEDI_GHOST)
+    permalink = f"https://matrix.to/#/{FEDI_ROOM}/{boost['event_id']}?via=example.org"
+    send(shared, homeserver._store(q.profile_room_id, "m.room.message", {
+        "msgtype": "m.image", "body": permalink, "filename": "d2bc.png", "url": boosted["content"]["url"],
+        "org.matrix.msc4501.social.body": boosted_link, RELATION: relation_to(boost)}, "@q:example.org"))
+    [note] = relay_pool.of_kind(1)
+    assert "matrix.to" not in note.content
+    lines = note.content.split("\n\n")
+    assert lines[0] == "🔁 reposted JoeBravo77's post:" and lines[-1] == f"RT: {POST_URL}" and len(lines) == 3
