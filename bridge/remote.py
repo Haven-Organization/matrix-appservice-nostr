@@ -589,7 +589,7 @@ async def _dress_room(
             ),
             replace=True,
         )
-    await send_bridge_info(app, room_id=room, pubkey=remote.pubkey)
+    await send_bridge_info(app, room_id=room, pubkey=remote.pubkey, tidy=True)
 
 
 # -- rooms ----------------------------------------------------------------------------

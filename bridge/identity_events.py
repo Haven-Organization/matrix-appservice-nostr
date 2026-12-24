@@ -274,7 +274,7 @@ async def _sync_identity(app: FastAPI, nostr_id: NostrId) -> list[Event]:
             if event is not None:
                 published.append(event)
         if not mirrored:
-            await send_bridge_info(app, room_id=nostr_id.profile_room_id, pubkey=nostr_id.pubkey)
+            await send_bridge_info(app, room_id=nostr_id.profile_room_id, pubkey=nostr_id.pubkey, tidy=True)
 
     lists = [
         (RELAY_LIST_KIND, relay_list_tags(app, nostr_id), "relay list"),

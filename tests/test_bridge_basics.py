@@ -326,6 +326,8 @@ def test_bridge_info_ignores_old_channel_name_and_avatar() -> None:
     assert _same(content, content) and _same(old, content)
     assert not _same(None, content)
     assert not _same({**old, "channel": {"id": "cd" * 32, "displayname": "q"}}, content)
+    # On a profile change (tidy) they are dropped, once.
+    assert not _same(old, content, tidy=True) and _same(content, content, tidy=True)
 
 
 def test_messages_carry_an_empty_mentions_by_default() -> None:
