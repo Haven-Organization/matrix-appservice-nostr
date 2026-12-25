@@ -45,7 +45,7 @@ from bridge.msc4501 import (
     SOCIAL_PROFILE_ROOM_TYPE,
     SOCIAL_PROFILE_USER_ID_POWER_LEVEL,
     SOCIAL_PROFILE_USER_ID_STATE_TYPE,
-    VERIFIED_CONNECTIONS_EVENT,
+    VERIFIED_CONNECTION_EVENT,
     profile_connections,
 )
 from bridge.nostr import event as nostr_event
@@ -258,22 +258,22 @@ async def apply_profile_connections(app: FastAPI, remote: RemoteAccount) -> None
 
 
 async def send_verified_connections(app: FastAPI, room_id: str, ghost: str, connections: list[dict]) -> None:
-    """The bot's copy of a ghost's connections in its profile room, which a
+    """The bot's copy of a ghost's connection in its profile room, which a
     client can trust where it can't trust a profile field. Skipped when
     already current. Keyed by the platform, so each bridge sharing a room
     vouches under its own key; a key starting with "@" is reserved for that
     user. Best-effort."""
     homeserver = app.state.homeserver
     bot = bot_mxid(app.state.config)
-    content = {"user_id": ghost, "connections": connections}
+    content = {"user_id": ghost, **connections[0]}
     try:
-        if await homeserver.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, PROTOCOL_ID, as_user_id=bot) == content:
+        if await homeserver.get_room_state(room_id, VERIFIED_CONNECTION_EVENT, PROTOCOL_ID, as_user_id=bot) == content:
             return
         await homeserver.send_state_event(
-            room_id, VERIFIED_CONNECTIONS_EVENT, content, as_user_id=bot, state_key=PROTOCOL_ID
+            room_id, VERIFIED_CONNECTION_EVENT, content, as_user_id=bot, state_key=PROTOCOL_ID
         )
     except HomeserverError:
-        logger.info("Could not send %s for %s in %s", VERIFIED_CONNECTIONS_EVENT, ghost, room_id, exc_info=True)
+        logger.info("Could not send %s for %s in %s", VERIFIED_CONNECTION_EVENT, ghost, room_id, exc_info=True)
 
 
 async def converge_all(app: FastAPI) -> None:

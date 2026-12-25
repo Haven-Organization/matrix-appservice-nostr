@@ -90,7 +90,7 @@ class BridgeSection:
     notifications_room_as_dm: bool = True
     # Give each ghost its Nostr account as an MSC4462/MSC4607 profile
     # connection (needs MSC4133 on the homeserver), and its profile room a
-    # bot-sent software.haven.verified_connections copy. Same setting as
+    # bot-sent software.haven.verified_connection copy. Same setting as
     # the sibling bridges.
     msc4607_profile_connections: bool = False
     # Whether a custom-emoji reaction from Nostr (NIP-30: ":name:" with an

@@ -310,7 +310,7 @@ Lists the current bans, manual and automatic, with when each ends and why.
 - The ghost's display name, avatar and verified NIP-05 handle.
 - The room's name, avatar, topic and banner, made first if it has none.
 - The ghost's MSC4501 profile room field, brought into line with `bridge.set_msc4501_profile_room`.
-- With `bridge.msc4607_profile_connections`, the ghost's profile connections and the room's `software.haven.verified_connections` state. This is how a ghost from before the setting was turned on is cut over.
+- With `bridge.msc4607_profile_connections`, the ghost's profile connections and the room's `software.haven.verified_connection` state. This is how a ghost from before the setting was turned on is cut over.
 
 **Who can run it:** Bridge admins.
 

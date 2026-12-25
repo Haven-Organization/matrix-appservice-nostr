@@ -38,9 +38,9 @@ MSC4607_PREFIX = "org.matrix.msc4607."
 CONNECTION_VALUE_MAX_CHARS = 200
 
 # Room state the bridge bot sends in a ghost's profile room, state_key the
-# ghost's MXID, with the same connections, so a client can show them as
-# verified by the bridge rather than as whatever the profile now says.
-VERIFIED_CONNECTIONS_EVENT = "software.haven.verified_connections"
+# platform: its connection, keys flat beside "user_id", so a client can show
+# it as verified by the bridge rather than as whatever the profile now says.
+VERIFIED_CONNECTION_EVENT = "software.haven.verified_connection"
 
 
 def profile_connections(config, *, pubkey: str, nip05: str | None = None) -> list[dict]:
