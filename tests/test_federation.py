@@ -591,26 +591,26 @@ def test_every_ghost_gets_profile_fields(repository, homeserver, relay_pool) -> 
         # Only ghosts: the local user's own profile gets no connections.
         assert "fyi.cisnt.connections" not in homeserver.profiles.get("@q:example.org", {})
         # The bot's verified copy in the ghost's room.
-        state = homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", ghost)]
-        assert state["sender"] == "@nostrbot:example.org" and state["content"] == {"connections": [connection]}
+        state = homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", "nostr")]
+        assert state["sender"] == "@nostrbot:example.org" and state["content"] == {"user_id": ghost, "connections": [connection]}
         # Sent again only when it changes; an old MSC4503 field is left alone.
         from bridge.remote import apply_profile_connections, apply_profile_fields, converge_all
 
         homeserver.profiles[ghost]["org.matrix.msc4503.external_handle"] = {"handle": "old"}
         run(client, apply_profile_connections, client.app, remote)
-        assert homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", ghost)] is state
+        assert homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", "nostr")] is state
         assert homeserver.profiles[ghost]["org.matrix.msc4503.external_handle"] == {"handle": "old"}
         # A ghost from before the setting was on: the startup pass and the
         # profile fields never fill its connections in.
         del homeserver.profiles[ghost]["fyi.cisnt.connections"]
-        del homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", ghost)]
+        del homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", "nostr")]
         run(client, apply_profile_fields, client.app, remote)
         run(client, converge_all, client.app)
         assert "fyi.cisnt.connections" not in homeserver.profiles[ghost]
-        assert ("software.haven.verified_connections", ghost) not in homeserver._room(remote.room_id)["state"]
+        assert ("software.haven.verified_connections", "nostr") not in homeserver._room(remote.room_id)["state"]
         # A handle change does.
         run(client, apply_profile_connections, client.app, replace(remote, nip05="alice@example.com"))
-        changed = homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", ghost)]
+        changed = homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", "nostr")]
         assert changed["content"]["connections"][0]["org.matrix.msc4607.value"] == "alice@example.com"
         assert homeserver.profiles[ghost]["fyi.cisnt.connections"] == changed["content"]["connections"]
 
@@ -621,7 +621,7 @@ def test_profile_connections_off_by_default(client, homeserver, relay_pool) -> N
     relay_send(client, stranger.event(1, "hi", [["e", note.id, "", "root", q.pubkey], ["p", q.pubkey]]))
     remote = run(client, client.app.state.repository.get_remote_account, stranger.pubkey)
     assert "fyi.cisnt.connections" not in homeserver.profiles.get(remote.ghost_user_id, {})
-    assert ("software.haven.verified_connections", remote.ghost_user_id) not in homeserver._room(remote.room_id)["state"]
+    assert ("software.haven.verified_connections", "nostr") not in homeserver._room(remote.room_id)["state"]
 
 
 def test_posts_from_another_app_are_mirrored_with_external_url(client, homeserver, relay_pool) -> None:
@@ -1130,7 +1130,7 @@ def test_profile_connections_follow_a_nip05_change_only(repository, homeserver, 
         relay_send(client, stranger.event(1, "hi", [["e", note.id, "", "root", q.pubkey], ["p", q.pubkey]]))
         repo = client.app.state.repository
         remote = run(client, repo.get_remote_account, stranger.pubkey)
-        key = ("software.haven.verified_connections", remote.ghost_user_id)
+        key = ("software.haven.verified_connections", "nostr")
 
         kind0 = stranger.event(0, _json.dumps({"name": "Alice", "nip05": "alice@example.com"}), created_at=2_000_000_000)
         remote = run(client, remote_module.apply_profile, client.app, remote, kind0)
@@ -1156,7 +1156,7 @@ def test_refresh_cuts_an_existing_ghost_over_to_profile_connections(repository, 
         relay_send(client, stranger.event(1, "hi", [["e", note.id, "", "root", q.pubkey], ["p", q.pubkey]]))
         remote = run(client, client.app.state.repository.get_remote_account, stranger.pubkey)
         ghost, room = remote.ghost_user_id, remote.room_id
-        key = ("software.haven.verified_connections", ghost)
+        key = ("software.haven.verified_connections", "nostr")
         # As if made before the setting was turned on.
         homeserver.profiles[ghost].pop("fyi.cisnt.connections", None)
         homeserver._room(room)["state"].pop(key, None)

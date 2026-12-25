@@ -148,6 +148,9 @@ class FakeHomeserver(HomeserverClient):
 
     async def send_state_event(self, room_id, event_type, content, *, as_user_id, state_key=""):
         as_user_id = await self.acting_user(room_id, as_user_id)
+        if state_key.startswith("@") and state_key != as_user_id:
+            # The spec's auth rule: a key starting with "@" is that user's own.
+            raise HomeserverError(403, "M_FORBIDDEN", "You are not allowed to set others state")
         return self._store(room_id, event_type, content, as_user_id, state_key)["event_id"]
 
     async def get_room_state(self, room_id, event_type, state_key="", *, as_user_id):

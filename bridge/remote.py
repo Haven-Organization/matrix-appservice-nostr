@@ -34,7 +34,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge.backstage_space import creation_join_rule, ensure_ghost_access, join_ghost_to_backstage_space, maybe_fast_join_ghost
-from bridge.bridge_info import send_bridge_info
+from bridge.bridge_info import PROTOCOL_ID, send_bridge_info
 from bridge.event_sources import EMBED_FIELD, embedded_source
 from bridge.homeserver_client import HomeserverError
 from bridge.media import PROFILE_IMAGE_MAX_BYTES, prepare_image
@@ -260,14 +260,18 @@ async def apply_profile_connections(app: FastAPI, remote: RemoteAccount) -> None
 async def send_verified_connections(app: FastAPI, room_id: str, ghost: str, connections: list[dict]) -> None:
     """The bot's copy of a ghost's connections in its profile room, which a
     client can trust where it can't trust a profile field. Skipped when
-    already current. Best-effort."""
+    already current. Keyed by the platform, so each bridge sharing a room
+    vouches under its own key; a key starting with "@" is reserved for that
+    user. Best-effort."""
     homeserver = app.state.homeserver
     bot = bot_mxid(app.state.config)
-    content = {"connections": connections}
+    content = {"user_id": ghost, "connections": connections}
     try:
-        if await homeserver.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, ghost, as_user_id=bot) == content:
+        if await homeserver.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, PROTOCOL_ID, as_user_id=bot) == content:
             return
-        await homeserver.send_state_event(room_id, VERIFIED_CONNECTIONS_EVENT, content, as_user_id=bot, state_key=ghost)
+        await homeserver.send_state_event(
+            room_id, VERIFIED_CONNECTIONS_EVENT, content, as_user_id=bot, state_key=PROTOCOL_ID
+        )
     except HomeserverError:
         logger.info("Could not send %s for %s in %s", VERIFIED_CONNECTIONS_EVENT, ghost, room_id, exc_info=True)
 
