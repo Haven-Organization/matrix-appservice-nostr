@@ -13,7 +13,7 @@ FULL = "@full:other.org"
 SHADOW = "@shadow:other.org"
 STRANGER = "@stranger:other.org"
 
-ADMIN_ROWS = ("[allow mxid", "[disallow mxid", "[allowed", "[ban <npub", "[unban", "[bans")
+ADMIN_ROWS = ("[allow mxid", "[disallow mxid", "[allowed", "[ban <npub", "[unban", "[bans", "[refresh")
 SHADOW_BLOCKED = ("[create profile", "[create room", "[sync profile", "[dm [", "[backfill", "[link <",
                   "[unlink <", "[rename <")
 

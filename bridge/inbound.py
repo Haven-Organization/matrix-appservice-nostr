@@ -50,11 +50,9 @@ from bridge import remote as remotes
 from bridge.event_sources import EMBED_FIELD, embedded_source
 from bridge.homeserver_client import HomeserverError
 from bridge.msc4501 import (
-    EXTERNAL_HANDLE_FIELD,
     REPLY_REL_TYPE,
     REPOST_REL_TYPE,
     SOCIAL_POST_EVENT_TYPE,
-    external_handle_value,
     own_words,
     set_social_body,
     social_relation,
@@ -265,12 +263,10 @@ def _with_extras(
 ) -> dict[str, Any]:
     """The raw event (the relay's copy), and for a post shown in Matrix its
     ``external_url`` (the original on the web, as the sibling bridges set
-    it) and MSC4503 handle per ``bridge.msc4503_external_handle``."""
+    it)."""
     content = {**content, EMBED_FIELD: raw}
     if link is not None:
         content["external_url"] = link
-    if app.state.config.bridge.msc4503_external_handle in ("events", "both"):
-        content[EXTERNAL_HANDLE_FIELD] = external_handle_value(app.state.config, pubkey=remote.pubkey, nip05=remote.nip05)
     return content
 
 

@@ -94,7 +94,9 @@ bridge:
   # Minutes between checks of the global Matrix profile for Profile Rooms
   # with profile sync on (catches banner changes). 0: off.
   # profile_sync_interval_minutes: 20
-  # msc4503_external_handle: "off"        # off | profile | events | both
+  # Ghosts carry their Nostr account as an MSC4462/MSC4607 profile
+  # connection, plus a bot-sent verified copy in their room.
+  # msc4607_profile_connections: false
   # Custom-emoji reactions as MSC4027 image reactions (clients without
   # MSC4027 show the mxc:// text, hence off by default).
   # msc4027_custom_reactions: false

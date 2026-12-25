@@ -654,8 +654,8 @@ server name.
 
 **Ghost users** are `@nostr_<hex pubkey>:server`. The hex form is valid as
 a localpart and never changes, whereas NIP-05 names can. Display name, avatar
-and banner come from kind 0. With `msc4503_external_handle` the ghost records
-its NIP-05 handle, or its `npub` when it has none.
+and banner come from kind 0. With `msc4607_profile_connections` the ghost records
+its NIP-05 handle, or its `npub` when it has none, as a profile connection.
 
 ## Mapping Matrix actions to Nostr
 

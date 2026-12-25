@@ -28,23 +28,38 @@ PER_MESSAGE_PROFILE_FIELD = "com.beeper.per_message_profile"
 # mirrors m.room.avatar's: {"url": "mxc://..."}.
 PROFILE_BANNER_STATE_TYPE = "page.codeberg.everypizza.room.banner"
 
-# MSC4503 (External Protocol Handles): a ghost's real handle on Nostr, which
-# neither its display name nor its MXID carries. Set on ghosts (and their
-# events) per bridge.msc4503_external_handle, as the sibling bridges do, once
-# ghosts exist (step 5 of the build order).
-EXTERNAL_HANDLE_FIELD = "org.matrix.msc4503.external_handle"
+# MSC4462 (Links in Profile) with MSC4607 (rich profile connections): a
+# ghost's account on Nostr as an MSC4133 profile field, set on ghosts only
+# when bridge.msc4607_profile_connections is on. The older MSC4503 field
+# (org.matrix.msc4503.external_handle) is no longer written, but is left
+# alone on ghosts that already have it.
+CONNECTIONS_FIELD = "fyi.cisnt.connections"
+MSC4607_PREFIX = "org.matrix.msc4607."
+CONNECTION_VALUE_MAX_CHARS = 200
+
+# Room state the bridge bot sends in a ghost's profile room, state_key the
+# ghost's MXID, with the same connections, so a client can show them as
+# verified by the bridge rather than as whatever the profile now says.
+VERIFIED_CONNECTIONS_EVENT = "software.haven.verified_connections"
 
 
-def external_handle_value(config, *, pubkey: str, nip05: str | None = None) -> dict:
-    """The MSC4503 value for a Nostr account: its verified NIP-05 handle if
-    it has one, else its npub, with the bot's avatar as the protocol icon."""
+def profile_connections(config, *, pubkey: str, nip05: str | None = None) -> list[dict]:
+    """The ghost's connections: one entry for its Nostr account, its
+    verified NIP-05 handle if it has one, else its npub, linked to the web
+    viewer (an https link, as MSC4462 clients hide other schemes)."""
+    from bridge.bridge_info import PROTOCOL_DISPLAY_NAME, PROTOCOL_ID
     from bridge.nostr import nip19
 
     npub = nip19.npub_encode(pubkey)
-    protocol: dict = {"id": "nostr", "displayname": "Nostr"}
+    entry: dict = {"description": PROTOCOL_DISPLAY_NAME}
+    viewer = str(config.nostr.web_viewer_url or "")
+    if viewer.startswith(("https://", "http://")):
+        entry["uri"] = f"{viewer}{npub}"
+    entry[MSC4607_PREFIX + "platform"] = PROTOCOL_ID
     if config.appservice.bot_avatar_mxc:
-        protocol["avatar_url"] = config.appservice.bot_avatar_mxc
-    return {"handle": nip05 or npub, "protocol": protocol, "url": f"{config.nostr.web_viewer_url}{npub}"}
+        entry[MSC4607_PREFIX + "icon"] = config.appservice.bot_avatar_mxc
+    entry[MSC4607_PREFIX + "value"] = (nip05 or npub)[:CONNECTION_VALUE_MAX_CHARS]
+    return [entry]
 
 
 # Points one event at another: a repost, a quote-post, or the copy of a reply

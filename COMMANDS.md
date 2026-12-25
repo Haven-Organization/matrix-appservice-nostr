@@ -44,6 +44,7 @@ Where a command takes an `<account>`, any of these work: `npub1â€¦`, `nprofile1â
   - [`[ban <npub, handle or IP> [duration] [purge] [reason]`](#ban-npub-handle-or-ip-duration-purge-reason)
   - [`[unban <npub, handle or IP>`](#unban-npub-handle-or-ip)
   - [`[bans`](#bans)
+  - [`[refresh [npub or handle]`](#refresh-npub-or-handle)
   - [`[allow`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only)
   - [`[disallow`](#disallow-mxidhomeserverroom-value)
   - [`[allowed`](#allowed)
@@ -299,6 +300,19 @@ Lifts a ban, including an automatic one.
 ### `[bans`
 
 Lists the current bans, manual and automatic, with when each ends and why.
+
+### `[refresh [npub or handle]`
+
+**Syntax:** `[refresh` inside an account's Remote User Room, or `[refresh npub1...` (or a handle, link or pill) anywhere.
+
+**What it does:** Re-reads a known account's profile and relay lists and applies them now, even if the profile hasn't changed:
+
+- The ghost's display name, avatar and verified NIP-05 handle.
+- The room's name, avatar, topic and banner, made first if it has none.
+- The ghost's MSC4501 profile room field, brought into line with `bridge.set_msc4501_profile_room`.
+- With `bridge.msc4607_profile_connections`, the ghost's profile connections and the room's `software.haven.verified_connections` state. This is how a ghost from before the setting was turned on is cut over.
+
+**Who can run it:** Bridge admins.
 
 ### `[allow mxid|homeserver|room <value> [full|shadow|matrix-only]`
 

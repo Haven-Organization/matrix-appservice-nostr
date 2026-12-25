@@ -88,11 +88,11 @@ class BridgeSection:
     # (true) or as an ordinary private room. Only affects rooms created
     # after the change.
     notifications_room_as_dm: bool = True
-    # Where a ghost's real Nostr handle is recorded (MSC4503): "profile"
-    # (an MSC4133 profile field; needs MSC4133 on the homeserver), "events"
-    # (on every event the ghost sends), "both", or "off". Same setting as
-    # the sibling bridges. Takes effect once ghosts exist (following).
-    msc4503_external_handle: str = "off"
+    # Give each ghost its Nostr account as an MSC4462/MSC4607 profile
+    # connection (needs MSC4133 on the homeserver), and its profile room a
+    # bot-sent software.haven.verified_connections copy. Same setting as
+    # the sibling bridges.
+    msc4607_profile_connections: bool = False
     # Whether a custom-emoji reaction from Nostr (NIP-30: ":name:" with an
     # image) is shown as an MSC4027 image reaction: the image's mxc:// as
     # the reaction key, and the ":name:" in a "shortcode" field, as Element
@@ -610,12 +610,6 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
             "bridge.local_profile_room_join_rule must be 'public', 'invite' or 'knock', "
             f"got {local_profile_room_join_rule!r}"
         )
-    msc4503_external_handle = str(bridge_raw.get("msc4503_external_handle", "off"))
-    if msc4503_external_handle not in ("off", "profile", "events", "both"):
-        raise ConfigError(
-            "bridge.msc4503_external_handle must be one of 'off', 'profile', 'events', 'both', "
-            f"got {msc4503_external_handle!r}"
-        )
     id_min_length = int(bridge_raw.get("id_min_length", 1))
     id_max_length = int(bridge_raw.get("id_max_length", 32))
     if not 1 <= id_min_length <= id_max_length <= 64:
@@ -638,7 +632,7 @@ def parse_config(raw: dict[str, Any]) -> BridgeConfig:
         notifications_room_avatar_mxc=bridge_raw.get("notifications_room_avatar_mxc") or None,
         notifications_room_as_dm=notifications_room_as_dm,
         local_profile_room_join_rule=local_profile_room_join_rule,
-        msc4503_external_handle=msc4503_external_handle,
+        msc4607_profile_connections=bool(bridge_raw.get("msc4607_profile_connections", False)),
         msc4027_custom_reactions=bool(bridge_raw.get("msc4027_custom_reactions", False)),
         client_name=str(bridge_raw.get("client_name", "matrix-appservice-nostr") or "").strip()[:100],
         client_picture=str(bridge_raw.get("client_picture", BridgeSection.client_picture) or "").strip(),

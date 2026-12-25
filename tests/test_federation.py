@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -569,7 +570,8 @@ def test_every_ghost_gets_profile_fields(repository, homeserver, relay_pool) -> 
     from bridge.config import parse_config
     from tests.conftest import make_client, raw_config
 
-    config = parse_config(raw_config(bridge={"set_msc4501_profile_room": True, "msc4503_external_handle": "profile"}))
+    config = parse_config(raw_config(bridge={"set_msc4501_profile_room": True, "msc4607_profile_connections": True,
+                                             "msc4503_external_handle": "both"}))
     with make_client(config, repository, homeserver, relay_pool) as client:
         q, message, note = local_post(client, homeserver, relay_pool)
         stranger = Stranger()
@@ -577,10 +579,49 @@ def test_every_ghost_gets_profile_fields(repository, homeserver, relay_pool) -> 
         remote = run(client, client.app.state.repository.get_remote_account, stranger.pubkey)
         # A stranger who only replied still has a room (nobody invited) and the fields.
         assert remote.room_id and not [u for r, u in homeserver.invites if r == remote.room_id and u.startswith("@q")]
-        profile = homeserver.profiles[remote.ghost_user_id]
+        ghost = remote.ghost_user_id
+        profile = homeserver.profiles[ghost]
         assert profile["org.matrix.msc4501.social.profile_room"] == {"room_id": remote.room_id, "via": ["example.org"]}
-        assert profile["org.matrix.msc4503.external_handle"]["protocol"]["id"] == "nostr"
-        assert profile["org.matrix.msc4503.external_handle"]["url"].startswith("https://ditto.pub/npub1")
+        [connection] = profile["fyi.cisnt.connections"]
+        assert connection["org.matrix.msc4607.platform"] == "nostr" and connection["description"] == "Nostr"
+        assert connection["uri"].startswith("https://ditto.pub/npub1")
+        # MSC4503 is retired: never written, on the profile or on events.
+        assert "org.matrix.msc4503.external_handle" not in profile
+        assert not [c for _, c, _ in homeserver.sent if "org.matrix.msc4503.external_handle" in c]
+        # Only ghosts: the local user's own profile gets no connections.
+        assert "fyi.cisnt.connections" not in homeserver.profiles.get("@q:example.org", {})
+        # The bot's verified copy in the ghost's room.
+        state = homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", ghost)]
+        assert state["sender"] == "@nostrbot:example.org" and state["content"] == {"connections": [connection]}
+        # Sent again only when it changes; an old MSC4503 field is left alone.
+        from bridge.remote import apply_profile_connections, apply_profile_fields, converge_all
+
+        homeserver.profiles[ghost]["org.matrix.msc4503.external_handle"] = {"handle": "old"}
+        run(client, apply_profile_connections, client.app, remote)
+        assert homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", ghost)] is state
+        assert homeserver.profiles[ghost]["org.matrix.msc4503.external_handle"] == {"handle": "old"}
+        # A ghost from before the setting was on: the startup pass and the
+        # profile fields never fill its connections in.
+        del homeserver.profiles[ghost]["fyi.cisnt.connections"]
+        del homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", ghost)]
+        run(client, apply_profile_fields, client.app, remote)
+        run(client, converge_all, client.app)
+        assert "fyi.cisnt.connections" not in homeserver.profiles[ghost]
+        assert ("software.haven.verified_connections", ghost) not in homeserver._room(remote.room_id)["state"]
+        # A handle change does.
+        run(client, apply_profile_connections, client.app, replace(remote, nip05="alice@example.com"))
+        changed = homeserver._room(remote.room_id)["state"][("software.haven.verified_connections", ghost)]
+        assert changed["content"]["connections"][0]["org.matrix.msc4607.value"] == "alice@example.com"
+        assert homeserver.profiles[ghost]["fyi.cisnt.connections"] == changed["content"]["connections"]
+
+
+def test_profile_connections_off_by_default(client, homeserver, relay_pool) -> None:
+    q, message, note = local_post(client, homeserver, relay_pool)
+    stranger = Stranger()
+    relay_send(client, stranger.event(1, "hi", [["e", note.id, "", "root", q.pubkey], ["p", q.pubkey]]))
+    remote = run(client, client.app.state.repository.get_remote_account, stranger.pubkey)
+    assert "fyi.cisnt.connections" not in homeserver.profiles.get(remote.ghost_user_id, {})
+    assert ("software.haven.verified_connections", remote.ghost_user_id) not in homeserver._room(remote.room_id)["state"]
 
 
 def test_posts_from_another_app_are_mirrored_with_external_url(client, homeserver, relay_pool) -> None:
@@ -1067,3 +1108,62 @@ def test_unknown_mentions_link_with_their_name(client, relay_pool) -> None:
     nameless_npub = nip19.npub_encode(nameless.pubkey)
     assert rendered.body == f"hi @HODL and {nameless_npub[:12]}… and q@example.org"
     assert f'{nip19.npub_encode(named.pubkey)}">@HODL</a>' in rendered.html
+
+
+def test_profile_connections_follow_a_nip05_change_only(repository, homeserver, relay_pool, monkeypatch) -> None:
+    """A new kind 0 rewrites the connections only when the verified NIP-05
+    changes, not on every profile update."""
+    import json as _json
+
+    from bridge import remote as remote_module
+    from bridge.config import parse_config
+    from tests.conftest import make_client, raw_config
+
+    async def verified(app, identifier, pubkey):
+        return identifier
+
+    monkeypatch.setattr(remote_module, "verify_nip05", verified)
+    config = parse_config(raw_config(bridge={"msc4607_profile_connections": True}))
+    with make_client(config, repository, homeserver, relay_pool) as client:
+        q, message, note = local_post(client, homeserver, relay_pool)
+        stranger = Stranger()
+        relay_send(client, stranger.event(1, "hi", [["e", note.id, "", "root", q.pubkey], ["p", q.pubkey]]))
+        repo = client.app.state.repository
+        remote = run(client, repo.get_remote_account, stranger.pubkey)
+        key = ("software.haven.verified_connections", remote.ghost_user_id)
+
+        kind0 = stranger.event(0, _json.dumps({"name": "Alice", "nip05": "alice@example.com"}), created_at=2_000_000_000)
+        remote = run(client, remote_module.apply_profile, client.app, remote, kind0)
+        state = homeserver._room(remote.room_id)["state"][key]
+        assert state["content"]["connections"][0]["org.matrix.msc4607.value"] == "alice@example.com"
+        renamed = stranger.event(0, _json.dumps({"name": "Alice B", "nip05": "alice@example.com"}), created_at=2_000_000_100)
+        # Not even read back: an unchanged handle never reaches the code.
+        monkeypatch.setattr(remote_module, "send_verified_connections", None)
+        run(client, remote_module.apply_profile, client.app, remote, renamed)
+        assert homeserver._room(remote.room_id)["state"][key] is state
+
+
+def test_refresh_cuts_an_existing_ghost_over_to_profile_connections(repository, homeserver, relay_pool) -> None:
+    """A ghost from before the setting was on gets its connections only
+    when an admin runs refresh in its room; anyone else is refused."""
+    from bridge.config import parse_config
+    from tests.conftest import make_client, raw_config
+
+    config = parse_config(raw_config(bridge={"admins": ["@admin:example.org"], "msc4607_profile_connections": True}))
+    with make_client(config, repository, homeserver, relay_pool) as client:
+        q, message, note = local_post(client, homeserver, relay_pool)
+        stranger = Stranger()
+        relay_send(client, stranger.event(1, "hi", [["e", note.id, "", "root", q.pubkey], ["p", q.pubkey]]))
+        remote = run(client, client.app.state.repository.get_remote_account, stranger.pubkey)
+        ghost, room = remote.ghost_user_id, remote.room_id
+        key = ("software.haven.verified_connections", ghost)
+        # As if made before the setting was turned on.
+        homeserver.profiles[ghost].pop("fyi.cisnt.connections", None)
+        homeserver._room(room)["state"].pop(key, None)
+        command(client, "[refresh", sender="@q:example.org", room=room)
+        assert key not in homeserver._room(room)["state"]
+        assert homeserver.sent_to(room)[-1]["body"] == "Only bridge admins can do that."
+        command(client, "[refresh", sender="@admin:example.org", room=room)
+        assert homeserver._room(room)["state"][key]["content"]["connections"][0]["org.matrix.msc4607.platform"] == "nostr"
+        assert homeserver.profiles[ghost]["fyi.cisnt.connections"] == homeserver._room(room)["state"][key]["content"]["connections"]
+        assert homeserver.sent_to(room)[-1]["body"].startswith("Refreshed ")

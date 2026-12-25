@@ -5,9 +5,10 @@ Every remote pubkey the bridge deals with gets a ghost, ``@nostr_<hex>``,
 whose display name and avatar follow the account's latest profile
 (kind 0). The NIP-05 handle in that profile is only shown once verified:
 the bridge fetches it and checks it points back to the same key, as
-NIP-05 requires. With ``bridge.msc4503_external_handle`` set, the ghost
-also carries its handle (or npub) in an MSC4503 profile field, as the
-sibling bridges' ghosts do.
+NIP-05 requires. With ``bridge.msc4607_profile_connections`` set, the
+ghost also carries its handle (or npub) as an MSC4462/MSC4607 profile
+connection, and its room a bot-sent copy of it, as the sibling bridges'
+ghosts do.
 
 A **Remote User Room** is created the first time an account is followed,
 or one of its posts needs a home in Matrix (a repost, the start of a
@@ -39,12 +40,13 @@ from bridge.homeserver_client import HomeserverError
 from bridge.media import PROFILE_IMAGE_MAX_BYTES, prepare_image
 from bridge.messages import invite_to_room
 from bridge.msc4501 import (
-    EXTERNAL_HANDLE_FIELD,
+    CONNECTIONS_FIELD,
     PROFILE_BANNER_STATE_TYPE,
     SOCIAL_PROFILE_ROOM_TYPE,
     SOCIAL_PROFILE_USER_ID_POWER_LEVEL,
     SOCIAL_PROFILE_USER_ID_STATE_TYPE,
-    external_handle_value,
+    VERIFIED_CONNECTIONS_EVENT,
+    profile_connections,
 )
 from bridge.nostr import event as nostr_event
 from bridge.nostr import nip19
@@ -198,10 +200,11 @@ async def _register_ghost(app: FastAPI, ghost: str) -> None:
 
 async def apply_profile_fields(app: FastAPI, remote: RemoteAccount) -> None:
     """The ghost's extended profile fields (MSC4133), as the sibling bridges
-    keep them: its Remote User Room (MSC4501, ``{"room_id", "via"}``) and
-    its handle on Nostr (MSC4503), each set where its setting wants it and
-    removed where it doesn't. Only what differs is written. Best-effort: a
-    homeserver without MSC4133 refuses, and that's fine."""
+    keep them: its Remote User Room (MSC4501, ``{"room_id", "via"}``), set
+    where its setting wants it and removed where it doesn't. Only what
+    differs is written. An old MSC4503 field is left as it is, and MSC4607
+    connections are not part of this (see ``apply_profile_connections``).
+    Best-effort: a homeserver without MSC4133 refuses, and that's fine."""
     config = app.state.config
     homeserver = app.state.homeserver
     ghost = remote.ghost_user_id
@@ -209,10 +212,6 @@ async def apply_profile_fields(app: FastAPI, remote: RemoteAccount) -> None:
         SOCIAL_PROFILE_ROOM_FIELD: (
             {"room_id": remote.room_id, "via": [config.homeserver.server_name]}
             if config.bridge.set_msc4501_profile_room and remote.room_id else None
-        ),
-        EXTERNAL_HANDLE_FIELD: (
-            external_handle_value(config, pubkey=remote.pubkey, nip05=remote.nip05)
-            if config.bridge.msc4503_external_handle in ("profile", "both") else None
         ),
     }
     try:
@@ -230,6 +229,47 @@ async def apply_profile_fields(app: FastAPI, remote: RemoteAccount) -> None:
                 await homeserver.set_profile_field(ghost, key, value)
         except HomeserverError:
             logger.debug("Homeserver won't take %s on %s (needs MSC4133)", key, ghost)
+
+
+async def apply_profile_connections(app: FastAPI, remote: RemoteAccount) -> None:
+    """With ``bridge.msc4607_profile_connections``, the ghost's Nostr account
+    as a profile connection (MSC4462/MSC4607) and the bot's copy of it in
+    its room. Only called when the room is made and when the verified
+    NIP-05 changes, so ghosts from before the setting was turned on keep
+    what they had until an admin cuts them over. Never removed. Only what
+    differs is written. Best-effort."""
+    config = app.state.config
+    if not config.bridge.msc4607_profile_connections:
+        return
+    homeserver = app.state.homeserver
+    ghost = remote.ghost_user_id
+    connections = profile_connections(config, pubkey=remote.pubkey, nip05=remote.nip05)
+    try:
+        current = await homeserver.get_profile(ghost)
+    except HomeserverError:
+        current = {}
+    if current.get(CONNECTIONS_FIELD) != connections:
+        try:
+            await homeserver.set_profile_field(ghost, CONNECTIONS_FIELD, connections)
+        except HomeserverError:
+            logger.debug("Homeserver won't take %s on %s (needs MSC4133)", CONNECTIONS_FIELD, ghost)
+    if remote.room_id:
+        await send_verified_connections(app, remote.room_id, ghost, connections)
+
+
+async def send_verified_connections(app: FastAPI, room_id: str, ghost: str, connections: list[dict]) -> None:
+    """The bot's copy of a ghost's connections in its profile room, which a
+    client can trust where it can't trust a profile field. Skipped when
+    already current. Best-effort."""
+    homeserver = app.state.homeserver
+    bot = bot_mxid(app.state.config)
+    content = {"connections": connections}
+    try:
+        if await homeserver.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, ghost, as_user_id=bot) == content:
+            return
+        await homeserver.send_state_event(room_id, VERIFIED_CONNECTIONS_EVENT, content, as_user_id=bot, state_key=ghost)
+    except HomeserverError:
+        logger.info("Could not send %s for %s in %s", VERIFIED_CONNECTIONS_EVENT, ghost, room_id, exc_info=True)
 
 
 async def converge_all(app: FastAPI) -> None:
@@ -355,6 +395,7 @@ async def apply_profile(app: FastAPI, remote: RemoteAccount, raw: dict[str, Any]
     homeserver = app.state.homeserver
     profile = parse_profile(raw)
     nip05 = await verify_nip05(app, profile["nip05"], remote.pubkey) if profile.get("nip05") else None
+    handle_changed = nip05 != remote.nip05
     remote = replace(remote, nip05=nip05, profile_at=created)
     name = display_name(remote, profile)
     ghost = remote.ghost_user_id
@@ -432,6 +473,8 @@ async def apply_profile(app: FastAPI, remote: RemoteAccount, raw: dict[str, Any]
     )
     await app.state.repository.save_remote_account(remote)
     await apply_profile_fields(app, remote)
+    if handle_changed and remote.room_id:
+        await apply_profile_connections(app, remote)
     if remote.room_id:
         await _dress_room(app, remote, raw, profile, name, avatar_mxc, room_formatted)
     return remote
@@ -639,6 +682,7 @@ async def ensure_room(app: FastAPI, remote: RemoteAccount) -> RemoteAccount:
         await app.state.repository.save_remote_account(remote)
     logger.info("Created Remote User Room %s for %s", room_id, remote.pubkey)
     await apply_profile_fields(app, remote)
+    await apply_profile_connections(app, remote)
     # Re-apply the profile now there's a room to dress.
     events = await app.state.relay_pool.query(
         [*remote.write_relays, *config.nostr.discovery_relays], [{"authors": [remote.pubkey], "kinds": [0], "limit": 1}]

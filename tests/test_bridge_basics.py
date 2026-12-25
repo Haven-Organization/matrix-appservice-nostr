@@ -286,20 +286,30 @@ def test_cors_preflight(client) -> None:
     assert "access-control-allow-origin" not in client.post("/_matrix/app/v1/ping", json={}, headers=AUTH).headers
 
 
-def test_msc4503_value() -> None:
-    from bridge.msc4501 import external_handle_value
+def test_msc4607_profile_connections_value() -> None:
+    from bridge.msc4501 import profile_connections
 
     config = parse_config(raw_config(appservice={"bot_avatar_mxc": "mxc://example.org/logo"}))
+    assert config.bridge.msc4607_profile_connections is False
     pubkey = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e"
     npub = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg"
-    assert external_handle_value(config, pubkey=pubkey, nip05="alice@example.com") == {
-        "handle": "alice@example.com",
-        "protocol": {"id": "nostr", "displayname": "Nostr", "avatar_url": "mxc://example.org/logo"},
-        "url": f"https://ditto.pub/{npub}",
-    }
-    assert external_handle_value(config, pubkey=pubkey)["handle"] == npub
-    with pytest.raises(ConfigError):
-        parse_config(raw_config(bridge={"msc4503_external_handle": "sometimes"}))
+    assert profile_connections(config, pubkey=pubkey, nip05="alice@example.com") == [{
+        "description": "Nostr",
+        "uri": f"https://ditto.pub/{npub}",
+        "org.matrix.msc4607.platform": "nostr",
+        "org.matrix.msc4607.icon": "mxc://example.org/logo",
+        "org.matrix.msc4607.value": "alice@example.com",
+    }]
+    assert profile_connections(config, pubkey=pubkey)[0]["org.matrix.msc4607.value"] == npub
+    long = "a" * 250 + "@example.com"
+    assert len(profile_connections(config, pubkey=pubkey, nip05=long)[0]["org.matrix.msc4607.value"]) == 200
+    # No icon without a bot avatar.
+    assert "org.matrix.msc4607.icon" not in profile_connections(parse_config(raw_config()), pubkey=pubkey)[0]
+    on = parse_config(raw_config(bridge={"msc4607_profile_connections": True}))
+    assert on.bridge.msc4607_profile_connections is True
+    # The retired MSC4503 setting is ignored, whatever its value.
+    old = parse_config(raw_config(bridge={"msc4503_external_handle": "sometimes"}))
+    assert not hasattr(old.bridge, "msc4503_external_handle")
 
 
 def test_bridge_info_uses_bot_avatar(repository, homeserver, relay_pool) -> None:

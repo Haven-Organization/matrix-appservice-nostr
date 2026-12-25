@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 # Longer keywords first where one is a prefix of another.
 _COMMAND_KEYWORDS = (
     "profiles|create|switch|rename|unlink|link|delete|play|join|leave|concord|id|unfollow|following|follow|unblock|block|backfill|dmfilter|dm|unban|bans|ban|"
-    "posters|allowed|allow|disallow|widget|import|export|status|set|sync|help"
+    "posters|allowed|allow|disallow|widget|import|export|status|set|sync|refresh|help"
 )
 
 _COMMAND_KEYWORD_SET = frozenset(_COMMAND_KEYWORDS.split("|"))
@@ -284,6 +284,9 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                  "events from Matrix."),
                 (f"{p}unban <npub|handle|IP>", "Lift a ban."),
                 (f"{p}bans", "List current bans."),
+                (f"{p}refresh [npub|handle]",
+                 "Re-read an account's profile and bring its ghost and room up to date now, including its profile "
+                 "connections when bridge.msc4607_profile_connections is on. Run in the account's room, or name it."),
                 (f"{p}concord detach [<community>]",
                  "Take a Concord community off the bridge for everyone, after a confirm: its identities here leave "
                  "it on Nostr, and nothing said in its Space or rooms goes out or comes in any more (nobody is taken "
@@ -1009,6 +1012,42 @@ async def _handle_bans(app: FastAPI, room_id: str, sender: str) -> None:
 # -- status -------------------------------------------------------------------
 
 
+async def _handle_refresh(app: FastAPI, room_id: str, sender: str, argument: str) -> None:
+    """Admin repair: re-read a known account's profile and relay lists and
+    re-apply them, even an unchanged profile, then its room, profile fields
+    and (with the setting on) profile connections. This is how an existing
+    ghost is cut over to MSC4607 connections, which are otherwise only set
+    when a room is made or a handle changes."""
+    from dataclasses import replace
+
+    from bridge.homeserver_client import HomeserverError
+    from bridge.remote import apply_profile_connections, apply_profile_fields, ensure_room, refresh
+
+    if not await is_admin(app.state.config, app.state.homeserver, sender):
+        await notice(app, room_id, "Only bridge admins can do that.")
+        return
+    reference = await _resolve(app, room_id, argument)
+    if reference is None:
+        return
+    repository = app.state.repository
+    remote = await repository.get_remote_account(reference.pubkey)
+    label = await _account_label(app, reference.pubkey, reference.nip05)
+    if remote is None:
+        await notice(app, room_id, f"The bridge doesn't know {label} yet, so there's nothing to refresh.")
+        return
+    # Forget which profile was applied, so even an unchanged one is again.
+    await repository.save_remote_account(replace(remote, profile_at=0))
+    remote = await refresh(app, replace(remote, profile_at=0), force=True)
+    try:
+        remote = await ensure_room(app, remote)
+    except HomeserverError:
+        await notice(app, room_id, f"Couldn't make a room for {label}.")
+        return
+    await apply_profile_fields(app, remote)
+    await apply_profile_connections(app, remote)
+    await notice(app, room_id, f"Refreshed {await _account_label(app, remote.pubkey)}.")
+
+
 async def _handle_status(app: FastAPI, room_id: str, sender: str) -> None:
     config = app.state.config
     domain = domains.user_domain(config, sender)
@@ -1524,6 +1563,8 @@ async def _run_command(app: FastAPI, room_id: str, sender: str, keyword: str, ar
         await _handle_block(app, room_id, sender, argument, blocked=keyword == "block")
     elif keyword == "backfill":
         await _handle_backfill(app, room_id, sender, argument, content)
+    elif keyword == "refresh":
+        await _handle_refresh(app, room_id, sender, argument)
     elif keyword == "dmfilter":
         from bridge.dm_filters import handle_command
 
