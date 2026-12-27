@@ -30,6 +30,7 @@ Where a command takes an `<account>`, any of these work: `npub1â€¦`, `nprofile1â
   - [`[concord`](#concord)
   - [`[play [<link>]`](#play-link)
   - [`[import <link|nevent|note|naddr>`](#import-linkneventnotenaddr)
+  - [`[refresh counts`](#refresh-counts-reply-to-a-post)
 - [Advanced/Maintenance](#advancedmaintenance)
   - [`[backfill [N]`](#backfill-n)
   - [`[block <account>`](#block-account)
@@ -216,6 +217,16 @@ Brings one Nostr post into Matrix without following its author, like matrix-apps
 
 You're invited to the room, and the bot replies with a link to the post. It needs a Profile Room of your own (a shadow ID isn't enough), as does the widget's Import button. `[import key` is still about keys.
 
+### `[refresh counts` (reply to a post)
+
+**Syntax:** `[refresh counts` sent as a reply to another account's mirrored post, or to anything inside its thread. A bare `[refresh` sent the same way does this too.
+
+**What it does:** Refetches the post's like, repost, reply and zap counts from relays and updates the counts Haven shows (`software.haven.post_counts`, see `bridge.post_counts` in [CONFIG.md](CONFIG.md#bridge)).
+
+**Who can run it:** Anyone the bridge answers, as in matrix-appservice-activitypub.
+
+**Notes:** At most once per post every `bridge.post_counts_refresh_seconds` (5 minutes by default), the same limit likes and reposts use. Asked again sooner, the bridge says how long until the next fetch and does it then.
+
 ## Advanced/Maintenance
 
 Keys, moderating your own feed, and other things almost nobody needs day to day. Keys never go through chat messages: a homeserver stores those unencrypted. Importing and exporting is done in the widget. A message containing an `nsec` is redacted by the bot as soon as it sees it.
@@ -303,7 +314,7 @@ Lists the current bans, manual and automatic, with when each ends and why.
 
 ### `[refresh [npub or handle]`
 
-**Syntax:** `[refresh` inside an account's Remote User Room, or `[refresh npub1...` (or a handle, link or pill) anywhere.
+**Syntax:** `[refresh` inside an account's Remote User Room, or `[refresh npub1...` (or a handle, link or pill) anywhere. Sent as a reply to another account's post, a bare `[refresh` refreshes that post's counts instead (see [`[refresh counts`](#refresh-counts-reply-to-a-post)); a reply to anything else of theirs, such as a DM, still refreshes their profile.
 
 **What it does:** Re-reads a known account's profile and relay lists and applies them now, even if the profile hasn't changed:
 

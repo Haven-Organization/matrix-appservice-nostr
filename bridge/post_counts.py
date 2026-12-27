@@ -417,14 +417,17 @@ async def _after_cooldown(app: FastAPI, post_id: str, delay: float) -> None:
     await _run(app, post_id, interaction=True)
 
 
-def refresh_counts(app: FastAPI, post_id: str | None, *, interaction: bool = True) -> None:
+def refresh_counts(app: FastAPI, post_id: str | None, *, interaction: bool = True) -> float | None:
     """Fetch and store the counts of the mirrored post ``post_id`` (a Nostr
     event id), in the background. ``interaction``: a local user just acted
     on it, so it's refreshed even if the newest event is recent (the
-    in-memory cooldown still applies); False on import."""
+    in-memory cooldown still applies); False on import. Returns None if nothing is
+    fetched (no post, or the setting is off), 0 if it is fetched now (after
+    ``SETTLE_SECONDS`` for an interaction), else the seconds until the
+    cooldown ends, when an interaction's refresh runs."""
     config = app.state.config
     if not post_id or not _enabled(config):
-        return
+        return None
     now = time.monotonic()
     if len(_last_refresh) > 10000:
         for key in [k for k, at in _last_refresh.items() if now - at > _cooldown(config)]:
@@ -434,6 +437,7 @@ def refresh_counts(app: FastAPI, post_id: str | None, *, interaction: bool = Tru
         if interaction and post_id not in _waiting:
             _waiting.add(post_id)
             _in_background(_after_cooldown(app, post_id, wait))
-        return
+        return wait
     _last_refresh[post_id] = now
     _in_background(_run(app, post_id, interaction=interaction, delay=SETTLE_SECONDS if interaction else 0))
+    return 0.0

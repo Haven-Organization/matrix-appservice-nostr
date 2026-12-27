@@ -230,6 +230,9 @@ def _help_sections(config: Any) -> dict[str, tuple[str, str, list[tuple[str, str
                  "Bring one Nostr post (or article) into Matrix by its link, without following its author. A reply "
                  "is threaded into its conversation; anything else lands in its author's room. You're invited, "
                  "and I reply with a link to it."),
+                (f"{p}refresh counts",
+                 "Reply to a post to refetch its likes, reposts, replies and zaps, at most once every few minutes "
+                 f'per post. A bare "{p}refresh" as a reply to a post does this too.'),
             ],
         ),
         "advanced": (
@@ -1012,17 +1015,75 @@ async def _handle_bans(app: FastAPI, room_id: str, sender: str) -> None:
 # -- status -------------------------------------------------------------------
 
 
+def _replied_post_events(content: dict) -> list[str]:
+    """The events a command answers: the message it replies to, then the
+    root of the thread it was sent in."""
+    relation = content.get("m.relates_to") or {}
+    found = [reply_target_event_id(content)]
+    if relation.get("rel_type") == "m.thread":
+        found.append(relation.get("event_id"))
+    return list(dict.fromkeys(e for e in found if isinstance(e, str) and e))
+
+
+def _counts_refresh_text(wait: float | None) -> str | None:
+    """What a refresh command says about a post's counts, given what
+    ``refresh_counts`` returned."""
+    if wait is None:
+        return None
+    if wait <= 0:
+        return "Fetching its likes and reposts now."
+    minutes = max(1, round(wait / 60))
+    return (
+        "Its likes and reposts were fetched in the last few minutes, so they'll be fetched again in about "
+        f"{minutes} minute{'s' if minutes != 1 else ''}."
+    )
+
+
+async def _handle_counts_refresh(app: FastAPI, room_id: str, *, explicit: bool) -> bool:
+    """``refresh counts``, or a bare ``refresh`` as a reply to a mirrored
+    post (or anything in its thread): refetch its counts now, at most once
+    per ``bridge.post_counts_refresh_seconds`` (``bridge.post_counts``).
+    Anyone the bridge answers, as in matrix-appservice-activitypub. False if
+    a bare ``refresh`` isn't about another account's post, so the account
+    refresh runs instead."""
+    from bridge.post_counts import _COUNTED_KINDS, refresh_counts
+
+    repository = app.state.repository
+    post = None
+    for event_id in _replied_post_events(_command_content.get() or {}):
+        row = await repository.get_event_by_matrix_event(event_id)
+        if row is not None and row.kind in _COUNTED_KINDS:
+            post = row
+            break
+    if post is None or await repository.get_id_by_pubkey(post.pubkey) is not None:
+        if not explicit:
+            return False
+        p = app.state.config.appservice.command_prefix
+        await notice(app, room_id, "That's a post from here: its Matrix reactions are its counts." if post else
+                     f'Reply to a post with "{p}refresh counts" to refetch its likes and reposts.')
+        return True
+    text = _counts_refresh_text(refresh_counts(app, post.id))
+    await notice(app, room_id, text or "There are no counts to refresh on that post.")
+    return True
+
+
 async def _handle_refresh(app: FastAPI, room_id: str, sender: str, argument: str) -> None:
     """Admin repair: re-read a known account's profile and relay lists and
     re-apply them, even an unchanged profile, then its room, profile fields
     and (with the setting on) profile connections. This is how an existing
     ghost is cut over to MSC4607 connections, which are otherwise only set
-    when a room is made or a handle changes."""
+    when a room is made or a handle changes. ``refresh counts``, or a bare
+    ``refresh`` as a reply to another account's post, refreshes that post's
+    counts instead (``_handle_counts_refresh``), for anyone."""
     from dataclasses import replace
 
     from bridge.homeserver_client import HomeserverError
     from bridge.remote import apply_profile_connections, apply_profile_fields, ensure_room, refresh
 
+    words = argument.split()
+    if words == ["counts"] or not words:
+        if await _handle_counts_refresh(app, room_id, explicit=bool(words)):
+            return
     if not await is_admin(app.state.config, app.state.homeserver, sender):
         await notice(app, room_id, "Only bridge admins can do that.")
         return
