@@ -152,7 +152,7 @@ The bridge itself is `_@<bridge.domain>`, shown by Nostr apps as just the domain
 **Each followed account gets one Matrix room**, its **Remote User Room**, shared by everyone here who follows it, and a ghost user (`@nostr_<hex key>`) who posts in it:
 
 - The room's name, topic and avatar, and the ghost's display name and avatar, follow the account's profile.
-- With `bridge.use_msc4589_formatted_displayname`, custom emoji in the account's name show as images in the ghost's formatted display name, and in the header line ("🔁 reposted X's post:", "⤵️ Reply to X's post:") of the reposts, quotes and replies that name it.
+- With `bridge.use_msc4589_formatted_displayname`, custom emoji in the account's name show as images in the ghost's formatted display name, and in the header line ("🔁 reposted X's post:", "⤵️ Reply to X's post:") of the reposts, quotes and replies that name it. Custom emoji in the account's bio show as images in its Remote User Room's topic.
 - The account's NIP-05 handle is only shown once checked: the bridge fetches it and makes sure it points back to the same key.
 - With `bridge.set_msc4501_profile_room`, the ghost's Matrix profile points at its room (MSC4501). With `bridge.msc4607_profile_connections`, its handle (or `npub`) is a profile connection (MSC4462/MSC4607), and the bot puts a verified copy in its room (`software.haven.verified_connection`). Both need MSC4133 profile fields on the homeserver, and are skipped quietly where it doesn't have them.
 - You're invited to the room, and it's filed in your Nostr space. Other local users (and users of other homeservers an admin has allowed) can knock and are let straight in; anyone else from another homeserver only with `bridge.accept_federated_knocks`.

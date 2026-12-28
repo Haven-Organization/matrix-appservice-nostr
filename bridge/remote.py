@@ -54,7 +54,9 @@ from bridge.render import (
     FORMATTED_DISPLAYNAME_FIELD,
     FORMATTED_ROOM_NAME_FIELD,
     build_formatted_displayname,
+    build_formatted_topic,
     room_name_content,
+    room_topic_content,
 )
 from bridge.nostr.nip05 import parse_identifier
 from bridge.nostr.relay_pool import normalize_relay_url
@@ -600,13 +602,27 @@ async def _dress_room(
             return None
 
     async def set_topic(topic: str) -> None:
-        # No empty topic for a room that has none.
         try:
-            if not topic and not (await homeserver.get_room_state(room, "m.room.topic", as_user_id=ghost) or {}).get("topic"):
-                return
+            current = await homeserver.get_room_state(room, "m.room.topic", as_user_id=ghost) or {}
         except HomeserverError:
             return
-        await set_state("m.room.topic", {"topic": topic})
+        # No empty topic for a room that has none.
+        if not topic and not current.get("topic"):
+            return
+        if app.state.config.bridge.use_msc4589_formatted_displayname:
+            # The bio's custom emoji as images in the topic's HTML version.
+            html_topic = await build_formatted_topic(app, raw, ghost, topic) if topic else None
+            content = room_topic_content(topic, html_topic)
+        elif current.get("topic") == topic:
+            return  # setting off: an HTML version already there stays
+        else:
+            content = {"topic": topic}
+        if current == content:
+            return
+        try:
+            await homeserver.send_state_event(room, "m.room.topic", content, as_user_id=ghost)
+        except HomeserverError:
+            logger.info("Could not set m.room.topic in %s", room, exc_info=True)
 
     if formatted_name is _KEEP:
         try:

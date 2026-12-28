@@ -176,6 +176,24 @@ def room_name_content(name: str, formatted_body: str | None) -> dict[str, Any]:
     return content
 
 
+# The HTML version of a room topic (Matrix 1.15). A Remote User Room's
+# topic is its ghost's bio, with custom emoji under the same setting as
+# MSC4589.
+ROOM_TOPIC_FIELD = "m.topic"
+
+
+def room_topic_content(topic: str, html_topic: str | None) -> dict[str, Any]:
+    """``m.room.topic`` content: the plain topic, plus its HTML version
+    when there is one. Clients without HTML topics show the plain one."""
+    content: dict[str, Any] = {"topic": topic}
+    if html_topic is not None:
+        content[ROOM_TOPIC_FIELD] = {"m.text": [
+            {"mimetype": "text/html", "body": html_topic},
+            {"mimetype": "text/plain", "body": topic},
+        ]}
+    return content
+
+
 FORMATTED_DISPLAYNAME_STABLE_FIELD = "m.formatted_displayname"
 _NAME_FORMAT_TAGS = frozenset({"b", "strong", "i", "em", "u", "s", "del"})
 _MXC_URI = re.compile(r"^mxc://[A-Za-z0-9.\-:\[\]]{1,255}/[A-Za-z0-9_-]{1,255}$")
@@ -353,6 +371,30 @@ async def build_formatted_displayname(
     if len(formatted_body.encode("utf-8")) > _MSC4589_MAX_BYTES:
         return None
     return formatted_body
+
+
+async def build_formatted_topic(app: FastAPI, raw: dict[str, Any], as_user_id: str, about: str) -> str | None:
+    """A profile's ``about`` as Matrix HTML with its custom emoji (NIP-30,
+    from ``raw``'s own ``emoji`` tags) as images, for the Remote User
+    Room's topic. None when none of its emoji can be shown, so a bio
+    without any keeps a plain topic."""
+    rewritten = await _emoji_in_matrix(app, {**raw, "content": about}, as_user_id)
+    emoji = {k: v for k, v in _emoji_map(rewritten).items() if v.startswith("mxc://")}
+    matches = [m for m in _SHORTCODE_RE.finditer(about) if m.group(1) in emoji]
+    if not matches:
+        return None
+    pieces: list[str] = []
+    last_end = 0
+    for match in matches:
+        pieces.append(html.escape(about[last_end:match.start()]))
+        shortcode = html.escape(f":{match.group(1)}:")
+        pieces.append(
+            f'<img data-mx-emoticon height="32" src="{html.escape(emoji[match.group(1)], quote=True)}" '
+            f'alt="{shortcode}" title="{shortcode}">'
+        )
+        last_end = match.end()
+    pieces.append(html.escape(about[last_end:]))
+    return "".join(pieces).replace("\n", "<br>")
 
 
 async def _pill_for_pubkey(app: FastAPI, pubkey: str) -> tuple[str, str] | None:
