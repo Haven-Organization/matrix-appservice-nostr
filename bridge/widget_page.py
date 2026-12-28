@@ -2291,8 +2291,11 @@ PAGE = Page(build_page(r"""<!doctype html>
         small(plainButton("Import follows", (e) => doAction("/widget/api/import_follows", { id: String(s.number) }, e.currentTarget))),
         s.room_id ? small(linkButton("Open Profile Room", matrixToUrl(s.room_id))) : null,
       ]));
+      if (s.room_id) extra.push(profileSyncRow(api, s.room_id, s.profile_sync, () => watchProfile(
+        () => api("/widget/api/profile?id=" + s.number), (x) => [x.avatar_url, x.banner_url, x.display_name].join("\n"), s,
+        (x) => { const fresh = headerOf(x); header.replaceWith(fresh); header = fresh; }, () => header.isConnected)));
       extra.push(el("a", { href: s.public_url, target: "_blank", rel: "noopener", text: "View on the web" }));
-      page.appendChild(profileHeader({
+      const headerOf = (s) => profileHeader({
         banner: s.banner_url, onBanner: s.editable ? (file) => upload("banner", file) : null,
         avatar: s.avatar_url, onAvatar: s.editable ? (file) => upload("avatar", file) : null,
         name: s.display_name || s.handle, handle: s.handle, id: s.npub, bioText: s.about, extra: extra,
@@ -2300,7 +2303,9 @@ PAGE = Page(build_page(r"""<!doctype html>
           el("div", { class: "profile-stat", text: "Known followers: " + s.followers_count }),
           el("div", { class: "profile-stat clickable", text: "Following: " + s.following_count, title: "Following", onclick: () => openFollowingList(s) }),
         ])],
-      }));
+      });
+      let header = headerOf(s);
+      page.appendChild(header);
       const more = el("div", { class: "profile-body" });
       renderIdentitiesCard(more);
       renderKeysCards(more);

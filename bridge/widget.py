@@ -679,6 +679,19 @@ async def profile_sync_now(request: Request) -> JSONResponse:
     return JSONResponse(await sync_now(request.app, user, room_id))
 
 
+@router.post("/widget/api/profile_sync")
+async def profile_sync_switch(request: Request) -> JSONResponse:
+    """Profile sync on or off for one of the caller's Profile Rooms."""
+    from bridge.create_profile import set_sync
+
+    body = await _body(request)
+    user = _session_user(request)
+    room_id, on = body.get("room_id"), body.get("on")
+    if not isinstance(room_id, str) or not isinstance(on, bool):
+        raise HTTPException(400, "Expected room_id and on.")
+    return JSONResponse(await set_sync(request.app, user, room_id, on))
+
+
 @router.post("/widget/api/follow")
 async def follow(request: Request) -> JSONResponse:
     from bridge.commands import _handle_follow

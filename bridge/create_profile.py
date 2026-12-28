@@ -416,3 +416,21 @@ async def sync_now(app: FastAPI, user: str, room_id: str) -> dict[str, Any]:
     if needs_power:
         return {"ok": True, "message": await profile_sync.power_note(app, room_id, needs_power), "needs_power": needs_power}
     return {"ok": True, "message": "Your profile is up to date."}
+
+
+async def set_sync(app: FastAPI, user: str, room_id: str, on: bool) -> dict[str, Any]:
+    """``POST /widget/api/profile_sync``, the Profile page's switch: profile
+    sync on or off for one of the caller's Profile Rooms, as
+    ``sync profile on|off``."""
+    nostr_id = await app.state.repository.get_id_for_profile_room(room_id) if room_id else None
+    if nostr_id is None or nostr_id.matrix_user_id != user:
+        return {"ok": False, "message": "That isn't one of your Profile Rooms."}
+    await profile_sync.set_on(app, room_id, on)
+    if not on:
+        return {"ok": True, "message": "Profile sync is off. The room keeps its current name, avatar and banner."}
+    needs_power = await profile_sync.apply_now(app, room_id)
+    message = "Profile sync is on: your Profile Room's name, avatar and banner now follow your Matrix profile."
+    if needs_power:
+        return {"ok": True, "message": message + " " + await profile_sync.power_note(app, room_id, needs_power),
+                "needs_power": needs_power}
+    return {"ok": True, "message": message}

@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response
 
 from bridge import domains
 from bridge.widget_answers import AnsweringRoute
-from bridge import ids
+from bridge import ids, profile_sync
 from bridge.homeserver_client import HomeserverError
 from bridge.nostr import nip19
 from bridge.user_settings import get_setting
@@ -225,6 +225,7 @@ async def own_profile(request: Request, id: str = "") -> JSONResponse:
         "avatar_url": _https(fields.get("picture")), "banner_url": _https(fields.get("banner")),
         "website": fields.get("website") or "", "lud16": fields.get("lud16") or "",
         "room_id": nostr_id.profile_room_id, "editable": bool(nostr_id.profile_room_id), "fields": editable,
+        "profile_sync": bool(nostr_id.profile_room_id) and await profile_sync.is_on(app, nostr_id.profile_room_id),
         "followers_count": await repository.count_followers(nostr_id.id),
         "following_count": len(await repository.list_follows(nostr_id.id)),
         "public_url": config.nostr.web_viewer_url + nip19.npub_encode(nostr_id.pubkey),
