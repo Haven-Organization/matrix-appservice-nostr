@@ -103,6 +103,11 @@ async def _call(handler: Callable[..., Any] | None, *args: Any) -> None:
         logger.exception("Relay subscription handler failed")
 
 
+# The answer when an event wasn't sent at all, because the relay asked for
+# less a moment ago.
+COOLING_DOWN = "rate-limited: waiting before sending this relay more"
+
+
 class RelayConnection:
     def __init__(self, pool: "RelayPool", url: str) -> None:
         self.pool = pool
@@ -117,6 +122,8 @@ class RelayConnection:
         self._unsafe = False
         self._demand = 0
         self._failures = 0
+        # Set to end the wait before the next connection attempt early.
+        self._retry_now = asyncio.Event()
         self._pending_ok: dict[str, asyncio.Future[tuple[bool, str]]] = {}
         self._send_lock = asyncio.Lock()
         self._last_send = 0.0
@@ -176,6 +183,8 @@ class RelayConnection:
                     user_agent_header=USER_AGENT,
                 ) as ws:
                     self._ws = ws
+                    if self._failures:
+                        self.pool.reachable_again(self)
                     self._failures = 0
                     self.last_error = None
                     self.connected_since = time.monotonic()
@@ -206,7 +215,14 @@ class RelayConnection:
                 break
             self._failures += 1
             delay = min(self.pool.max_backoff, 2 ** min(self._failures, 10)) * (0.75 + random.random() / 2)
-            await asyncio.sleep(delay)
+            self._retry_now.clear()
+            try:
+                await asyncio.wait_for(self._retry_now.wait(), delay)
+            except asyncio.TimeoutError:
+                pass
+
+    def retry_now(self) -> None:
+        self._retry_now.set()
 
     async def _read_loop(self, ws: ClientConnection) -> None:
         async for raw in ws:
@@ -352,7 +368,7 @@ class RelayConnection:
             return PublishResult(self.url, False, f"blocked: {self.last_error or 'unsafe address'}")
         now = time.monotonic()
         if now < self._cooldown_until:
-            return PublishResult(self.url, False, "rate-limited: waiting before sending this relay more")
+            return PublishResult(self.url, False, COOLING_DOWN)
         deadline = now + timeout
         self._demand += 1
         self._ensure_running()
@@ -419,6 +435,7 @@ class RelayPool:
         self._connections: dict[str, RelayConnection] = {}
         self._info: dict[str, dict[str, Any]] = {}
         self._janitor: asyncio.Task[None] | None = None
+        self._last_wake = float("-inf")
 
     def connection(self, url: str) -> RelayConnection:
         key = normalize_relay_url(url)
@@ -432,6 +449,19 @@ class RelayPool:
 
     def connections(self) -> list[RelayConnection]:
         return list(self._connections.values())
+
+    def reachable_again(self, connection: RelayConnection) -> None:
+        """``connection`` got through after failing: this side may just be
+        back online, so relays still waiting to try again (for up to
+        ``max_backoff``) do it now. At most once a minute, so one flaky
+        relay doesn't keep waking the dead ones."""
+        now = time.monotonic()
+        if now - self._last_wake < 60.0:
+            return
+        self._last_wake = now
+        for other in self._connections.values():
+            if other is not connection and not other.is_connected:
+                other.retry_now()
 
     async def publish(self, event: Event, relays: list[str], timeout: float | None = None,
                       on_accept: Callable[[PublishResult], None] | None = None) -> list[PublishResult]:

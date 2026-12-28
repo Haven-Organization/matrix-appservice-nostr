@@ -33,7 +33,7 @@ from fastapi import FastAPI
 from bridge.event_sources import rebuild
 from bridge.messages import notice
 from bridge.nostr.event import Event, parse
-from bridge.nostr.relay_pool import PublishResult, normalize_relay_url
+from bridge.nostr.relay_pool import COOLING_DOWN, PublishResult, normalize_relay_url
 from bridge.repository import PendingPublish, RelayRefusal
 from bridge.tasks import run_in_background
 
@@ -42,6 +42,13 @@ logger = logging.getLogger(__name__)
 # Delay before retry n (in seconds): 1 min, 5 min, 30 min, then every 6 h.
 _RETRY_DELAYS = (60, 300, 1800, 6 * 3600)
 _MAX_ATTEMPTS = 12
+# With no relay reachable at all it's this side that is offline, and an
+# event held back while a relay cools down wasn't sent: such tries don't
+# count past this one, so the next is never more than 5 min away.
+_UNCOUNTED_ATTEMPTS = 2
+# Retried at once, so a relay that times out doesn't hold up every event
+# behind it. The pool spaces out what each relay is sent.
+_RETRIES_AT_ONCE = 8
 RETRY_LOOP_INTERVAL = 30.0
 
 _POLICY_PREFIXES = ("blocked:", "restricted:", "pow:", "mute:")
@@ -160,6 +167,16 @@ def _settle(future: asyncio.Future | None, value: bool) -> None:
         future.set_result(value)
 
 
+def _offline(app: FastAPI, results: list[PublishResult]) -> bool:
+    """Whether the bridge itself seems to have no network: several relays
+    were tried, none could be connected to, and none is connected now."""
+    return (
+        len(results) > 1
+        and all(r.message.startswith("error: could not connect") for r in results)
+        and not any(c.is_connected for c in app.state.relay_pool.connections())
+    )
+
+
 async def _attempt(app: FastAPI, event: Event, relays: list[str], attempts: int, notify: NotifyTarget | None) -> None:
     """One round of sending ``event`` to ``relays``, and the bookkeeping
     that follows from the answers."""
@@ -182,6 +199,8 @@ async def _attempt(app: FastAPI, event: Event, relays: list[str], attempts: int,
             logger.info("%s didn't take %s (trying again later): %s", result.relay, event.id, result.message or "no answer")
     if policy:
         await _record_policy_refusals(app, event.pubkey, policy, notify)
+    if retry and (_offline(app, results) or any(r.message == COOLING_DOWN for r in results)):
+        attempts = min(attempts, _UNCOUNTED_ATTEMPTS)
     if retry and attempts < _MAX_ATTEMPTS:
         await repository.put_pending_publish(PendingPublish(event.id, tuple(retry), attempts, _retry_at(attempts)))
     else:
@@ -249,22 +268,35 @@ async def retry_due(app: FastAPI) -> int:
     """Retry every pending publish that is due. Returns how many were tried."""
     repository = app.state.repository
     due = await repository.list_due_publishes(_now().isoformat())
-    for pending in due:
-        row = await repository.get_event(pending.event_id)
-        if row is None:
-            await repository.delete_pending_publish(pending.event_id)
-            continue
-        rebuilt = await rebuild(app, row)
-        if rebuilt.status in ("gone", "mismatch"):
-            await repository.delete_pending_publish(pending.event_id)
-            continue
-        if rebuilt.status != "ok" or rebuilt.event is None:
-            # The homeserver couldn't be asked: try again next round.
-            continue
-        event = parse(rebuilt.event)
-        relays = await _relays_to_try(app, event.pubkey, list(pending.relays))
-        await _attempt(app, event, relays, pending.attempts + 1, None)
+    slots = asyncio.Semaphore(_RETRIES_AT_ONCE)
+
+    async def one(pending: PendingPublish) -> None:
+        async with slots:
+            try:
+                await _retry(app, pending)
+            except Exception:
+                logger.exception("Retrying %s failed", pending.event_id)
+
+    await asyncio.gather(*(one(pending) for pending in due))
     return len(due)
+
+
+async def _retry(app: FastAPI, pending: PendingPublish) -> None:
+    repository = app.state.repository
+    row = await repository.get_event(pending.event_id)
+    if row is None:
+        await repository.delete_pending_publish(pending.event_id)
+        return
+    rebuilt = await rebuild(app, row)
+    if rebuilt.status in ("gone", "mismatch"):
+        await repository.delete_pending_publish(pending.event_id)
+        return
+    if rebuilt.status != "ok" or rebuilt.event is None:
+        # The homeserver couldn't be asked: try again next round.
+        return
+    event = parse(rebuilt.event)
+    relays = await _relays_to_try(app, event.pubkey, list(pending.relays))
+    await _attempt(app, event, relays, pending.attempts + 1, None)
 
 
 async def retry_loop(app: FastAPI) -> None:

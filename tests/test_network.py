@@ -12,7 +12,7 @@ from websockets.asyncio.server import serve
 
 from bridge.nostr import event as nostr_event
 from bridge.nostr import secp256k1
-from bridge.nostr.relay_pool import RelayPool, normalize_relay_url
+from bridge.nostr.relay_pool import RelayPool, Subscription, normalize_relay_url
 from bridge.safe_fetch import FetchError, ResolveFailed, SafeFetcher, UnsafeAddress, resolve_target
 
 # -- address guard -------------------------------------------------------------
@@ -312,6 +312,32 @@ async def test_other_queries_still_wait_for_every_relay() -> None:
     note = _note(secp256k1.generate_secret_key(), "hi").to_dict()
     found, took = await _timed_query([SlowRelay([note])], [{"ids": [note["id"]]}], timeout=1.5)
     assert found == [note] and took >= 1.4
+
+
+async def test_one_relay_coming_back_wakes_the_others() -> None:
+    relay = FakeRelay()
+    server, url = await _start(relay)
+    pool = RelayPool(allow_private=True, connect_timeout=1, max_backoff=300)
+    try:
+        waiting = pool.connection("ws://127.0.0.1:1")
+        waiting.subscribe(Subscription("a", [{}], lambda *_: None))
+        waiting._failures = 9  # a long outage: the next try is minutes away
+        for _ in range(100):
+            if waiting._failures >= 10:
+                break
+            await asyncio.sleep(0.02)
+        assert waiting._failures == 10
+        back = pool.connection(url)
+        back._failures = 3
+        back.subscribe(Subscription("b", [{}], lambda *_: None))
+        for _ in range(100):
+            if waiting._failures >= 11:
+                break
+            await asyncio.sleep(0.02)
+        assert back.is_connected and waiting._failures == 11
+    finally:
+        await pool.close()
+        server.close()
 
 
 async def test_publish_to_unreachable_relay_reports_failure() -> None:

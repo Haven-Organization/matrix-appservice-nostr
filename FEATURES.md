@@ -130,7 +130,7 @@ One room can be your Profile Room on several networks at once: link it with this
 
 A post is published once the bridge has it: its own relay (`nostr.relay_url`) serves it to anyone who looks your ID up. Copies also go to `nostr.publish_relays`, for reach, and replies, reactions and reposts also go to the inbox relays of the account they're aimed at:
 
-- **No public relay took it:** the bot replies to your message saying so. The bridge keeps retrying (after 1 minute, 5 minutes, 30 minutes, then every 6 hours), and the retries survive a restart.
+- **No public relay took it:** the bot replies to your message saying so. The bridge keeps retrying (after 1 minute, 5 minutes, 30 minutes, then every 6 hours), and the retries survive a restart. While no relay at all can be reached, as when your internet connection is down, it tries at least every 5 minutes for as long as that lasts.
 - **A relay refuses an ID by policy** (`blocked:` or `restricted:`, like a web-of-trust relay that doesn't know the ID yet): you're told once. That relay is skipped for that ID for `nostr.refused_relay_retry_hours` (24 by default), rather than being asked again on every post.
 - **The key is with a remote signer that doesn't answer:** the bot replies saying the post wasn't published, and why.
 

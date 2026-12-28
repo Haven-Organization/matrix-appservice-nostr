@@ -328,6 +328,63 @@ def test_no_relay_takes_it(client, homeserver, relay_pool) -> None:
     assert run(client, repository.list_due_publishes, "9999") == []
 
 
+def test_an_outage_does_not_use_up_the_retries(client, homeserver, relay_pool) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    q = create_id(client)
+    unreachable = (False, "error: could not connect (timed out)")
+    relay_pool.answers = {RELAY_ONE: unreachable, RELAY_TWO: unreachable}
+    post(client, homeserver, q.profile_room_id, {"msgtype": "m.text", "body": "offline"})
+    repository = client.app.state.repository
+
+    def retry():
+        [row] = run(client, repository.list_due_publishes, "9999")
+        run(client, repository.put_pending_publish,
+            row.__class__(row.event_id, row.relays, row.attempts, "2000-01-01T00:00:00+00:00"))
+        run(client, publishing.retry_due, client.app)
+        return run(client, repository.list_due_publishes, "9999")
+
+    for _ in range(15):  # more than the retries a relay gets
+        [pending] = retry()
+    soon = (datetime.now(timezone.utc) + timedelta(minutes=6)).isoformat()
+    assert pending.attempts == 2 and pending.next_attempt_at < soon
+
+    # One relay answering means the network is up: tries count again.
+    relay_pool.answers = {RELAY_ONE: unreachable, RELAY_TWO: (False, "error: busy")}
+    [pending] = retry()
+    assert pending.attempts == 3
+    # Held back by the pool, not refused by the relay: doesn't count.
+    relay_pool.answers = {RELAY_TWO: (False, publishing.COOLING_DOWN)}
+    [pending] = retry()
+    assert pending.attempts == 2
+    relay_pool.answers = {}
+    assert retry() == []
+
+
+def test_one_slow_relay_does_not_hold_up_the_queue(client, homeserver, relay_pool, monkeypatch) -> None:
+    import asyncio
+
+    from bridge.repository import PendingPublish
+
+    running = most = 0
+
+    async def slow(app, pending):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        if pending.event_id == "3":
+            raise RuntimeError("one that fails doesn't stop the rest")
+
+    repository = client.app.state.repository
+    for n in range(20):
+        run(client, repository.put_pending_publish, PendingPublish(str(n), (RELAY_ONE,), 1, "2000-01-01"))
+    monkeypatch.setattr(publishing, "_retry", slow)
+    assert run(client, publishing.retry_due, client.app) == 20
+    assert most == publishing._RETRIES_AT_ONCE
+
+
 def test_policy_refusal_told_once_and_skipped(client, homeserver, relay_pool) -> None:
     q = create_id(client)
     relay_pool.answers = {RELAY_TWO: (False, "blocked: not in our web of trust")}
