@@ -520,6 +520,31 @@ def comment_v4(event: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list
     return comment_v3(post_view(event), recipe)
 
 
+# Note v10 and comment v5: custom emoji
+# A Matrix custom emoji (``<img data-mx-emoticon>``) is ":name:" in the
+# message's plain text. These add NIP-30 ``emoji`` tags for them, from
+# ``recipe["emoji"]``: [{"alt", "shortcode", "url"}], the published images.
+# "alt" is the emoji's text in the message; when it isn't ":shortcode:"
+# (a name with characters NIP-30 doesn't allow), it is rewritten to that.
+
+
+def with_emoji(text: str, tags: list[list[str]], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    emoji = recipe.get("emoji") or []
+    for entry in emoji:
+        code = f":{entry['shortcode']}:"
+        if entry.get("alt") and entry["alt"] != code:
+            text = text.replace(entry["alt"], code)
+    return text, [*tags, *(["emoji", entry["shortcode"], entry["url"]] for entry in emoji)]
+
+
+def note_v10(event: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    return with_emoji(*note_v9(event, recipe), recipe)
+
+
+def comment_v5(event: dict[str, Any], recipe: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    return with_emoji(*comment_v4(event, recipe), recipe)
+
+
 # -- kind 1 "share": reposting something that isn't on Nostr ----------------------
 # A repost made in Matrix (MSC4501 ``social.relates_to`` with rel_type repost)
 # of a post from another network (the fediverse or Bluesky, through their
@@ -688,8 +713,8 @@ def share_v7(event: dict[str, Any], original: dict[str, Any], recipe: dict[str, 
 
 SHARE_CONVERTERS = {1: share_v1, 2: share_v2, 3: share_v3, 4: share_v4, 5: share_v5, 6: share_v6, 7: share_v7}
 SHARE_VERSION = 7
-NOTE_VERSION = 9
-COMMENT_VERSION = 4
+NOTE_VERSION = 10
+COMMENT_VERSION = 5
 
 
 CONVERTERS = {
@@ -702,11 +727,13 @@ CONVERTERS = {
     ("note", 7): note_v7,
     ("note", 8): note_v8,
     ("note", 9): note_v9,
+    ("note", 10): note_v10,
     ("file", 1): file_v1,
     ("comment", 1): comment_v1,
     ("comment", 2): comment_v2,
     ("comment", 3): comment_v3,
     ("comment", 4): comment_v4,
+    ("comment", 5): comment_v5,
     ("reaction", 1): reaction_v1,
     ("repost", 1): repost_v1,
     ("deletion", 1): deletion_v1,

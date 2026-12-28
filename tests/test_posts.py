@@ -443,3 +443,35 @@ def test_app_announcement(client, relay_pool) -> None:
     assert tag[3] == app.state.config.nostr.relay_url
     row = run(client, app.state.repository.get_latest_event, announcement.pubkey, HANDLER_KIND)
     assert rebuilt(client, row).event == announcement.to_dict()
+
+
+def _png() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGBA", (32, 32), (200, 0, 0, 255)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_custom_emoji_get_emoji_tags(client, homeserver, relay_pool) -> None:
+    """A custom emoji is ":name:" in the plain text; the note gets a NIP-30
+    emoji tag with the published image, and rebuilds the same."""
+    q = create_id(client)
+    homeserver.media["mxc://example.org/redditor"] = (_png(), "image/png")
+    body = ">things cost money! :redditor:"
+    html_body = ('<p>&gt;things cost money! <img data-mx-emoticon height="32" src="mxc://example.org/redditor" '
+                 'alt=":redditor:" title=":redditor:" /></p>')
+    message = post(client, homeserver, q.profile_room_id, {"msgtype": "m.text", "body": body,
+                                                           "format": "org.matrix.custom.html", "formatted_body": html_body})
+    note = notes(relay_pool)[-1]
+    assert note.content == body
+    [tag] = [list(t) for t in note.tags if t[0] == "emoji"]
+    assert tag[1] == "redditor" and tag[2].startswith("https://nostr.example.org/")
+    assert rebuilt(client, index_row(client, message["event_id"])).event == note.to_dict()
+
+
+def test_with_emoji_rewrites_names_nostr_does_not_allow() -> None:
+    from bridge.notes import with_emoji
+
+    recipe = {"emoji": [{"alt": ":blob cat:", "shortcode": "blobcat", "url": "https://e.example/b.png"}]}
+    assert with_emoji("hi :blob cat:", [["p", "x"]], recipe) == (
+        "hi :blobcat:", [["p", "x"], ["emoji", "blobcat", "https://e.example/b.png"]])
+    assert with_emoji("plain", [], {}) == ("plain", [])

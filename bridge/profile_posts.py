@@ -23,8 +23,10 @@ content, then out to the public relays (``bridge.publishing``).
 
 from __future__ import annotations
 
+import html
 import json
 import logging
+import re
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -437,6 +439,11 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
             if quote["pubkey"] != author.pubkey and quote["pubkey"] not in recipe["p"]:
                 recipe["p"].append(quote["pubkey"])
 
+    if recipe["kind"] in ("note", "comment"):
+        emoji = await _custom_emoji(app, words, domains.http_base(config, author.name))
+        if emoji:
+            recipe["emoji"] = emoji
+
     if recipe["kind"] == "note" and (recipe.get("media") or {}).get("webxdc"):
         # A webxdc app goes out as Ditto posts them: a NIP-94 file (kind
         # 1063) only. (A note too showed twice in Ditto.)
@@ -463,6 +470,36 @@ async def _publish_post(app: FastAPI, event: dict[str, Any], author: NostrId, pa
             for answered in (parent.id if parent is not None else None, (recipe.get("quote") or {}).get("id")):
                 refresh_counts(app, answered)
     return row
+
+
+_EMOTICON_RE = re.compile(r"<img\b[^>]*\bdata-mx-emoticon\b[^>]*>", re.IGNORECASE)
+
+
+async def _custom_emoji(app: FastAPI, content: dict[str, Any], base: str) -> list[dict[str, str]]:
+    """The custom emoji (``<img data-mx-emoticon>``) in a message, for
+    ``recipe["emoji"]`` (``notes.with_emoji``): each image published (or,
+    for one that came from Nostr, its original URL), at most 20."""
+    if content.get("format") != "org.matrix.custom.html" or not isinstance(content.get("formatted_body"), str):
+        return []
+    from bridge.media import EMOJI_IMAGE_MAX_BYTES, publish_matrix_image
+
+    def attribute(img: str, name: str) -> str:
+        found = re.search(rf"""\b{name}\s*=\s*["']([^"']*)["']""", img, re.IGNORECASE)
+        return html.unescape(found.group(1)).strip() if found else ""
+
+    found: list[dict[str, str]] = []
+    for img in _EMOTICON_RE.findall(content["formatted_body"])[:20]:
+        src, alt = attribute(img, "src"), attribute(img, "alt") or attribute(img, "title")
+        shortcode = re.sub(r"[^a-zA-Z0-9_-]", "", alt.strip(":"))
+        if not src.startswith("mxc://") or not shortcode or any(e["shortcode"] == shortcode for e in found):
+            continue
+        url = next((u for u, m in (getattr(app.state, "emoji_cache", None) or {}).items() if m == src), None)
+        if url is None:
+            published = await publish_matrix_image(app, src, max_bytes=EMOJI_IMAGE_MAX_BYTES, base=base)
+            url = published.url if published is not None else None
+        if url:
+            found.append({"alt": alt if alt.startswith(":") else f":{alt}:", "shortcode": shortcode, "url": url})
+    return found
 
 
 async def maybe_handle_redaction(request: Request, event: dict[str, Any]) -> bool:

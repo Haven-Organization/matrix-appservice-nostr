@@ -72,6 +72,7 @@ A user of a **different** Matrix homeserver needs a bridge admin's grant to do a
 - **Quotes:** a post that links to a Nostr post (a `nostr:note…`/`nevent…` link, a link on any Nostr website, or a matrix.to link to a bridged post) quotes it (`q` tag), tagging its author.
 - **Replies cross-posted by another bridge** (MSC4501, a reply to a fediverse or Bluesky post shared into your Profile Room) start with the siblings' header, "⤵️ Reply to *name*'s post:", with the link to that post after the reply, so they make sense on their own. One that answers a post that's on Nostr is a Nostr reply instead.
 - **Links** written as Markdown (`[text](url)`, which Element sends as the plain text) go out as `text (url)`, or just the url when that's all the text says, since Nostr notes are plain text and most clients show Markdown as typed.
+- **Custom emoji** from your image packs go out as `:name:` with NIP-30 emoji tags pointing at their images, so Nostr apps show them as images, in posts and replies alike. One copied in from Nostr goes back out at its own address.
 - **Hashtags** (`#word`) also become `t` tags (lowercase, NIP-24), so the post shows up when people browse that hashtag on Nostr. Reposts carry the original's hashtags.
 - **Spoilers** add a `content-warning` tag, with the spoiler's reason if it has one.
 - **Polls** become Nostr polls. See [Polls](#polls).
