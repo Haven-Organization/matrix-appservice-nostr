@@ -190,7 +190,7 @@ Everything that comes in is checked first: see [Spam protection](#spam-protectio
 
 In any room a Nostr post appears in (an account's room, your Profile Room, a notification):
 
-- **React** to like it. 👍 (any skin tone) is sent as `+`; any other emoji as itself; a custom image reaction (MSC4027) as a custom emoji with its image.
+- **React** to like it. 👍 (any skin tone) is sent as `+`; any other emoji as itself; a custom image reaction (MSC4027) as a custom emoji with its image. A client that leaves out the shortcode (reusing a reaction already on the post) gets the name from that reaction or the post's counts, and an emoji copied in from Nostr goes back out at its own address.
 - **React with 🔁** to repost it (kind 6, or kind 16 for anything but a note).
 - **Reply** (rich reply or thread) to reply on Nostr: a reply (kind 1) to a note, a comment (kind 1111) to anything else.
 - **Quote** it by linking to it from a post in your Profile Room.

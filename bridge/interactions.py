@@ -162,10 +162,18 @@ async def maybe_handle_reaction(request: Request, event: dict[str, Any]) -> bool
         return True
     emoji = None
     shortcode = (event.get("content") or {}).get("com.beeper.reaction.shortcode") or (event.get("content") or {}).get("shortcode")
+    if key.startswith("mxc://") and not (isinstance(shortcode, str) and shortcode.strip(":")):
+        # A client reusing a reaction pill may leave the shortcode out.
+        shortcode = await _image_reaction_name(app, room_id, target_event, key)
     if key.startswith("mxc://") and isinstance(shortcode, str):
-        published = await publish_matrix_image(app, key, max_bytes=EMOJI_IMAGE_MAX_BYTES, base=domains.http_base(config, actor.name))
-        if published is not None:
-            emoji = {"shortcode": re.sub(r"[^a-zA-Z0-9_-]", "", shortcode.strip(":")) or "emoji", "url": published.url}
+        # An emoji copied in from Nostr goes back out at its own address,
+        # so apps count it as the same emoji.
+        url = next((u for u, m in (getattr(app.state, "emoji_cache", None) or {}).items() if m == key), None)
+        if url is None:
+            published = await publish_matrix_image(app, key, max_bytes=EMOJI_IMAGE_MAX_BYTES, base=domains.http_base(config, actor.name))
+            url = published.url if published is not None else None
+        if url is not None:
+            emoji = {"shortcode": re.sub(r"[^a-zA-Z0-9_-]", "", shortcode.strip(":")) or "emoji", "url": url}
     if key.startswith("mxc://") and emoji is None:
         return True  # an image reaction that can't be published
     recipe = {"kind": "reaction", **base, "emoji": emoji}
@@ -182,6 +190,41 @@ async def maybe_handle_reaction(request: Request, event: dict[str, Any]) -> bool
         await notify_local_author(app, actor, target, reason, reaction=shown)
         refresh_counts(app, target.id)
     return True
+
+
+async def _image_reaction_name(app: FastAPI, room_id: str, post_event: str, key: str) -> str | None:
+    """The shortcode of an image reaction sent without one: from another
+    reaction to the post with the same image that has one, else from the
+    post's newest post counts (the bridge's own), whose custom emoji
+    entries name their image."""
+    from bridge.domain_bots import acting_bot
+    from bridge.homeserver_client import HomeserverError
+    from bridge.post_counts import COUNTS_EVENT_TYPE
+    from bridge.users import is_bot
+
+    homeserver = app.state.homeserver
+    bot = await acting_bot(app, room_id)
+    try:
+        page = await homeserver.get_relations(room_id, post_event, "m.annotation", as_user_id=bot)
+    except HomeserverError:
+        page = {}
+    for other in page.get("chunk") or []:
+        content = other.get("content") or {}
+        if (content.get("m.relates_to") or {}).get("key") != key:
+            continue
+        name = content.get("shortcode") or content.get("com.beeper.reaction.shortcode")
+        if isinstance(name, str) and name.strip(":"):
+            return name
+    try:
+        counts = await homeserver.latest_relation(room_id, post_event, "m.reference", COUNTS_EVENT_TYPE, as_user_id=bot)
+    except HomeserverError:
+        counts = None
+    if not counts or not is_bot(app.state.config, counts.get("sender", "")):
+        return None
+    for entry in (counts.get("content") or {}).get("reactions") or []:
+        if isinstance(entry, dict) and entry.get("mxc") == key and isinstance(entry.get("key"), str) and entry["key"].strip(":"):
+            return entry["key"]
+    return None
 
 
 async def _repost(app: FastAPI, event: dict[str, Any], actor: NostrId, target: EventRow, base: dict[str, Any],
