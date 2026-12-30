@@ -135,7 +135,7 @@ Help only lists what you can run. The Admin section is shown to bridge admins on
 
 An aside. A message that starts with `[` and a space (or with one of the other bots' prefixes and a space, or is just a prefix) stays in Matrix: it isn't posted to Nostr, and no bot answers it. `[ help` is an aside too, not a command.
 
-Replies don't need it: a reply (or an explicit reply inside a thread) to a message that isn't a Nostr post stays in Matrix as well. So you can chat with someone you've invited to your Profile Room without posting by accident. A message an app marks as chat (`"software.haven.social.chat": true`, as Haven's Profile Room chat does) also stays in Matrix, reply or not.
+Replies don't need it: a reply (or an explicit reply inside a thread) to a message that isn't a Nostr post stays in Matrix as well. So you can chat with someone you've invited to your Profile Room without posting by accident. A message an app marks as chat (`"software.haven.social.chat": true`, as Haven's Profile Room chat does) also stays in Matrix, reply or not. The bot's own messages (answers, warnings, the welcome) carry the same mark, so they show in the chat and not among the posts, except in a thread, where they stay with the thread.
 
 ### `[follow <account>`
 

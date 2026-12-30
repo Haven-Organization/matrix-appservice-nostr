@@ -848,6 +848,7 @@ def test_repost_card_without_msc4501(repository, homeserver, relay_pool) -> None
     # Names the reposter explicitly (this card is sent as the bot, not the
     # reposter's own ghost, so the Matrix sender alone never reveals who
     # actually reposted -- see bridge.interactions.post_repost_card).
+    assert "software.haven.social.chat" not in content  # a post, unlike what the bot says
     assert content["body"].startswith("🔁 Q Person reposted Alice's post:\n> alice says hi\nhttps://matrix.to/#/")
 
 

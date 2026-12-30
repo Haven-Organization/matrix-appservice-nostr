@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from bridge.homeserver_client import HomeserverError
+from bridge.msc4501 import as_chat
 from bridge.users import bot_mxid
 from bridge.widget_answers import say
 
@@ -60,7 +61,8 @@ async def notice(
 ) -> str | None:
     """Send a message as the bot (an ``m.notice`` unless ``msgtype`` says
     otherwise). ``message`` is the plain-text form; ``html_message`` adds a
-    formatted one; ``extra`` adds content fields. Returns the event ID, or
+    formatted one; ``extra`` adds content fields. Never a post, so it is
+    marked as chat (``as_chat``). Returns the event ID, or
     ``None`` if it couldn't be sent."""
     async def notifications_room(user: str) -> str | None:
         return (await app.state.repository.get_user_rooms(user)).notifications_room_id
@@ -76,7 +78,7 @@ async def notice(
         content.update(extra)
     _in_thread(room_id, content)
     try:
-        return await app.state.homeserver.send_message_event(room_id, content, as_user_id=bot_mxid(app.state.config))
+        return await app.state.homeserver.send_message_event(room_id, as_chat(content), as_user_id=bot_mxid(app.state.config))
     except HomeserverError:
         logger.warning("Failed to send a message to %s", room_id, exc_info=True)
         return None

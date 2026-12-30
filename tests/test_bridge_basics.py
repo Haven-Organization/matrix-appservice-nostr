@@ -202,6 +202,20 @@ def test_ping_and_queries(client) -> None:
     assert client.get("/_matrix/app/v1/rooms/%23a:example.org", headers=AUTH).status_code == 404
 
 
+def test_the_bots_own_messages_are_marked_as_chat(client, homeserver) -> None:
+    chat = "software.haven.social.chat"
+    _transaction(client, "c1", _message("[help"), _message("[follow"))
+    help_answer, notice = (content for _, content, _ in homeserver.sent)
+    assert help_answer["msgtype"] == "m.text" and help_answer[chat] is True
+    assert notice["msgtype"] == "m.notice" and notice[chat] is True
+    # In a thread, the answer belongs with the thread.
+    threaded = _message("[help")
+    threaded["content"]["m.relates_to"] = {"rel_type": "m.thread", "event_id": "$root"}
+    _transaction(client, "c2", threaded)
+    answer = homeserver.sent[-1][1]
+    assert answer["m.relates_to"]["event_id"] == "$root" and chat not in answer
+
+
 def test_help_command_and_dedupe(client, homeserver) -> None:
     help_message = _message("[help")
     assert _transaction(client, "t1", help_message).status_code == 200
